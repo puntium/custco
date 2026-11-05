@@ -38,6 +38,7 @@
 
               # Test clients for the nested session
               foot
+              ghostty
               wayland-utils
             ];
 

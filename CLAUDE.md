@@ -15,3 +15,4 @@ A custom Wayland compositor/shell in Rust, built with Smithay.
 
 - All dev dependencies and the toolchain come from `flake.nix`. Run commands inside the dev shell with `nix develop`, or `nix develop -c <command>` for a single command. To add a dependency, add it to the flake rather than installing it another way.
 - Run and test the compositor nested, as a window inside the current Wayland session. Don't run it on a bare TTY or take over the DRM device.
+- Start it with `nix develop -c cargo run`. Alt+Enter opens a Ghostty window inside it.
