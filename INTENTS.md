@@ -13,6 +13,11 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - The repo is `puntium/custco`.
 - The git author email is `self@puntium.me`.
 
+### Development
+
+- Use Nix facilities for dev dependencies and the toolchain.
+- Agents and the user test within a nested Wayland session, because the compositor will need restarting a lot in the early days.
+
 ### Process
 
 - `INTENTS.md` stores all of the user's decisions and the things they said they want, including a log of changes.
@@ -27,3 +32,5 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Set up `INTENTS.md` as the record of user decisions, with `CLAUDE.md` pointing to it.
 - Set the project goal: a custom Wayland compositor/shell in Rust using Smithay.
 - Set the git author email to `self@puntium.me`.
+- Chose Nix facilities for dev dependencies and the toolchain.
+- Chose testing within a nested Wayland session, for both agents and the user.
