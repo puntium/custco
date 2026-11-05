@@ -1,7 +1,9 @@
 mod backend;
 mod grabs;
 mod handlers;
+mod handles;
 mod input;
+mod resize;
 mod state;
 mod titlebar;
 

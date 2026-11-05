@@ -40,6 +40,10 @@
               foot
               ghostty
               wayland-utils
+
+              # Headless host for driving the nested session from scripts
+              grim
+              sway
             ];
 
             buildInputs =

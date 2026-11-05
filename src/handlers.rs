@@ -14,7 +14,10 @@ use smithay::{
         Seat, SeatHandler, SeatState,
     },
     reexports::{
-        wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
+        wayland_protocols::xdg::{
+            decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
+            shell::server::xdg_toplevel::ResizeEdge,
+        },
         wayland_server::{
             protocol::{wl_buffer::WlBuffer, wl_seat::WlSeat, wl_surface::WlSurface},
             Client, Resource,
@@ -71,6 +74,7 @@ impl CompositorHandler for State {
             }
             if let Some(window) = self.window_for_surface(&root) {
                 window.on_commit();
+                self.apply_resize_anchor(&window);
             }
         }
 
@@ -224,6 +228,26 @@ impl XdgShellHandler for State {
         };
         if let Some(window) = self.window_for_surface(wl_surface) {
             self.start_move(window, start_data, serial);
+        }
+    }
+
+    /// Lets clients that draw their own borders start a resize too.
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        seat: WlSeat,
+        serial: Serial,
+        edges: ResizeEdge,
+    ) {
+        let Some(seat) = Seat::<Self>::from_resource(&seat) else {
+            return;
+        };
+        let wl_surface = surface.wl_surface();
+        let Some(start_data) = click_grab_start_data(&seat, wl_surface, serial) else {
+            return;
+        };
+        if let Some(window) = self.window_for_surface(wl_surface) {
+            self.start_resize(window, edges, start_data, serial);
         }
     }
 

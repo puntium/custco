@@ -6,30 +6,54 @@ use smithay::{
         GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, GrabStartData,
         MotionEvent, PointerGrab, PointerInnerHandle, RelativeMotionEvent,
     },
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    reexports::{
+        wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
+        wayland_server::protocol::wl_surface::WlSurface,
+    },
     utils::{Logical, Point, Serial},
 };
 
-use crate::state::State;
+use crate::{
+    resize::Resize,
+    state::{State, WindowPart},
+};
 
 /// The left mouse button, from linux/input-event-codes.h.
 pub const BTN_LEFT: u32 = 0x110;
 
-pub struct MoveGrab {
-    pub start_data: GrabStartData<State>,
-    pub window: Window,
-    pub initial_location: Point<i32, Logical>,
+enum Drag {
+    Move {
+        initial_location: Point<i32, Logical>,
+    },
+    Resize(Resize),
+}
+
+pub struct WindowGrab {
+    start_data: GrabStartData<State>,
+    window: Window,
+    drag: Drag,
 }
 
 impl State {
-    pub fn start_titlebar_drag(&mut self, window: Window, button: u32, serial: Serial) {
+    /// Starts the drag that a press on `part` of a window's frame calls for.
+    pub fn start_frame_drag(
+        &mut self,
+        window: Window,
+        part: WindowPart,
+        button: u32,
+        serial: Serial,
+    ) {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let start_data = GrabStartData {
             focus: None,
             button,
             location: pointer.current_location(),
         };
-        self.start_move(window, start_data, serial);
+        match part {
+            WindowPart::Surface(_) => {}
+            WindowPart::Titlebar => self.start_move(window, start_data, serial),
+            WindowPart::ResizeHandle(edge) => self.start_resize(window, edge, start_data, serial),
+        }
     }
 
     pub fn start_move(&mut self, window: Window, start_data: GrabStartData<State>, serial: Serial) {
@@ -37,16 +61,35 @@ impl State {
             return;
         };
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
-        let grab = MoveGrab {
+        let grab = WindowGrab {
             start_data,
             window,
-            initial_location,
+            drag: Drag::Move { initial_location },
+        };
+        pointer.set_grab(self, grab, serial, Focus::Clear);
+    }
+
+    pub fn start_resize(
+        &mut self,
+        window: Window,
+        edge: ResizeEdge,
+        start_data: GrabStartData<State>,
+        serial: Serial,
+    ) {
+        let Some(resize) = self.begin_resize(&window, edge) else {
+            return;
+        };
+        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let grab = WindowGrab {
+            start_data,
+            window,
+            drag: Drag::Resize(resize),
         };
         pointer.set_grab(self, grab, serial, Focus::Clear);
     }
 }
 
-impl PointerGrab<State> for MoveGrab {
+impl PointerGrab<State> for WindowGrab {
     fn motion(
         &mut self,
         data: &mut State,
@@ -54,13 +97,18 @@ impl PointerGrab<State> for MoveGrab {
         _focus: Option<(WlSurface, Point<f64, Logical>)>,
         event: &MotionEvent,
     ) {
-        // No client has pointer focus while a window is being dragged.
+        // No client has pointer focus during a drag.
         handle.motion(data, None, event);
 
         let delta = event.location - self.start_data.location;
-        let location = self.initial_location.to_f64() + delta;
-        data.space
-            .map_element(self.window.clone(), location.to_i32_round(), true);
+        match &self.drag {
+            Drag::Move { initial_location } => {
+                let location = initial_location.to_f64() + delta;
+                data.space
+                    .map_element(self.window.clone(), location.to_i32_round(), true);
+            }
+            Drag::Resize(resize) => resize.update(&self.window, delta),
+        }
     }
 
     fn relative_motion(
@@ -174,5 +222,9 @@ impl PointerGrab<State> for MoveGrab {
         &self.start_data
     }
 
-    fn unset(&mut self, _data: &mut State) {}
+    fn unset(&mut self, data: &mut State) {
+        if let Drag::Resize(_) = self.drag {
+            data.finish_resize(&self.window);
+        }
+    }
 }

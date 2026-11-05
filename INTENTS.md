@@ -28,6 +28,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Windows are floating.
 - Windows have title bars.
 - Windows can be dragged around.
+- Windows can be resized by dragging their corners and edges.
+- Unlike other shells, resize grab targets appear and fade in as the mouse gets close to them, so it is super clear what the user is aiming for.
 
 ### Process
 
@@ -48,3 +50,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Chose the GLES renderer for now.
 - Asked for a basic implementation: Win+Enter opens a new Ghostty window, and windows float with title bars and can be dragged around.
 - Relaxed the Ghostty key: it can be a different key sequence, because it's just for testing.
+- Asked for corner and edge drag resize, with grab targets that appear and fade in as the mouse gets close to them.

@@ -5,8 +5,8 @@ use smithay::{
         renderer::{
             damage::OutputDamageTracker,
             element::{
-                memory::MemoryRenderBufferRenderElement, surface::WaylandSurfaceRenderElement,
-                AsRenderElements,
+                memory::MemoryRenderBufferRenderElement, solid::SolidColorRenderElement,
+                surface::WaylandSurfaceRenderElement, AsRenderElements,
             },
             gles::GlesRenderer,
         },
@@ -20,6 +20,7 @@ use smithay::{
 };
 
 use crate::{
+    handles,
     state::State,
     titlebar::{self, TitlebarPainter},
 };
@@ -31,6 +32,7 @@ render_elements! {
     pub Element<=GlesRenderer>;
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
     Titlebar=MemoryRenderBufferRenderElement<GlesRenderer>,
+    ResizeHandle=SolidColorRenderElement,
 }
 
 pub fn init(
@@ -92,6 +94,7 @@ pub fn init(
 
 fn redraw(state: &mut State, output: &Output, damage_tracker: &mut OutputDamageTracker) {
     let size = state.graphics.window_size();
+    state.update_resize_handles();
 
     {
         let (renderer, mut framebuffer) = match state.graphics.bind() {
@@ -175,6 +178,16 @@ fn scene_elements(
             Ok(element) => elements.push(element.into()),
             Err(error) => tracing::error!(?error, "failed to draw a title bar"),
         }
+
+        let frame = Rectangle::new(
+            bar_location,
+            (geometry.size.w, geometry.size.h + titlebar::TITLEBAR_HEIGHT).into(),
+        );
+        elements.extend(
+            handles::elements(window, frame, scale)
+                .into_iter()
+                .map(Element::from),
+        );
     }
 
     elements

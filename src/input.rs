@@ -10,7 +10,10 @@ use smithay::{
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 
-use crate::{grabs::BTN_LEFT, state::State};
+use crate::{
+    grabs::BTN_LEFT,
+    state::{State, WindowPart},
+};
 
 enum Action {
     OpenTerminal,
@@ -72,7 +75,10 @@ impl State {
         )
             .into();
 
-        let under = self.window_under(pos).and_then(|(_, surface)| surface);
+        let under = self.window_under(pos).and_then(|(_, part)| match part {
+            WindowPart::Surface(hit) => Some(hit),
+            WindowPart::Titlebar | WindowPart::ResizeHandle(_) => None,
+        });
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         pointer.motion(
             self,
@@ -91,14 +97,14 @@ impl State {
         let serial = SERIAL_COUNTER.next_serial();
         let button = event.button_code();
         let state = event.state();
-        let mut dragged_window = None;
+        let mut frame_press = None;
 
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
             match self.window_under(pointer.current_location()) {
-                Some((window, surface)) => {
+                Some((window, part)) => {
                     self.focus_window(&window, serial);
-                    if surface.is_none() && button == BTN_LEFT {
-                        dragged_window = Some(window);
+                    if button == BTN_LEFT && !matches!(part, WindowPart::Surface(_)) {
+                        frame_press = Some((window, part));
                     }
                 }
                 None => self.clear_focus(serial),
@@ -116,8 +122,8 @@ impl State {
         );
         pointer.frame(self);
 
-        if let Some(window) = dragged_window {
-            self.start_titlebar_drag(window, button, serial);
+        if let Some((window, part)) = frame_press {
+            self.start_frame_drag(window, part, button, serial);
         }
     }
 

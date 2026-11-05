@@ -14,6 +14,7 @@ use smithay::{
     input::{Seat, SeatState},
     reexports::{
         calloop::{generic::Generic, EventLoop, Interest, LoopSignal, Mode, PostAction},
+        wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
         wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode as KdeDecorationMode,
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
@@ -36,7 +37,10 @@ use smithay::{
     },
 };
 
-use crate::titlebar::{TitlebarPainter, TITLEBAR_HEIGHT};
+use crate::{
+    handles,
+    titlebar::{TitlebarPainter, TITLEBAR_HEIGHT},
+};
 
 /// Offset between successive new windows, so they don't stack exactly.
 const CASCADE_STEP: i32 = 32;
@@ -52,6 +56,13 @@ const HOST_ONLY_VARIABLES: [&str; 4] = [
 /// A surface and its origin in the space.
 pub type SurfaceHit = (WlSurface, Point<f64, Logical>);
 
+/// The part of a window at some point.
+pub enum WindowPart {
+    Surface(SurfaceHit),
+    Titlebar,
+    ResizeHandle(ResizeEdge),
+}
+
 pub struct State {
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
@@ -63,6 +74,8 @@ pub struct State {
     pub popups: PopupManager,
     pub seat: Seat<Self>,
     pub titlebar_painter: TitlebarPainter,
+    pub active_resize: Option<(Window, ResizeEdge)>,
+    pub handles_updated: std::time::Instant,
     windows_opened: i32,
 
     pub compositor_state: CompositorState,
@@ -104,6 +117,8 @@ impl State {
             popups: PopupManager::default(),
             seat,
             titlebar_painter: TitlebarPainter::new(),
+            active_resize: None,
+            handles_updated: std::time::Instant::now(),
             windows_opened: 0,
 
             compositor_state: CompositorState::new::<Self>(&dh),
@@ -119,28 +134,38 @@ impl State {
         }
     }
 
-    /// Finds the topmost window at `pos`. The surface is `None` when `pos` is on the title bar.
-    pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(Window, Option<SurfaceHit>)> {
+    /// A window's area on screen, title bar included.
+    pub fn window_frame(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        let location = self.space.element_location(window)?;
+        let size = window.geometry().size;
+        Some(Rectangle::new(
+            location - Point::from((0, TITLEBAR_HEIGHT)),
+            (size.w, size.h + TITLEBAR_HEIGHT).into(),
+        ))
+    }
+
+    /// Finds the topmost window at `pos`, and which part of it is there.
+    pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(Window, WindowPart)> {
         self.space.elements().rev().find_map(|window| {
             let location = self.space.element_location(window)?;
-            let geometry = window.geometry();
-            let surface_origin = location - geometry.loc;
+            let surface_origin = location - window.geometry().loc;
 
             if let Some((surface, surface_loc)) =
                 window.surface_under(pos - surface_origin.to_f64(), WindowSurfaceType::ALL)
             {
                 let surface_loc = (surface_loc + surface_origin).to_f64();
-                return Some((window.clone(), Some((surface, surface_loc))));
+                let hit = WindowPart::Surface((surface, surface_loc));
+                return Some((window.clone(), hit));
             }
 
-            let titlebar = Rectangle::new(
-                location - Point::from((0, TITLEBAR_HEIGHT)),
-                (geometry.size.w, TITLEBAR_HEIGHT).into(),
-            );
-            titlebar
-                .to_f64()
-                .contains(pos)
-                .then(|| (window.clone(), None))
+            let frame = self.window_frame(window)?;
+            let titlebar = Rectangle::new(frame.loc, (frame.size.w, TITLEBAR_HEIGHT).into());
+            if titlebar.to_f64().contains(pos) {
+                return Some((window.clone(), WindowPart::Titlebar));
+            }
+
+            let edge = handles::target_at(frame, pos)?;
+            Some((window.clone(), WindowPart::ResizeHandle(edge)))
         })
     }
 
