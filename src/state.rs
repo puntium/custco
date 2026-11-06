@@ -18,7 +18,7 @@ use smithay::{
         wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode as KdeDecorationMode,
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
-            protocol::wl_surface::WlSurface,
+            protocol::{wl_seat::WlSeat, wl_surface::WlSurface},
             Display, DisplayHandle,
         },
     },
@@ -26,11 +26,14 @@ use smithay::{
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufState},
+        idle_inhibit::IdleInhibitManagerState,
+        idle_notify::IdleNotifierState,
         output::OutputManagerState,
         selection::data_device::DataDeviceState,
         shell::{
             kde::decoration::KdeDecorationState,
-            xdg::{decoration::XdgDecorationState, XdgShellState},
+            wlr_layer::WlrLayerShellState,
+            xdg::{decoration::XdgDecorationState, PopupSurface, XdgShellState},
         },
         shm::ShmState,
         socket::ListeningSocketSource,
@@ -76,6 +79,8 @@ pub struct State {
     pub titlebar_painter: TitlebarPainter,
     pub active_resize: Option<(Window, ResizeEdge)>,
     pub handles_updated: std::time::Instant,
+    pub idle_inhibitors: Vec<WlSurface>,
+    pub pending_popup_grab: Option<(PopupSurface, WlSeat, Serial)>,
     windows_opened: i32,
 
     pub compositor_state: CompositorState,
@@ -85,14 +90,17 @@ pub struct State {
     pub data_device_state: DataDeviceState,
     pub dmabuf_state: DmabufState,
     pub kde_decoration_state: KdeDecorationState,
+    pub layer_shell_state: WlrLayerShellState,
+    pub idle_notifier_state: IdleNotifierState<Self>,
     _dmabuf_global: DmabufGlobal,
+    _idle_inhibit_manager_state: IdleInhibitManagerState,
     _output_manager_state: OutputManagerState,
     _xdg_decoration_state: XdgDecorationState,
 }
 
 impl State {
     pub fn new(
-        event_loop: &mut EventLoop<Self>,
+        event_loop: &mut EventLoop<'static, Self>,
         display: Display<Self>,
         mut graphics: WinitGraphicsBackend<GlesRenderer>,
     ) -> Self {
@@ -119,6 +127,8 @@ impl State {
             titlebar_painter: TitlebarPainter::new(),
             active_resize: None,
             handles_updated: std::time::Instant::now(),
+            idle_inhibitors: Vec::new(),
+            pending_popup_grab: None,
             windows_opened: 0,
 
             compositor_state: CompositorState::new::<Self>(&dh),
@@ -128,7 +138,10 @@ impl State {
             data_device_state: DataDeviceState::new::<Self>(&dh),
             dmabuf_state,
             kde_decoration_state: KdeDecorationState::new::<Self>(&dh, KdeDecorationMode::Server),
+            layer_shell_state: WlrLayerShellState::new::<Self>(&dh),
+            idle_notifier_state: IdleNotifierState::new(&dh, event_loop.handle()),
             _dmabuf_global: dmabuf_global,
+            _idle_inhibit_manager_state: IdleInhibitManagerState::new::<Self>(&dh),
             _output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(&dh),
             _xdg_decoration_state: XdgDecorationState::new::<Self>(&dh),
         }
@@ -172,17 +185,29 @@ impl State {
     pub fn focus_window(&mut self, window: &Window, serial: Serial) {
         self.space.raise_element(window, true);
         let surface = window.toplevel().map(|t| t.wl_surface().clone());
-        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
-        keyboard.set_focus(self, surface, serial);
-        self.send_pending_configures();
+        self.set_keyboard_focus(surface, serial);
     }
 
-    pub fn clear_focus(&mut self, serial: Serial) {
+    /// Focuses `surface`, which isn't part of a window, or nothing at all.
+    pub fn focus_outside_windows(&mut self, surface: Option<WlSurface>, serial: Serial) {
         for window in self.space.elements() {
             window.set_activated(false);
         }
+        self.set_keyboard_focus(surface, serial);
+    }
+
+    pub fn focus_topmost_window(&mut self, serial: Serial) {
+        let topmost = self.space.elements().next_back().cloned();
+        match topmost {
+            Some(window) => self.focus_window(&window, serial),
+            None => self.focus_outside_windows(None, serial),
+        }
+    }
+
+    fn set_keyboard_focus(&mut self, surface: Option<WlSurface>, serial: Serial) {
+        let surface = self.exclusive_layer_surface().or(surface);
         let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
-        keyboard.set_focus(self, None, serial);
+        keyboard.set_focus(self, surface, serial);
         self.send_pending_configures();
     }
 
@@ -198,7 +223,8 @@ impl State {
     pub fn next_window_location(&mut self) -> Point<i32, Logical> {
         let step = CASCADE_STEP * (self.windows_opened % CASCADE_LENGTH);
         self.windows_opened += 1;
-        (CASCADE_STEP + step, CASCADE_STEP + TITLEBAR_HEIGHT + step).into()
+        let offset = Point::from((CASCADE_STEP + step, CASCADE_STEP + TITLEBAR_HEIGHT + step));
+        self.usable_area().loc + offset
     }
 
     pub fn spawn_terminal(&self) {

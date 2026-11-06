@@ -39,11 +39,13 @@
               # Test clients for the nested session
               foot
               ghostty
+              quickshell
               wayland-utils
 
               # Headless host for driving the nested session from scripts
               grim
               sway
+              wtype
             ];
 
             buildInputs =

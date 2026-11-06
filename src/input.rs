@@ -12,6 +12,7 @@ use smithay::{
 
 use crate::{
     grabs::BTN_LEFT,
+    layers::Under,
     state::{State, WindowPart},
 };
 
@@ -26,8 +27,9 @@ impl State {
             InputEvent::PointerMotionAbsolute { event } => self.on_pointer_motion::<I>(event),
             InputEvent::PointerButton { event } => self.on_pointer_button::<I>(event),
             InputEvent::PointerAxis { event } => self.on_pointer_axis::<I>(event),
-            _ => {}
+            _ => return,
         }
+        self.idle_notifier_state.notify_activity(&self.seat);
     }
 
     fn on_key<I: InputBackend>(&mut self, event: I::KeyboardKeyEvent) {
@@ -75,10 +77,7 @@ impl State {
         )
             .into();
 
-        let under = self.window_under(pos).and_then(|(_, part)| match part {
-            WindowPart::Surface(hit) => Some(hit),
-            WindowPart::Titlebar | WindowPart::ResizeHandle(_) => None,
-        });
+        let under = self.under(pos).and_then(Under::into_surface);
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         pointer.motion(
             self,
@@ -100,14 +99,15 @@ impl State {
         let mut frame_press = None;
 
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
-            match self.window_under(pointer.current_location()) {
-                Some((window, part)) => {
+            match self.under(pointer.current_location()) {
+                Some(Under::Window(window, part)) => {
                     self.focus_window(&window, serial);
                     if button == BTN_LEFT && !matches!(part, WindowPart::Surface(_)) {
                         frame_press = Some((window, part));
                     }
                 }
-                None => self.clear_focus(serial),
+                Some(Under::Layer(layer, _)) => self.focus_pressed_layer(&layer, serial),
+                None => self.focus_outside_windows(None, serial),
             }
         }
 

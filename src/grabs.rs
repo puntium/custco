@@ -14,6 +14,7 @@ use smithay::{
 };
 
 use crate::{
+    layers::with_reachable_titlebar,
     resize::Resize,
     state::{State, WindowPart},
 };
@@ -103,9 +104,9 @@ impl PointerGrab<State> for WindowGrab {
         let delta = event.location - self.start_data.location;
         match &self.drag {
             Drag::Move { initial_location } => {
-                let location = initial_location.to_f64() + delta;
-                data.space
-                    .map_element(self.window.clone(), location.to_i32_round(), true);
+                let location = (initial_location.to_f64() + delta).to_i32_round();
+                let location = with_reachable_titlebar(location, data.usable_area());
+                data.space.map_element(self.window.clone(), location, true);
             }
             Drag::Resize(resize) => resize.update(&self.window, delta),
         }

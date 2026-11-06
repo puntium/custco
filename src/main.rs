@@ -3,6 +3,7 @@ mod grabs;
 mod handlers;
 mod handles;
 mod input;
+mod layers;
 mod resize;
 mod state;
 mod titlebar;

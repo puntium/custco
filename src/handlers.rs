@@ -3,27 +3,32 @@ use smithay::{
         allocator::dmabuf::Dmabuf,
         renderer::{utils::on_commit_buffer_handler, ImportDma},
     },
-    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_kde_decoration,
-    delegate_output, delegate_seat, delegate_shm, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_idle_inhibit,
+    delegate_idle_notify, delegate_kde_decoration, delegate_layer_shell, delegate_output,
+    delegate_seat, delegate_shm, delegate_xdg_decoration, delegate_xdg_shell,
     desktop::{
-        find_popup_root_surface, get_popup_toplevel_coords, PopupKeyboardGrab, PopupKind,
-        PopupPointerGrab, PopupUngrabStrategy, Window,
+        find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output, LayerSurface,
+        PopupKeyboardGrab, PopupKind, PopupPointerGrab, PopupUngrabStrategy, Window,
+        WindowSurfaceType,
     },
     input::{
         pointer::{CursorImageStatus, Focus, GrabStartData},
         Seat, SeatHandler, SeatState,
     },
+    output::Output,
     reexports::{
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
             shell::server::xdg_toplevel::ResizeEdge,
         },
         wayland_server::{
-            protocol::{wl_buffer::WlBuffer, wl_seat::WlSeat, wl_surface::WlSurface},
+            protocol::{
+                wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface,
+            },
             Client, Resource,
         },
     },
-    utils::{Serial, SERIAL_COUNTER},
+    utils::{Logical, Point, Serial, SERIAL_COUNTER},
     wayland::{
         buffer::BufferHandler,
         compositor::{
@@ -31,6 +36,8 @@ use smithay::{
             CompositorState,
         },
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        idle_inhibit::IdleInhibitHandler,
+        idle_notify::{IdleNotifierHandler, IdleNotifierState},
         output::OutputHandler,
         selection::{
             data_device::{
@@ -41,6 +48,9 @@ use smithay::{
         },
         shell::{
             kde::decoration::{KdeDecorationHandler, KdeDecorationState},
+            wlr_layer::{
+                Layer, LayerSurface as WlrLayerSurface, WlrLayerShellHandler, WlrLayerShellState,
+            },
             xdg::{
                 decoration::XdgDecorationHandler, PopupSurface, PositionerState, ToplevelSurface,
                 XdgShellHandler, XdgShellState,
@@ -50,7 +60,10 @@ use smithay::{
     },
 };
 
-use crate::state::{ClientState, State};
+use crate::{
+    layers,
+    state::{ClientState, State},
+};
 
 impl CompositorHandler for State {
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -62,6 +75,10 @@ impl CompositorHandler for State {
             .get_data::<ClientState>()
             .expect("every client is inserted with ClientState")
             .compositor_state
+    }
+
+    fn new_surface(&mut self, surface: &WlSurface) {
+        layers::allow_commits_after_layer_destroyed(surface);
     }
 
     fn commit(&mut self, surface: &WlSurface) {
@@ -86,6 +103,8 @@ impl CompositorHandler for State {
                 toplevel.send_configure();
             }
         }
+
+        self.on_layer_commit(surface);
 
         self.popups.commit(surface);
         if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface) {
@@ -187,13 +206,7 @@ impl XdgShellHandler for State {
             return;
         };
         self.space.unmap_elem(&window);
-
-        let serial = SERIAL_COUNTER.next_serial();
-        let next = self.space.elements().next_back().cloned();
-        match next {
-            Some(next) => self.focus_window(&next, serial),
-            None => self.clear_focus(serial),
-        }
+        self.focus_topmost_window(SERIAL_COUNTER.next_serial());
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
@@ -251,8 +264,15 @@ impl XdgShellHandler for State {
         }
     }
 
-    fn grab(&mut self, surface: PopupSurface, seat: WlSeat, serial: Serial) {
-        let Some(seat) = Seat::<Self>::from_resource(&seat) else {
+    fn grab(&mut self, surface: PopupSurface, wl_seat: WlSeat, serial: Serial) {
+        // Quickshell asks for the grab before it gives the popup to its layer surface, which is
+        // the first this popup hears of a parent. The grab has to wait for that.
+        if surface.get_parent_surface().is_none() {
+            self.pending_popup_grab = Some((surface, wl_seat, serial));
+            return;
+        }
+
+        let Some(seat) = Seat::<Self>::from_resource(&wl_seat) else {
             return;
         };
         let kind = PopupKind::Xdg(surface);
@@ -314,6 +334,77 @@ impl KdeDecorationHandler for State {
     }
 }
 
+impl WlrLayerShellHandler for State {
+    fn shell_state(&mut self) -> &mut WlrLayerShellState {
+        &mut self.layer_shell_state
+    }
+
+    fn new_layer_surface(
+        &mut self,
+        surface: WlrLayerSurface,
+        output: Option<WlOutput>,
+        _layer: Layer,
+        namespace: String,
+    ) {
+        let output = output
+            .as_ref()
+            .and_then(Output::from_resource)
+            .or_else(|| self.space.outputs().next().cloned());
+        let Some(output) = output else {
+            surface.send_close();
+            return;
+        };
+
+        let layer = LayerSurface::new(surface, namespace);
+        let mapped = layer_map_for_output(&output).map_layer(&layer);
+        if let Err(error) = mapped {
+            tracing::warn!(%error, "failed to map a layer surface");
+        }
+    }
+
+    /// Popups on layer surfaces have no parent until now, so `new_popup` couldn't place them.
+    fn new_popup(&mut self, _parent: WlrLayerSurface, popup: PopupSurface) {
+        self.unconstrain_popup(&popup);
+
+        let pending = self.pending_popup_grab.take();
+        if let Some((_, seat, serial)) = pending.filter(|(surface, ..)| *surface == popup) {
+            XdgShellHandler::grab(self, popup, seat, serial);
+        }
+    }
+
+    fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
+        for output in self.space.outputs() {
+            let mut map = layer_map_for_output(output);
+            let layer = map
+                .layers()
+                .find(|layer| *layer.layer_surface() == surface)
+                .cloned();
+            if let Some(layer) = layer {
+                map.unmap_layer(&layer);
+            }
+        }
+    }
+}
+
+impl IdleNotifierHandler for State {
+    fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<Self> {
+        &mut self.idle_notifier_state
+    }
+}
+
+impl IdleInhibitHandler for State {
+    fn inhibit(&mut self, surface: WlSurface) {
+        self.idle_inhibitors.push(surface);
+    }
+
+    fn uninhibit(&mut self, surface: WlSurface) {
+        // A surface can have several inhibitors, so only one of its entries goes.
+        if let Some(index) = self.idle_inhibitors.iter().position(|s| *s == surface) {
+            self.idle_inhibitors.swap_remove(index);
+        }
+    }
+}
+
 impl State {
     fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
         self.space
@@ -327,27 +418,38 @@ impl State {
         let Ok(root) = find_popup_root_surface(&kind) else {
             return;
         };
-        let Some(window) = self.window_for_surface(&root) else {
+        let Some(root_location) = self.popup_root_location(&root) else {
             return;
         };
-        let Some(output) = self.space.outputs().next() else {
-            return;
-        };
-        let (Some(output_geometry), Some(window_geometry)) = (
-            self.space.output_geometry(output),
-            self.space.element_geometry(&window),
-        ) else {
+        let Some(output_geometry) = self
+            .space
+            .outputs()
+            .next()
+            .and_then(|output| self.space.output_geometry(output))
+        else {
             return;
         };
 
         // The positioner works relative to the popup's parent.
         let mut target = output_geometry;
         target.loc -= get_popup_toplevel_coords(&kind);
-        target.loc -= window_geometry.loc;
+        target.loc -= root_location;
 
         popup.with_pending_state(|state| {
             state.geometry = state.positioner.get_unconstrained_geometry(target);
         });
+    }
+
+    /// Where the window or layer surface at the root of a popup tree is.
+    fn popup_root_location(&self, root: &WlSurface) -> Option<Point<i32, Logical>> {
+        if let Some(window) = self.window_for_surface(root) {
+            return Some(self.space.element_geometry(&window)?.loc);
+        }
+
+        let output = self.space.outputs().next()?;
+        let map = layer_map_for_output(output);
+        let layer = map.layer_for_surface(root, WindowSurfaceType::TOPLEVEL)?;
+        Some(self.space.output_geometry(output)?.loc + map.layer_geometry(layer)?.loc)
     }
 }
 
@@ -371,7 +473,10 @@ fn click_grab_start_data(
 delegate_compositor!(State);
 delegate_data_device!(State);
 delegate_dmabuf!(State);
+delegate_idle_inhibit!(State);
+delegate_idle_notify!(State);
 delegate_kde_decoration!(State);
+delegate_layer_shell!(State);
 delegate_output!(State);
 delegate_seat!(State);
 delegate_shm!(State);

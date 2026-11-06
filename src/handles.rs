@@ -11,6 +11,7 @@ use smithay::{
 };
 
 use crate::{
+    layers::{is_above_windows, Under},
     resize::{touches_bottom, touches_left, touches_right, touches_top},
     state::{State, WindowPart},
 };
@@ -188,12 +189,17 @@ impl State {
 
         // Asking the same question as a click means full opacity can't promise a grab that a
         // click wouldn't make.
-        if let Some((window, WindowPart::ResizeHandle(edge))) = self.window_under(pos) {
-            return Some(Aim {
-                window,
-                edge,
-                opacity: 1.0,
-            });
+        match self.under(pos) {
+            Some(Under::Window(window, WindowPart::ResizeHandle(edge))) => {
+                return Some(Aim {
+                    window,
+                    edge,
+                    opacity: 1.0,
+                });
+            }
+            // A panel over the windows takes the click, so no target is in reach.
+            Some(Under::Layer(layer, _)) if is_above_windows(&layer) => return None,
+            _ => {}
         }
 
         // A target hidden behind a window can't win: that window's own targets surround it, so

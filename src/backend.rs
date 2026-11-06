@@ -12,15 +12,17 @@ use smithay::{
         },
         winit::{WinitEvent, WinitEventLoop},
     },
-    desktop::{Space, Window},
+    desktop::{layer_map_for_output, Space, Window},
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{calloop::EventLoop, wayland_protocols::xdg::shell::server::xdg_toplevel},
     render_elements,
     utils::{Point, Rectangle, Transform},
+    wayland::shell::wlr_layer::Layer,
 };
 
 use crate::{
     handles,
+    layers::{ABOVE_WINDOWS, BELOW_WINDOWS},
     state::State,
     titlebar::{self, TitlebarPainter},
 };
@@ -82,6 +84,7 @@ pub fn init(
                     None,
                 );
                 output.set_preferred(mode);
+                layer_map_for_output(&output).arrange();
             }
             WinitEvent::Input(event) => state.process_input_event(event),
             WinitEvent::Redraw => redraw(state, &output, &mut damage_tracker),
@@ -94,6 +97,8 @@ pub fn init(
 
 fn redraw(state: &mut State, output: &Output, damage_tracker: &mut OutputDamageTracker) {
     let size = state.graphics.window_size();
+    state.refresh_layer_focus();
+    state.refresh_idle_inhibitors();
     state.update_resize_handles();
 
     {
@@ -107,6 +112,7 @@ fn redraw(state: &mut State, output: &Output, damage_tracker: &mut OutputDamageT
         let elements = scene_elements(
             renderer,
             &state.space,
+            output,
             &mut state.titlebar_painter,
             output.current_scale().fractional_scale(),
         );
@@ -129,8 +135,17 @@ fn redraw(state: &mut State, output: &Output, damage_tracker: &mut OutputDamageT
             |_, _| Some(output.clone()),
         );
     }
+    for layer in layer_map_for_output(output).layers() {
+        layer.send_frame(
+            output,
+            state.start_time.elapsed(),
+            Some(Duration::ZERO),
+            |_, _| Some(output.clone()),
+        );
+    }
 
     state.space.refresh();
+    layer_map_for_output(output).cleanup();
     state.popups.cleanup();
     let _ = state.display_handle.flush_clients();
     state.graphics.window().request_redraw();
@@ -141,10 +156,11 @@ fn redraw(state: &mut State, output: &Output, damage_tracker: &mut OutputDamageT
 fn scene_elements(
     renderer: &mut GlesRenderer,
     space: &Space<Window>,
+    output: &Output,
     painter: &mut TitlebarPainter,
     scale: f64,
 ) -> Vec<Element> {
-    let mut elements = Vec::new();
+    let mut elements = layer_elements(renderer, output, &ABOVE_WINDOWS, scale);
 
     for window in space.elements().rev() {
         let Some(location) = space.element_location(window) else {
@@ -187,6 +203,34 @@ fn scene_elements(
             handles::elements(window, frame, scale)
                 .into_iter()
                 .map(Element::from),
+        );
+    }
+
+    elements.extend(layer_elements(renderer, output, &BELOW_WINDOWS, scale));
+    elements
+}
+
+fn layer_elements(
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    layers: &[Layer],
+    scale: f64,
+) -> Vec<Element> {
+    let map = layer_map_for_output(output);
+    let mut elements = Vec::new();
+
+    for layer in layers.iter().flat_map(|&layer| map.layers_on(layer).rev()) {
+        let Some(geometry) = map.layer_geometry(layer) else {
+            continue;
+        };
+        elements.extend(
+            AsRenderElements::<GlesRenderer>::render_elements::<Element>(
+                layer,
+                renderer,
+                geometry.loc.to_physical_precise_round(scale),
+                scale.into(),
+                1.0,
+            ),
         );
     }
 
