@@ -31,6 +31,11 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Windows can be resized by dragging their corners and edges.
 - Unlike other shells, resize grab targets appear and fade in as the mouse gets close to them, so it is super clear what the user is aiming for.
 - Quickshell is supported in custco.
+- Windows can be moved around with the keyboard.
+- Win+Left snaps a window to the left half of the screen and Win+Right snaps it to the right half, with 10px of margin.
+- Snapping is stateful. From the left half, Win+Up snaps to the upper left quarter. Win+Down from there returns to the whole left half, and Win+Down again snaps to the bottom left.
+- A window snapped to the left half goes back to its unsnapped position on Win+Right. Another Win+Right snaps it to the right half.
+- When custco runs nested inside another compositor, these bindings use Ctrl+Alt+Win instead of Win by itself.
 
 ### Process
 
@@ -53,3 +58,9 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Relaxed the Ghostty key: it can be a different key sequence, because it's just for testing.
 - Asked for corner and edge drag resize, with grab targets that appear and fade in as the mouse gets close to them.
 - Asked for Quickshell support in custco.
+
+### 2026-11-05
+
+- Asked for keyboard window movement, starting with stateful Win+arrow snapping to halves and quarters with 10px of margin.
+- Chose Ctrl+Shift+Win instead of Win as the modifier when custco runs nested.
+- Changed the nested modifier from Ctrl+Shift+Win to Ctrl+Alt+Win.

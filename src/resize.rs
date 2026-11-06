@@ -171,6 +171,11 @@ impl State {
         }
     }
 
+    /// Stops holding a window's far sides still, for when something else is placing it.
+    pub fn drop_resize_anchor(&mut self, window: &Window) {
+        *anchor_of(window).borrow_mut() = None;
+    }
+
     /// Call after a window commits, to keep the sides opposite a resize still.
     pub fn apply_resize_anchor(&mut self, window: &Window) {
         let mut anchor = anchor_of(window).borrow_mut();

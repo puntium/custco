@@ -4,20 +4,39 @@ use smithay::{
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
     },
     input::{
-        keyboard::{keysyms, FilterResult},
+        keyboard::{keysyms, FilterResult, ModifiersState},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 
 use crate::{
+    backend::NESTED,
     grabs::BTN_LEFT,
     layers::Under,
+    snap::Direction,
     state::{State, WindowPart},
 };
 
 enum Action {
     OpenTerminal,
+    Snap(Direction),
+}
+
+/// Whether `modifiers` are the ones that move windows. The host compositor keeps Win+arrows for
+/// itself, so a nested custco asks for more.
+fn moves_windows(modifiers: &ModifiersState, nested: bool) -> bool {
+    modifiers.logo && !modifiers.shift && modifiers.ctrl == nested && modifiers.alt == nested
+}
+
+fn arrow_direction(keysym: u32) -> Option<Direction> {
+    match keysym {
+        keysyms::KEY_Left => Some(Direction::Left),
+        keysyms::KEY_Right => Some(Direction::Right),
+        keysyms::KEY_Up => Some(Direction::Up),
+        keysyms::KEY_Down => Some(Direction::Down),
+        _ => None,
+    }
 }
 
 impl State {
@@ -43,19 +62,24 @@ impl State {
             SERIAL_COUNTER.next_serial(),
             event.time_msec(),
             |_, modifiers, keysym| {
-                let is_open_terminal = key_state == KeyState::Pressed
-                    && modifiers.alt
-                    && keysym.modified_sym().raw() == keysyms::KEY_Return;
-                if is_open_terminal {
-                    FilterResult::Intercept(Action::OpenTerminal)
-                } else {
-                    FilterResult::Forward
+                if key_state != KeyState::Pressed {
+                    return FilterResult::Forward;
+                }
+                let sym = keysym.modified_sym().raw();
+                if modifiers.alt && sym == keysyms::KEY_Return {
+                    return FilterResult::Intercept(Action::OpenTerminal);
+                }
+                match arrow_direction(sym).filter(|_| moves_windows(modifiers, NESTED)) {
+                    Some(direction) => FilterResult::Intercept(Action::Snap(direction)),
+                    None => FilterResult::Forward,
                 }
             },
         );
 
-        if let Some(Action::OpenTerminal) = action {
-            self.spawn_terminal();
+        match action {
+            Some(Action::OpenTerminal) => self.spawn_terminal(),
+            Some(Action::Snap(direction)) => self.snap_focused_window(direction),
+            None => {}
         }
     }
 
@@ -151,5 +175,35 @@ impl State {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         pointer.axis(self, frame);
         pointer.frame(self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn modifiers(logo: bool, ctrl: bool, shift: bool, alt: bool) -> ModifiersState {
+        ModifiersState {
+            logo,
+            ctrl,
+            shift,
+            alt,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn nested_windows_move_with_ctrl_alt_win() {
+        assert!(moves_windows(&modifiers(true, true, false, true), true));
+        assert!(!moves_windows(&modifiers(true, false, false, false), true));
+        assert!(!moves_windows(&modifiers(true, true, false, false), true));
+        assert!(!moves_windows(&modifiers(false, true, false, true), true));
+        assert!(!moves_windows(&modifiers(true, true, true, true), true));
+    }
+
+    #[test]
+    fn windows_move_with_win_alone_otherwise() {
+        assert!(moves_windows(&modifiers(true, false, false, false), false));
+        assert!(!moves_windows(&modifiers(true, true, false, true), false));
     }
 }

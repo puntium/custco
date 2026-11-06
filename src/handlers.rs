@@ -406,7 +406,7 @@ impl IdleInhibitHandler for State {
 }
 
 impl State {
-    fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
+    pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
         self.space
             .elements()
             .find(|window| window.toplevel().is_some_and(|t| t.wl_surface() == surface))

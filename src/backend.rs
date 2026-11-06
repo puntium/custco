@@ -27,6 +27,9 @@ use crate::{
     titlebar::{self, TitlebarPainter},
 };
 
+/// Whether custco is running inside another compositor. Winit is the only backend so far.
+pub const NESTED: bool = true;
+
 const REFRESH_MILLIHERTZ: i32 = 60_000;
 const BACKGROUND: [f32; 4] = [0.1, 0.1, 0.12, 1.0];
 

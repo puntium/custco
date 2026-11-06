@@ -101,6 +101,9 @@ impl PointerGrab<State> for WindowGrab {
         // No client has pointer focus during a drag.
         handle.motion(data, None, event);
 
+        // Wherever the drag leaves the window is its new unsnapped place.
+        data.forget_snap(&self.window);
+
         let delta = event.location - self.start_data.location;
         match &self.drag {
             Drag::Move { initial_location } => {
