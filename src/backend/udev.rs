@@ -68,6 +68,8 @@ struct Surface {
     output: Output,
     global: GlobalId,
     scanout: Scanout,
+    connector: connector::Handle,
+    mode: drm::control::Mode,
     /// A frame is on its way to the screen, and the vblank event will say when it's there.
     awaiting_vblank: bool,
     repaint_timer: Option<RegistrationToken>,
@@ -292,6 +294,7 @@ impl State {
             }
         }
 
+        self.follow_preferred_modes();
         self.arrange_outputs();
     }
 
@@ -348,11 +351,63 @@ impl State {
                 output,
                 global,
                 scanout,
+                connector: connector.handle(),
+                mode: drm_mode,
                 awaiting_vblank: false,
                 repaint_timer: None,
             },
         );
         self.schedule_repaint(crtc, Duration::ZERO);
+    }
+
+    /// Switches each screen whose preferred mode has changed over to the new one. Monitors hardly
+    /// ever do this, but virtual ones do it whenever the window showing them changes size.
+    fn follow_preferred_modes(&mut self) {
+        let udev = self.udev();
+        let changed: Vec<_> = udev
+            .surfaces
+            .iter()
+            .filter_map(|(&crtc, surface)| {
+                let connector = udev.scanner.connectors().get(&surface.connector)?;
+                let preferred = preferred_mode(connector)?;
+                (preferred != surface.mode).then_some((crtc, preferred))
+            })
+            .collect();
+
+        for (crtc, drm_mode) in changed {
+            self.change_mode(crtc, drm_mode);
+        }
+    }
+
+    fn change_mode(&mut self, crtc: crtc::Handle, drm_mode: drm::control::Mode) {
+        let Udev {
+            surfaces, renderer, ..
+        } = self.udev();
+        let Some(surface) = surfaces.get_mut(&crtc) else {
+            return;
+        };
+
+        let name = surface.output.name();
+        let result = surface.scanout.use_mode::<_, Element>(
+            drm_mode,
+            renderer,
+            &DrmOutputRenderElements::default(),
+        );
+        if let Err(error) = result {
+            tracing::warn!(name, %error, "failed to change a screen's mode");
+            return;
+        }
+
+        // Clients only get to see the mode in use, and not the ones it has had before.
+        let old = Mode::from(surface.mode);
+        let mode = Mode::from(drm_mode);
+        surface
+            .output
+            .change_current_state(Some(mode), None, None, None);
+        surface.output.set_preferred(mode);
+        surface.output.delete_mode(old);
+        surface.mode = drm_mode;
+        tracing::info!(name, size = ?mode.size, "screen changed mode");
     }
 
     fn connector_disconnected(&mut self, crtc: crtc::Handle) {
