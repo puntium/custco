@@ -99,6 +99,11 @@ in
     qemu.options = [
       "-vga none"
       "-device virtio-vga-gl,xres=1280,yres=800"
+      # The pointer otherwise goes through vmmouse, which QEMU turns on by default and which
+      # trickles positions through the PS/2 port, so the pointer lags. A virtio tablet hands
+      # over each host motion as it happens.
+      "-machine vmport=off"
+      "-device virtio-tablet-pci"
     ];
     sharedDirectories = {
       custco = {
