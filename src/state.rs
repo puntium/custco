@@ -8,10 +8,13 @@ use smithay::{
     backend::{
         egl::EGLDevice,
         renderer::{gles::GlesRenderer, ImportDma},
-        winit::WinitGraphicsBackend,
     },
-    desktop::{PopupManager, Space, Window, WindowSurfaceType},
-    input::{Seat, SeatState},
+    desktop::{layer_map_for_output, PopupManager, Space, Window, WindowSurfaceType},
+    input::{
+        pointer::{CursorImageStatus, MotionEvent},
+        Seat, SeatState,
+    },
+    output::Output,
     reexports::{
         calloop::{generic::Generic, EventLoop, Interest, LoopSignal, Mode, PostAction},
         wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
@@ -22,7 +25,7 @@ use smithay::{
             Display, DisplayHandle,
         },
     },
-    utils::{Logical, Point, Rectangle, Serial},
+    utils::{Logical, Point, Rectangle, Serial, SERIAL_COUNTER},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufState},
@@ -41,7 +44,9 @@ use smithay::{
 };
 
 use crate::{
+    backend::Backend,
     handles,
+    layers::Under,
     titlebar::{TitlebarPainter, TITLEBAR_HEIGHT},
 };
 
@@ -72,10 +77,11 @@ pub struct State {
     pub loop_signal: LoopSignal,
     pub start_time: std::time::Instant,
 
-    pub graphics: WinitGraphicsBackend<GlesRenderer>,
+    pub backend: Backend,
     pub space: Space<Window>,
     pub popups: PopupManager,
     pub seat: Seat<Self>,
+    pub cursor_status: CursorImageStatus,
     pub titlebar_painter: TitlebarPainter,
     pub active_resize: Option<(Window, ResizeEdge)>,
     pub handles_updated: std::time::Instant,
@@ -102,7 +108,7 @@ impl State {
     pub fn new(
         event_loop: &mut EventLoop<'static, Self>,
         display: Display<Self>,
-        mut graphics: WinitGraphicsBackend<GlesRenderer>,
+        mut backend: Backend,
     ) -> Self {
         let dh = display.handle();
 
@@ -112,7 +118,7 @@ impl State {
             .expect("default keymap should compile");
         seat.add_pointer();
 
-        let (dmabuf_state, dmabuf_global) = init_dmabuf(&dh, &mut graphics);
+        let (dmabuf_state, dmabuf_global) = init_dmabuf(&dh, backend.renderer());
 
         Self {
             socket_name: init_wayland_listener(display, event_loop),
@@ -120,10 +126,11 @@ impl State {
             loop_signal: event_loop.get_signal(),
             start_time: std::time::Instant::now(),
 
-            graphics,
+            backend,
             space: Space::default(),
             popups: PopupManager::default(),
             seat,
+            cursor_status: CursorImageStatus::default_named(),
             titlebar_painter: TitlebarPainter::new(),
             active_resize: None,
             handles_updated: std::time::Instant::now(),
@@ -224,7 +231,127 @@ impl State {
         let step = CASCADE_STEP * (self.windows_opened % CASCADE_LENGTH);
         self.windows_opened += 1;
         let offset = Point::from((CASCADE_STEP + step, CASCADE_STEP + TITLEBAR_HEIGHT + step));
-        self.usable_area().loc + offset
+        self.usable_area_at(self.pointer_location()).loc + offset
+    }
+
+    pub fn pointer_location(&self) -> Point<f64, Logical> {
+        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        pointer.current_location()
+    }
+
+    /// The output showing `pos`, or failing that the first one.
+    pub fn output_at(&self, pos: Point<f64, Logical>) -> Option<&Output> {
+        let shows_pos = |output: &&Output| {
+            self.space
+                .output_geometry(output)
+                .is_some_and(|geometry| geometry.to_f64().contains(pos))
+        };
+        self.space
+            .outputs()
+            .find(shows_pos)
+            .or_else(|| self.space.outputs().next())
+    }
+
+    /// The output showing the most of a window, or failing that the first one. Part of a window
+    /// can hang off the far edge of every output, so no single point of it will do for this.
+    pub fn output_of_window(&self, window: &Window) -> Option<&Output> {
+        let frame = self.window_frame(window)?;
+        self.space
+            .outputs()
+            .filter_map(|output| Some((output, self.space.output_geometry(output)?)))
+            .max_by_key(|(_, geometry)| overlap_area(frame, *geometry))
+            .map(|(output, _)| output)
+    }
+
+    /// Lays the outputs out side by side, then rescues whatever that left off screen.
+    pub fn arrange_outputs(&mut self) {
+        let outputs: Vec<Output> = self.space.outputs().cloned().collect();
+        let mut x = 0;
+        for output in outputs {
+            let Some(geometry) = self.space.output_geometry(&output) else {
+                continue;
+            };
+            output.change_current_state(None, None, None, Some((x, 0).into()));
+            self.space.map_output(&output, (x, 0));
+            layer_map_for_output(&output).arrange();
+            x += geometry.size.w;
+        }
+
+        // With no outputs at all there's nowhere to rescue anything to, until one comes back.
+        if self.space.outputs().next().is_some() {
+            self.rescue_pointer();
+            self.rescue_windows();
+        }
+    }
+
+    /// Brings windows left behind by an output that's gone back to where they can be reached.
+    fn rescue_windows(&mut self) {
+        let stranded: Vec<Window> = self
+            .space
+            .elements()
+            .filter(|window| !self.is_on_an_output(window))
+            .cloned()
+            .collect();
+        for window in stranded {
+            self.forget_snap(&window);
+            let location = self.next_window_location();
+            self.space.map_element(window, location, false);
+        }
+    }
+
+    fn is_on_an_output(&self, window: &Window) -> bool {
+        let Some(frame) = self.window_frame(window) else {
+            return true;
+        };
+        self.space.outputs().any(|output| {
+            self.space
+                .output_geometry(output)
+                .is_some_and(|geometry| geometry.overlaps(frame))
+        })
+    }
+
+    fn rescue_pointer(&mut self) {
+        let location = self.pointer_location();
+        let is_shown = self.space.outputs().any(|output| {
+            self.space
+                .output_geometry(output)
+                .is_some_and(|geometry| geometry.to_f64().contains(location))
+        });
+        if !is_shown {
+            self.center_pointer();
+        }
+    }
+
+    /// Puts the pointer in the middle of the first output.
+    pub fn center_pointer(&mut self) {
+        let center = self
+            .space
+            .outputs()
+            .next()
+            .and_then(|output| self.space.output_geometry(output))
+            .map(|geometry| {
+                let geometry = geometry.to_f64();
+                geometry.loc + geometry.size.downscale(2.0).to_point()
+            });
+        if let Some(center) = center {
+            self.move_pointer(center, self.start_time.elapsed().as_millis() as u32);
+        }
+    }
+
+    /// Moves the pointer to `location`, telling whatever is there.
+    pub fn move_pointer(&mut self, location: Point<f64, Logical>, time: u32) {
+        let under = self.under(location).and_then(Under::into_surface);
+        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        pointer.motion(
+            self,
+            under,
+            &MotionEvent {
+                location,
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            },
+        );
+        pointer.frame(self);
     }
 
     pub fn spawn_terminal(&self) {
@@ -253,12 +380,14 @@ impl State {
     }
 }
 
-fn init_dmabuf(
-    dh: &DisplayHandle,
-    graphics: &mut WinitGraphicsBackend<GlesRenderer>,
-) -> (DmabufState, DmabufGlobal) {
-    let formats = graphics.renderer().dmabuf_formats();
-    let render_node = EGLDevice::device_for_display(graphics.renderer().egl_context().display())
+fn overlap_area(a: Rectangle<i32, Logical>, b: Rectangle<i32, Logical>) -> i32 {
+    a.intersection(b)
+        .map_or(0, |overlap| overlap.size.w * overlap.size.h)
+}
+
+fn init_dmabuf(dh: &DisplayHandle, renderer: &mut GlesRenderer) -> (DmabufState, DmabufGlobal) {
+    let formats = renderer.dmabuf_formats();
+    let render_node = EGLDevice::device_for_display(renderer.egl_context().display())
         .and_then(|device| device.try_get_render_node());
 
     let mut state = DmabufState::new();
@@ -317,4 +446,24 @@ pub struct ClientState {
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn a_window_hanging_off_a_screen_still_overlaps_it() {
+        let first = rect(0, 0, 1280, 800);
+        let second = rect(1280, 0, 1024, 768);
+        // Its center is past the far edge of the second screen.
+        let window = rect(2024, 281, 800, 628);
+
+        assert_eq!(overlap_area(window, first), 0);
+        assert_eq!(overlap_area(window, second), 280 * 487);
+    }
 }

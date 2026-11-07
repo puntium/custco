@@ -108,7 +108,8 @@ impl PointerGrab<State> for WindowGrab {
         match &self.drag {
             Drag::Move { initial_location } => {
                 let location = (initial_location.to_f64() + delta).to_i32_round();
-                let location = with_reachable_titlebar(location, data.usable_area());
+                let location =
+                    with_reachable_titlebar(location, data.usable_area_at(event.location));
                 data.space.map_element(self.window.clone(), location, true);
             }
             Drag::Resize(resize) => resize.update(&self.window, delta),

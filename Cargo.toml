@@ -5,10 +5,21 @@ edition = "2021"
 
 [dependencies]
 cosmic-text = "0.12"
+smithay-drm-extras = { version = "0.1", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+xcursor = "0.3"
 
 [dependencies.smithay]
 version = "0.7"
 default-features = false
-features = ["backend_drm", "backend_winit", "desktop", "wayland_frontend"]
+features = [
+    "backend_drm",
+    "backend_gbm",
+    "backend_libinput",
+    "backend_session_libseat",
+    "backend_udev",
+    "backend_winit",
+    "desktop",
+    "wayland_frontend",
+]

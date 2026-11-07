@@ -12,6 +12,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Use Smithay.
 - The repo is `puntium/custco`.
 - The git author email is `self@puntium.me`.
+- custco can be the root compositor in a Wayland session.
 
 ### Development
 
@@ -64,3 +65,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for keyboard window movement, starting with stateful Win+arrow snapping to halves and quarters with 10px of margin.
 - Chose Ctrl+Shift+Win instead of Win as the modifier when custco runs nested.
 - Changed the nested modifier from Ctrl+Shift+Win to Ctrl+Alt+Win.
+
+### 2026-11-06
+
+- Asked for custco to be able to run as the root compositor in a Wayland session.

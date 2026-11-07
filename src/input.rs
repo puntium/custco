@@ -1,17 +1,16 @@
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     input::{
         keyboard::{keysyms, FilterResult, ModifiersState},
-        pointer::{AxisFrame, ButtonEvent, MotionEvent},
+        pointer::{AxisFrame, ButtonEvent},
     },
-    utils::{Logical, Point, SERIAL_COUNTER},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
 };
 
 use crate::{
-    backend::NESTED,
     grabs::BTN_LEFT,
     layers::Under,
     snap::Direction,
@@ -21,6 +20,8 @@ use crate::{
 enum Action {
     OpenTerminal,
     Snap(Direction),
+    SwitchVt(i32),
+    Quit,
 }
 
 /// Whether `modifiers` are the ones that move windows. The host compositor keeps Win+arrows for
@@ -39,11 +40,32 @@ fn arrow_direction(keysym: u32) -> Option<Direction> {
     }
 }
 
+/// The virtual terminal that `keysym` asks for, which is what Ctrl+Alt+F1 and so on produce.
+fn switch_vt_target(keysym: u32) -> Option<i32> {
+    (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12)
+        .contains(&keysym)
+        .then(|| (keysym - keysyms::KEY_XF86Switch_VT_1 + 1) as i32)
+}
+
+/// Keeps `pos` inside the rectangle, which is exclusive at its far edges.
+fn clamp_to(pos: Point<f64, Logical>, area: Rectangle<i32, Logical>) -> Point<f64, Logical> {
+    let min = area.loc.to_f64();
+    let max = (area.loc + area.size).to_f64();
+    (
+        pos.x.clamp(min.x, max.x - 1.0),
+        pos.y.clamp(min.y, max.y - 1.0),
+    )
+        .into()
+}
+
 impl State {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         match event {
             InputEvent::Keyboard { event } => self.on_key::<I>(event),
-            InputEvent::PointerMotionAbsolute { event } => self.on_pointer_motion::<I>(event),
+            InputEvent::PointerMotion { event } => self.on_pointer_motion::<I>(event),
+            InputEvent::PointerMotionAbsolute { event } => {
+                self.on_pointer_motion_absolute::<I>(event)
+            }
             InputEvent::PointerButton { event } => self.on_pointer_button::<I>(event),
             InputEvent::PointerAxis { event } => self.on_pointer_axis::<I>(event),
             _ => return,
@@ -54,6 +76,7 @@ impl State {
     fn on_key<I: InputBackend>(&mut self, event: I::KeyboardKeyEvent) {
         let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
         let key_state = event.state();
+        let nested = self.backend.is_nested();
 
         let action = keyboard.input(
             self,
@@ -69,7 +92,13 @@ impl State {
                 if modifiers.alt && sym == keysyms::KEY_Return {
                     return FilterResult::Intercept(Action::OpenTerminal);
                 }
-                match arrow_direction(sym).filter(|_| moves_windows(modifiers, NESTED)) {
+                if modifiers.ctrl && modifiers.alt && sym == keysyms::KEY_BackSpace {
+                    return FilterResult::Intercept(Action::Quit);
+                }
+                if let Some(vt) = switch_vt_target(sym).filter(|_| !nested) {
+                    return FilterResult::Intercept(Action::SwitchVt(vt));
+                }
+                match arrow_direction(sym).filter(|_| moves_windows(modifiers, nested)) {
                     Some(direction) => FilterResult::Intercept(Action::Snap(direction)),
                     None => FilterResult::Forward,
                 }
@@ -79,11 +108,34 @@ impl State {
         match action {
             Some(Action::OpenTerminal) => self.spawn_terminal(),
             Some(Action::Snap(direction)) => self.snap_focused_window(direction),
+            Some(Action::SwitchVt(vt)) => self.backend.change_vt(vt),
+            Some(Action::Quit) => self.loop_signal.stop(),
             None => {}
         }
     }
 
-    fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionAbsoluteEvent) {
+    fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
+        let current = self.pointer_location();
+        let target = current + event.delta();
+
+        // The pointer can cross to another output, but stops at any edge with nothing beyond.
+        let geometry = |pos| {
+            let output = self.output_at(pos)?;
+            self.space.output_geometry(output)
+        };
+        let target = match geometry(target) {
+            Some(area) if area.to_f64().contains(target) => target,
+            Some(_) => geometry(current).map_or(target, |area| clamp_to(target, area)),
+            None => return,
+        };
+
+        self.move_pointer(target, event.time_msec());
+    }
+
+    fn on_pointer_motion_absolute<I: InputBackend>(
+        &mut self,
+        event: I::PointerMotionAbsoluteEvent,
+    ) {
         let Some(output) = self.space.outputs().next() else {
             return;
         };
@@ -94,25 +146,7 @@ impl State {
         // The host keeps reporting motion past the window edge during a drag. Clamping keeps
         // the grabbed part of the title bar on screen.
         let pos = event.position_transformed(geometry.size) + geometry.loc.to_f64();
-        let max = (geometry.loc + geometry.size).to_f64();
-        let pos: Point<f64, Logical> = (
-            pos.x.clamp(geometry.loc.x as f64, max.x - 1.0),
-            pos.y.clamp(geometry.loc.y as f64, max.y - 1.0),
-        )
-            .into();
-
-        let under = self.under(pos).and_then(Under::into_surface);
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
-        pointer.motion(
-            self,
-            under,
-            &MotionEvent {
-                location: pos,
-                serial: SERIAL_COUNTER.next_serial(),
-                time: event.time_msec(),
-            },
-        );
-        pointer.frame(self);
+        self.move_pointer(clamp_to(pos, geometry), event.time_msec());
     }
 
     fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
@@ -121,8 +155,9 @@ impl State {
         let button = event.button_code();
         let state = event.state();
         let mut frame_press = None;
+        let was_grabbed = pointer.is_grabbed();
 
-        if state == ButtonState::Pressed && !pointer.is_grabbed() {
+        if state == ButtonState::Pressed && !was_grabbed {
             match self.under(pointer.current_location()) {
                 Some(Under::Window(window, part)) => {
                     self.focus_window(&window, serial);
@@ -148,6 +183,12 @@ impl State {
 
         if let Some((window, part)) = frame_press {
             self.start_frame_drag(window, part, button, serial);
+        }
+
+        // A grab gives focus back to what was under the pointer before the last motion, but a
+        // drag has since moved things around.
+        if was_grabbed && !pointer.is_grabbed() {
+            self.move_pointer(pointer.current_location(), event.time_msec());
         }
     }
 
@@ -190,6 +231,20 @@ mod tests {
             alt,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn function_key_keysyms_pick_their_virtual_terminal() {
+        assert_eq!(switch_vt_target(keysyms::KEY_XF86Switch_VT_1), Some(1));
+        assert_eq!(switch_vt_target(keysyms::KEY_XF86Switch_VT_12), Some(12));
+        assert_eq!(switch_vt_target(keysyms::KEY_F1), None);
+    }
+
+    #[test]
+    fn clamping_stops_inside_the_far_edges() {
+        let area = Rectangle::new((100, 0).into(), (50, 20).into());
+        let pos = clamp_to((500.0, -5.0).into(), area);
+        assert_eq!((pos.x, pos.y), (149.0, 0.0));
     }
 
     #[test]

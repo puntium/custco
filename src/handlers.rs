@@ -12,6 +12,7 @@ use smithay::{
         WindowSurfaceType,
     },
     input::{
+        keyboard::LedState,
         pointer::{CursorImageStatus, Focus, GrabStartData},
         Seat, SeatHandler, SeatState,
     },
@@ -138,12 +139,7 @@ impl DmabufHandler for State {
         dmabuf: Dmabuf,
         notifier: ImportNotifier,
     ) {
-        if self
-            .graphics
-            .renderer()
-            .import_dmabuf(&dmabuf, None)
-            .is_ok()
-        {
+        if self.backend.renderer().import_dmabuf(&dmabuf, None).is_ok() {
             let _ = notifier.successful::<Self>();
         } else {
             notifier.failed();
@@ -160,8 +156,14 @@ impl SeatHandler for State {
         &mut self.seat_state
     }
 
-    // The host draws the cursor while nested.
-    fn cursor_image(&mut self, _seat: &Seat<Self>, _image: CursorImageStatus) {}
+    // The host draws the cursor while nested, so this only gets used in a session.
+    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        self.cursor_status = image;
+    }
+
+    fn led_state_changed(&mut self, _seat: &Seat<Self>, leds: LedState) {
+        self.backend.update_leds(leds);
+    }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
         let dh = &self.display_handle;
@@ -349,7 +351,7 @@ impl WlrLayerShellHandler for State {
         let output = output
             .as_ref()
             .and_then(Output::from_resource)
-            .or_else(|| self.space.outputs().next().cloned());
+            .or_else(|| self.output_at(self.pointer_location()).cloned());
         let Some(output) = output else {
             surface.send_close();
             return;
@@ -422,9 +424,7 @@ impl State {
             return;
         };
         let Some(output_geometry) = self
-            .space
-            .outputs()
-            .next()
+            .output_at(root_location.to_f64())
             .and_then(|output| self.space.output_geometry(output))
         else {
             return;
@@ -446,10 +446,11 @@ impl State {
             return Some(self.space.element_geometry(&window)?.loc);
         }
 
-        let output = self.space.outputs().next()?;
-        let map = layer_map_for_output(output);
-        let layer = map.layer_for_surface(root, WindowSurfaceType::TOPLEVEL)?;
-        Some(self.space.output_geometry(output)?.loc + map.layer_geometry(layer)?.loc)
+        self.space.outputs().find_map(|output| {
+            let map = layer_map_for_output(output);
+            let layer = map.layer_for_surface(root, WindowSurfaceType::TOPLEVEL)?;
+            Some(self.space.output_geometry(output)?.loc + map.layer_geometry(layer)?.loc)
+        })
     }
 }
 

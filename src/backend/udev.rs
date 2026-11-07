@@ -1,0 +1,594 @@
+use std::{collections::HashMap, time::Duration};
+
+use smithay::{
+    backend::{
+        allocator::{
+            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+            Fourcc,
+        },
+        drm::{
+            compositor::{FrameFlags, RenderFrameError},
+            exporter::gbm::GbmFramebufferExporter,
+            output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
+            DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmNode,
+        },
+        egl::{EGLContext, EGLDisplay},
+        input::InputEvent,
+        libinput::{LibinputInputBackend, LibinputSessionInterface},
+        renderer::{damage::Error as DamageError, gles::GlesRenderer},
+        session::{libseat::LibSeatSession, Event as SessionEvent, Session},
+        udev::{all_gpus, primary_gpu, UdevBackend, UdevEvent},
+        SwapBuffersError,
+    },
+    desktop::{layer_map_for_output, utils::send_frames_surface_tree},
+    input::{keyboard::LedState, pointer::CursorImageStatus},
+    output::{Mode, Output, PhysicalProperties, Scale},
+    reexports::{
+        calloop::{
+            timer::{TimeoutAction, Timer},
+            EventLoop, LoopHandle, RegistrationToken,
+        },
+        drm::{
+            self,
+            control::{connector, crtc, ModeTypeFlags},
+        },
+        input::{Device as InputDevice, DeviceCapability, Libinput},
+        rustix::fs::OFlags,
+        wayland_server::{backend::GlobalId, Display},
+    },
+    utils::DeviceFd,
+};
+use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
+
+use super::{scene_elements, Backend, Element, BACKGROUND};
+use crate::{cursor::Cursor, state::State};
+
+type Allocator = GbmAllocator<DrmDeviceFd>;
+type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
+type Outputs = DrmOutputManager<Allocator, Exporter, (), DrmDeviceFd>;
+type Scanout = DrmOutput<Allocator, Exporter, (), DrmDeviceFd>;
+
+const COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Abgr8888];
+
+/// Only the cursor gets a plane of its own. Everything else is composited by the renderer.
+const FRAME_FLAGS: FrameFlags = FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
+
+/// How much of the time between two vblanks to leave clients for drawing, before compositing
+/// what they've got.
+const REPAINT_DELAY: f64 = 0.6;
+
+/// How dense a screen has to be for things to be drawn at double size.
+const HIDPI_THRESHOLD: f64 = 192.0;
+
+/// For an output that hasn't reported a refresh rate.
+const FALLBACK_FRAME: Duration = Duration::from_micros(16_667);
+
+/// A connected screen.
+struct Surface {
+    output: Output,
+    global: GlobalId,
+    scanout: Scanout,
+    /// A frame is on its way to the screen, and the vblank event will say when it's there.
+    awaiting_vblank: bool,
+    repaint_timer: Option<RegistrationToken>,
+}
+
+pub struct Udev {
+    session: LibSeatSession,
+    libinput: Libinput,
+    keyboards: Vec<InputDevice>,
+    handle: LoopHandle<'static, State>,
+    node: DrmNode,
+    renderer: GlesRenderer,
+    outputs: Outputs,
+    scanner: DrmScanner,
+    surfaces: HashMap<crtc::Handle, Surface>,
+    cursor: Cursor,
+}
+
+impl Udev {
+    pub fn renderer(&mut self) -> &mut GlesRenderer {
+        &mut self.renderer
+    }
+
+    pub fn change_vt(&mut self, vt: i32) {
+        if let Err(error) = self.session.change_vt(vt) {
+            tracing::warn!(%error, vt, "failed to switch virtual terminal");
+        }
+    }
+
+    pub fn update_leds(&mut self, leds: LedState) {
+        for keyboard in &mut self.keyboards {
+            keyboard.led_update(leds.into());
+        }
+    }
+}
+
+/// Starts custco as the root compositor of the current login session. This takes over the
+/// session's screens and input devices.
+pub fn start(
+    event_loop: &mut EventLoop<'static, State>,
+    display: Display<State>,
+) -> Result<State, Box<dyn std::error::Error>> {
+    let (mut session, session_events) = LibSeatSession::new()
+        .map_err(|error| format!("couldn't take control of the login session: {error}"))?;
+    let seat = session.seat();
+
+    let path = primary_gpu(&seat)?
+        .or_else(|| all_gpus(&seat).ok()?.into_iter().next())
+        .ok_or("no GPU found")?;
+    tracing::info!(?path, "using this GPU");
+    let node = DrmNode::from_path(&path)?;
+
+    let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
+    let fd = DrmDeviceFd::new(DeviceFd::from(session.open(&path, flags)?));
+    let (drm, drm_events) = DrmDevice::new(fd.clone(), true)?;
+    let gbm = GbmDevice::new(fd)?;
+
+    // Safety: the GBM device outlives the display, and nothing else uses EGL with it.
+    let egl = unsafe { EGLDisplay::new(gbm.clone())? };
+    let context = EGLContext::new(&egl)?;
+    let render_formats = context.dmabuf_render_formats().clone();
+    // Safety: the context is current on this thread, the only one that ever renders.
+    let renderer = unsafe { GlesRenderer::new(context)? };
+
+    let outputs = DrmOutputManager::new(
+        drm,
+        GbmAllocator::new(
+            gbm.clone(),
+            GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+        ),
+        GbmFramebufferExporter::new(gbm.clone(), None),
+        Some(gbm),
+        COLOR_FORMATS,
+        render_formats,
+    );
+
+    let mut libinput =
+        Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.clone().into());
+    libinput
+        .udev_assign_seat(&seat)
+        .map_err(|()| format!("libinput couldn't take seat {seat}"))?;
+    let input_events = LibinputInputBackend::new(libinput.clone());
+
+    let udev_events = UdevBackend::new(&seat)?;
+
+    let handle = event_loop.handle();
+    let backend = Udev {
+        session,
+        libinput,
+        keyboards: Vec::new(),
+        handle: handle.clone(),
+        node,
+        renderer,
+        outputs,
+        scanner: DrmScanner::new(),
+        surfaces: HashMap::new(),
+        cursor: Cursor::new(),
+    };
+    let mut state = State::new(event_loop, display, Backend::Session(Box::new(backend)));
+
+    handle.insert_source(input_events, |mut event, _, state| {
+        state.track_input_device(&mut event);
+        state.process_input_event(event);
+    })?;
+    handle.insert_source(session_events, |event, _, state| match event {
+        SessionEvent::PauseSession => state.pause_session(),
+        SessionEvent::ActivateSession => state.resume_session(),
+    })?;
+    handle.insert_source(drm_events, |event, _, state| match event {
+        DrmEvent::VBlank(crtc) => state.on_vblank(crtc),
+        DrmEvent::Error(error) => tracing::error!(%error, "DRM error"),
+    })?;
+    handle.insert_source(udev_events, |event, _, state| state.on_udev_event(event))?;
+
+    state.scan_connectors();
+    state.center_pointer();
+    Ok(state)
+}
+
+impl State {
+    fn udev(&mut self) -> &mut Udev {
+        match &mut self.backend {
+            Backend::Session(udev) => udev,
+            Backend::Nested(_) => unreachable!("only the session backend has a udev side"),
+        }
+    }
+
+    fn track_input_device(&mut self, event: &mut InputEvent<LibinputInputBackend>) {
+        match event {
+            InputEvent::DeviceAdded { device } => {
+                // Touchpads come with tapping turned off.
+                if device.config_tap_finger_count() > 0 {
+                    let _ = device.config_tap_set_enabled(true);
+                }
+                if device.has_capability(DeviceCapability::Keyboard) {
+                    let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+                    device.led_update(keyboard.led_state().into());
+                    self.udev().keyboards.push(device.clone());
+                }
+            }
+            InputEvent::DeviceRemoved { device } => {
+                self.udev().keyboards.retain(|keyboard| keyboard != device);
+            }
+            _ => {}
+        }
+    }
+
+    /// Another session is taking over the screens, such as after a VT switch.
+    fn pause_session(&mut self) {
+        tracing::info!("session paused");
+        let udev = self.udev();
+        udev.libinput.suspend();
+        udev.outputs.pause();
+
+        // Any frame on its way now won't get a vblank. A repaint timer can just run out, since
+        // repainting does nothing until the session resumes.
+        for surface in udev.surfaces.values_mut() {
+            surface.awaiting_vblank = false;
+        }
+    }
+
+    fn resume_session(&mut self) {
+        tracing::info!("session resumed");
+        let udev = self.udev();
+        if udev.libinput.resume().is_err() {
+            tracing::error!("failed to resume libinput");
+        }
+        // Whoever had the screens may have left them set up in a way that doesn't fit with
+        // ours, and there's no telling, so this starts over from everything turned off.
+        if let Err(error) = udev.outputs.activate(true) {
+            tracing::error!(%error, "failed to get the DRM device back");
+            self.loop_signal.stop();
+            return;
+        }
+
+        // Screens may have come and gone in the meantime.
+        self.scan_connectors();
+        let crtcs: Vec<_> = self.udev().surfaces.keys().copied().collect();
+        for crtc in crtcs {
+            self.schedule_repaint(crtc, Duration::ZERO);
+        }
+    }
+
+    fn on_udev_event(&mut self, event: UdevEvent) {
+        let primary = self.udev().node.dev_id();
+        match event {
+            UdevEvent::Changed { device_id } if device_id == primary => self.scan_connectors(),
+            UdevEvent::Removed { device_id } if device_id == primary => {
+                tracing::error!("the GPU went away");
+                self.loop_signal.stop();
+            }
+            _ => {}
+        }
+    }
+
+    /// Brings the outputs in line with the connectors that have screens plugged in.
+    fn scan_connectors(&mut self) {
+        let udev = self.udev();
+        // Connectors can't be set up from the background, so resuming will catch up on these.
+        if !udev.session.is_active() {
+            return;
+        }
+
+        let scan = match udev.scanner.scan_connectors(udev.outputs.device()) {
+            Ok(scan) => scan,
+            Err(error) => {
+                tracing::warn!(%error, "failed to scan connectors");
+                return;
+            }
+        };
+
+        for event in scan {
+            match event {
+                DrmScanEvent::Connected {
+                    connector,
+                    crtc: Some(crtc),
+                } => self.connector_connected(&connector, crtc),
+                DrmScanEvent::Disconnected {
+                    crtc: Some(crtc), ..
+                } => self.connector_disconnected(crtc),
+                _ => {}
+            }
+        }
+
+        self.arrange_outputs();
+    }
+
+    fn connector_connected(&mut self, connector: &connector::Info, crtc: crtc::Handle) {
+        let name = format!(
+            "{}-{}",
+            connector.interface().as_str(),
+            connector.interface_id()
+        );
+        let Some(drm_mode) = preferred_mode(connector) else {
+            tracing::warn!(name, "connector has no modes");
+            return;
+        };
+
+        let (width, height) = connector.size().unwrap_or((0, 0));
+        let output = Output::new(
+            name.clone(),
+            PhysicalProperties {
+                size: (width as i32, height as i32).into(),
+                subpixel: connector.subpixel().into(),
+                make: "Unknown".into(),
+                model: "Unknown".into(),
+            },
+        );
+        let mode = Mode::from(drm_mode);
+        let scale = configured_scale().unwrap_or_else(|| guess_scale(mode.size.w, width));
+        output.set_preferred(mode);
+        output.change_current_state(Some(mode), None, Some(Scale::Integer(scale)), None);
+
+        let udev = self.udev();
+        let scanout = udev.outputs.initialize_output::<_, Element>(
+            crtc,
+            drm_mode,
+            &[connector.handle()],
+            &output,
+            None,
+            &mut udev.renderer,
+            &DrmOutputRenderElements::default(),
+        );
+        let scanout = match scanout {
+            Ok(scanout) => scanout,
+            Err(error) => {
+                tracing::warn!(name, %error, "failed to set up a screen");
+                return;
+            }
+        };
+
+        tracing::info!(name, size = ?mode.size, scale, "screen connected");
+        let global = output.create_global::<State>(&self.display_handle);
+        self.space.map_output(&output, (0, 0));
+        self.udev().surfaces.insert(
+            crtc,
+            Surface {
+                output,
+                global,
+                scanout,
+                awaiting_vblank: false,
+                repaint_timer: None,
+            },
+        );
+        self.schedule_repaint(crtc, Duration::ZERO);
+    }
+
+    fn connector_disconnected(&mut self, crtc: crtc::Handle) {
+        let udev = self.udev();
+        let Some(surface) = udev.surfaces.remove(&crtc) else {
+            return;
+        };
+        if let Some(timer) = surface.repaint_timer {
+            udev.handle.remove(timer);
+        }
+
+        tracing::info!(name = surface.output.name(), "screen disconnected");
+        for layer in layer_map_for_output(&surface.output).layers() {
+            layer.layer_surface().send_close();
+        }
+        self.space.unmap_output(&surface.output);
+        self.display_handle.remove_global::<State>(surface.global);
+    }
+
+    fn on_vblank(&mut self, crtc: crtc::Handle) {
+        let Some(surface) = self.udev().surfaces.get_mut(&crtc) else {
+            return;
+        };
+        surface.awaiting_vblank = false;
+        if let Err(error) = surface.scanout.frame_submitted() {
+            tracing::warn!(%error, "failed to finish a frame");
+        }
+
+        let delay = frame_duration(&surface.output).mul_f64(REPAINT_DELAY);
+        self.schedule_repaint(crtc, delay);
+    }
+
+    fn schedule_repaint(&mut self, crtc: crtc::Handle, delay: Duration) {
+        let udev = self.udev();
+        let handle = udev.handle.clone();
+        let Some(surface) = udev.surfaces.get_mut(&crtc) else {
+            return;
+        };
+        if surface.repaint_timer.is_some() {
+            return;
+        }
+
+        let timer = handle.insert_source(Timer::from_duration(delay), move |_, _, state| {
+            if let Some(surface) = state.udev().surfaces.get_mut(&crtc) {
+                surface.repaint_timer = None;
+            }
+            state.repaint(crtc);
+            TimeoutAction::Drop
+        });
+        match timer {
+            Ok(timer) => surface.repaint_timer = Some(timer),
+            Err(error) => tracing::error!(%error, "failed to schedule a repaint"),
+        }
+    }
+
+    fn repaint(&mut self, crtc: crtc::Handle) {
+        let udev = self.udev();
+        if !udev.session.is_active() {
+            return;
+        }
+        let Some(surface) = udev.surfaces.get(&crtc) else {
+            return;
+        };
+        if surface.awaiting_vblank {
+            return;
+        }
+        let output = surface.output.clone();
+
+        self.before_frame();
+        let queued = self.draw(crtc, &output);
+        self.after_frame(&output);
+        if let CursorImageStatus::Surface(surface) = &self.cursor_status {
+            send_frames_surface_tree(
+                surface,
+                &output,
+                self.start_time.elapsed(),
+                Some(Duration::ZERO),
+                |_, _| Some(output.clone()),
+            );
+        }
+
+        let queued = match queued {
+            Ok(queued) => queued,
+            Err(error) => {
+                self.recover_from(error);
+                false
+            }
+        };
+        if let Some(surface) = self.udev().surfaces.get_mut(&crtc) {
+            surface.awaiting_vblank = queued;
+        }
+        // Nothing changed, or something went wrong, so no vblank is coming to drive the next
+        // repaint.
+        if !queued {
+            self.schedule_repaint(crtc, frame_duration(&output));
+        }
+    }
+
+    /// Renders and queues a frame, and returns whether there was anything new to show.
+    fn draw(&mut self, crtc: crtc::Handle, output: &Output) -> Result<bool, SwapBuffersError> {
+        let scale = output.current_scale().fractional_scale();
+        let time = self.start_time.elapsed();
+        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer_location = pointer.current_location();
+        let geometry = self.space.output_geometry(output);
+
+        let Backend::Session(udev) = &mut self.backend else {
+            unreachable!("only the session backend draws this way");
+        };
+        let Udev {
+            renderer,
+            surfaces,
+            cursor,
+            ..
+        } = udev.as_mut();
+        let Some(surface) = surfaces.get_mut(&crtc) else {
+            return Ok(false);
+        };
+
+        let mut elements = match geometry {
+            Some(geometry) if geometry.to_f64().contains(pointer_location) => cursor.elements(
+                renderer,
+                &self.cursor_status,
+                pointer_location - geometry.loc.to_f64(),
+                scale,
+                time,
+            ),
+            _ => Vec::new(),
+        };
+        elements.extend(scene_elements(
+            renderer,
+            &self.space,
+            output,
+            &mut self.titlebar_painter,
+            scale,
+        ));
+
+        let has_damage = surface
+            .scanout
+            .render_frame(renderer, &elements, BACKGROUND, FRAME_FLAGS)
+            .map(|frame| !frame.is_empty)
+            .map_err(|error| match error {
+                RenderFrameError::PrepareFrame(error) => error.into(),
+                RenderFrameError::RenderFrame(DamageError::Rendering(error)) => error.into(),
+                RenderFrameError::RenderFrame(error) => {
+                    SwapBuffersError::TemporaryFailure(error.to_string().into())
+                }
+            })?;
+
+        if has_damage {
+            surface.scanout.queue_frame(())?;
+        }
+        Ok(has_damage)
+    }
+
+    fn recover_from(&mut self, error: SwapBuffersError) {
+        match error {
+            SwapBuffersError::AlreadySwapped => {}
+            SwapBuffersError::TemporaryFailure(error) => {
+                tracing::warn!(%error, "failed to show a frame");
+            }
+            SwapBuffersError::ContextLost(error) => {
+                if matches!(error.downcast_ref(), Some(DrmError::TestFailed(_))) {
+                    tracing::warn!(%error, "the screens rejected a frame, resetting them");
+                    if let Err(error) = self.udev().outputs.device_mut().reset_state() {
+                        tracing::error!(%error, "failed to reset the DRM device");
+                        self.loop_signal.stop();
+                    }
+                } else {
+                    tracing::error!(%error, "lost the GPU");
+                    self.loop_signal.stop();
+                }
+            }
+        }
+    }
+}
+
+/// The mode a screen asks to be driven at, or failing that the first it offers.
+fn preferred_mode(connector: &connector::Info) -> Option<drm::control::Mode> {
+    let modes = connector.modes();
+    modes
+        .iter()
+        .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
+        .or(modes.first())
+        .copied()
+}
+
+/// The scale that `CUSTCO_SCALE` asks for, which applies to every screen.
+fn configured_scale() -> Option<i32> {
+    std::env::var("CUSTCO_SCALE")
+        .ok()?
+        .parse()
+        .ok()
+        .filter(|&scale| scale >= 1)
+}
+
+/// Works out a scale from how many pixels a screen packs in. Projectors and the like report no
+/// size, or a meaningless one, and those get drawn as they come.
+fn guess_scale(width_pixels: i32, width_mm: u32) -> i32 {
+    if width_mm == 0 {
+        return 1;
+    }
+    let dpi = width_pixels as f64 * 25.4 / width_mm as f64;
+    if dpi >= HIDPI_THRESHOLD {
+        2
+    } else {
+        1
+    }
+}
+
+fn frame_duration(output: &Output) -> Duration {
+    output
+        .current_mode()
+        .filter(|mode| mode.refresh > 0)
+        .map_or(FALLBACK_FRAME, |mode| {
+            Duration::from_secs_f64(1_000.0 / mode.refresh as f64)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dense_laptop_panels_get_doubled() {
+        assert_eq!(guess_scale(2880, 290), 2);
+    }
+
+    #[test]
+    fn ordinary_screens_stay_as_they_are() {
+        assert_eq!(guess_scale(1920, 530), 1);
+        assert_eq!(guess_scale(3840, 600), 1);
+    }
+
+    #[test]
+    fn screens_that_report_no_size_stay_as_they_are() {
+        assert_eq!(guess_scale(3840, 0), 1);
+    }
+}

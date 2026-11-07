@@ -142,7 +142,7 @@ impl State {
             return;
         }
 
-        let area = self.usable_area();
+        let area = self.usable_area_of(&window);
         let unsnapped = snapped.map_or_else(
             || Rectangle::new(location, window.geometry().size),
             |snapped| snapped.unsnapped,

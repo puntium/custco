@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=custco
+Comment=A custom Wayland compositor
+Exec=custco --session
+Type=Application
+DesktopNames=custco

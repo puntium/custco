@@ -2,6 +2,7 @@ use std::sync::Mutex;
 
 use smithay::{
     desktop::{layer_map_for_output, LayerSurface, Window, WindowSurfaceType},
+    output::Output,
     reexports::wayland_server::{protocol::wl_surface::WlSurface, DisplayHandle, Resource},
     utils::{Logical, Point, Rectangle, Serial, SERIAL_COUNTER},
     wayland::{
@@ -57,28 +58,37 @@ impl State {
     /// `LayerMap::layer_under` only looks at bounding boxes, so a surface that lets clicks
     /// through with its input region would still stop the search.
     fn layer_under(&self, layers: &[Layer], pos: Point<f64, Logical>) -> Option<Under> {
-        let output = self.space.outputs().next()?;
-        let origin = self.space.output_geometry(output)?.loc;
-        let map = layer_map_for_output(output);
+        self.space.outputs().find_map(|output| {
+            let origin = self.space.output_geometry(output)?.loc;
+            let map = layer_map_for_output(output);
 
-        let under = layers
-            .iter()
-            .flat_map(|&layer| map.layers_on(layer).rev())
-            .find_map(|layer| {
-                let location = origin + map.layer_geometry(layer)?.loc;
-                let (surface, surface_loc) =
-                    layer.surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)?;
-                let hit = (surface, (surface_loc + location).to_f64());
-                Some(Under::Layer(layer.clone(), hit))
-            });
-        under
+            let under = layers
+                .iter()
+                .flat_map(|&layer| map.layers_on(layer).rev())
+                .find_map(|layer| {
+                    let location = origin + map.layer_geometry(layer)?.loc;
+                    let (surface, surface_loc) =
+                        layer.surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)?;
+                    let hit = (surface, (surface_loc + location).to_f64());
+                    Some(Under::Layer(layer.clone(), hit))
+                });
+            under
+        })
     }
 
-    /// The part of the screen that panels haven't reserved.
-    pub fn usable_area(&self) -> Rectangle<i32, Logical> {
-        let Some(output) = self.space.outputs().next() else {
-            return Rectangle::default();
-        };
+    /// The part of the output at `pos` that panels haven't reserved.
+    pub fn usable_area_at(&self, pos: Point<f64, Logical>) -> Rectangle<i32, Logical> {
+        self.output_at(pos)
+            .map_or_else(Rectangle::default, |output| self.usable_area(output))
+    }
+
+    /// The part of the output a window is on that panels haven't reserved.
+    pub fn usable_area_of(&self, window: &Window) -> Rectangle<i32, Logical> {
+        self.output_of_window(window)
+            .map_or_else(Rectangle::default, |output| self.usable_area(output))
+    }
+
+    fn usable_area(&self, output: &Output) -> Rectangle<i32, Logical> {
         let mut area = layer_map_for_output(output).non_exclusive_zone();
         if let Some(geometry) = self.space.output_geometry(output) {
             area.loc += geometry.loc;
@@ -128,17 +138,19 @@ impl State {
     /// The surface that has claimed the keyboard for itself, if any. The protocol only promises
     /// this to the layers above windows.
     pub fn exclusive_layer_surface(&self) -> Option<WlSurface> {
-        let map = layer_map_for_output(self.space.outputs().next()?);
-        let surface = ABOVE_WINDOWS
-            .iter()
-            .flat_map(|&layer| map.layers_on(layer).rev())
-            .find(|layer| {
-                !layer.bbox().is_empty()
-                    && layer.cached_state().keyboard_interactivity
-                        == KeyboardInteractivity::Exclusive
-            })
-            .map(|layer| layer.wl_surface().clone());
-        surface
+        self.space.outputs().find_map(|output| {
+            let map = layer_map_for_output(output);
+            let surface = ABOVE_WINDOWS
+                .iter()
+                .flat_map(|&layer| map.layers_on(layer).rev())
+                .find(|layer| {
+                    !layer.bbox().is_empty()
+                        && layer.cached_state().keyboard_interactivity
+                            == KeyboardInteractivity::Exclusive
+                })
+                .map(|layer| layer.wl_surface().clone());
+            surface
+        })
     }
 
     /// Puts keyboard focus right after layer surfaces change. Besides surfaces coming and going,
@@ -165,12 +177,11 @@ impl State {
         if !surface.is_alive() {
             return false;
         }
-        let Some(output) = self.space.outputs().next() else {
-            return true;
-        };
-        layer_map_for_output(output)
-            .layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)
-            .is_none_or(LayerSurface::can_receive_keyboard_focus)
+        self.space.outputs().all(|output| {
+            layer_map_for_output(output)
+                .layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)
+                .is_none_or(LayerSurface::can_receive_keyboard_focus)
+        })
     }
 
     /// Applies idle inhibitors. Smithay only reports the ones that are destroyed politely, so

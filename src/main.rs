@@ -1,4 +1,5 @@
 mod backend;
+mod cursor;
 mod grabs;
 mod handlers;
 mod handles;
@@ -9,9 +10,74 @@ mod snap;
 mod state;
 mod titlebar;
 
+use std::{ffi::OsStr, process::Command};
+
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
 use crate::state::State;
+
+const USAGE: &str = "usage: custco [--session]
+
+Runs as a window inside the current Wayland session.
+
+  --session  run as the root compositor of this login session, taking over its
+             screens and input devices";
+
+/// What gets passed on to services that dbus starts, so that they can find this session.
+const SESSION_VARIABLES: [(&str, &str); 3] = [
+    ("XDG_CURRENT_DESKTOP", "custco"),
+    ("XDG_SESSION_DESKTOP", "custco"),
+    ("XDG_SESSION_TYPE", "wayland"),
+];
+
+#[derive(Debug, PartialEq, Eq)]
+enum Mode {
+    Nested,
+    Session,
+}
+
+/// Works out the mode. Taking over the screens always has to be asked for, so that nothing
+/// run from a script or over ssh can do it by accident.
+fn parse_mode(
+    mut args: impl Iterator<Item = String>,
+    inside_wayland: bool,
+) -> Result<Mode, String> {
+    let mode = match args.next().as_deref() {
+        None => Mode::Nested,
+        Some("--session") => Mode::Session,
+        Some(argument) => return Err(format!("unknown argument {argument}\n\n{USAGE}")),
+    };
+    if let Some(argument) = args.next() {
+        return Err(format!("unknown argument {argument}\n\n{USAGE}"));
+    }
+    if mode == Mode::Session && inside_wayland {
+        return Err(
+            "--session is for starting a session, but this is already inside one. \
+                    Leave out --session to run nested."
+                .into(),
+        );
+    }
+    Ok(mode)
+}
+
+fn export_session_environment(socket_name: &OsStr) {
+    std::env::set_var("WAYLAND_DISPLAY", socket_name);
+    for (name, value) in SESSION_VARIABLES {
+        std::env::set_var(name, value);
+    }
+
+    let status = Command::new("dbus-update-activation-environment")
+        .arg("--systemd")
+        .arg("WAYLAND_DISPLAY")
+        .args(SESSION_VARIABLES.map(|(name, _)| name))
+        .status();
+    if !status.as_ref().is_ok_and(|status| status.success()) {
+        tracing::warn!(
+            ?status,
+            "failed to update the activation environment, so portals may not work"
+        );
+    }
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
@@ -20,15 +86,57 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
+    let inside_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let mode = parse_mode(std::env::args().skip(1), inside_wayland)?;
+
     let mut event_loop: EventLoop<State> = EventLoop::try_new()?;
     let display: Display<State> = Display::new()?;
 
-    let (graphics, winit_events) = smithay::backend::winit::init()?;
-    let mut state = State::new(&mut event_loop, display, graphics);
-    backend::init(&mut event_loop, &mut state, winit_events)?;
+    let mut state = match mode {
+        Mode::Nested => backend::winit::start(&mut event_loop, display)?,
+        Mode::Session => {
+            let state = backend::udev::start(&mut event_loop, display)?;
+            export_session_environment(&state.socket_name);
+            state
+        }
+    };
 
     tracing::info!(socket = ?state.socket_name, "custco is running");
 
-    event_loop.run(None, &mut state, |_| {})?;
+    // This can't wait for the next frame, since there are none while on another VT.
+    event_loop.run(None, &mut state, |state| {
+        let _ = state.display_handle.flush_clients();
+    })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mode(args: &[&str], inside_wayland: bool) -> Result<Mode, String> {
+        parse_mode(args.iter().map(|arg| arg.to_string()), inside_wayland)
+    }
+
+    #[test]
+    fn running_with_no_arguments_never_takes_over_the_screens() {
+        assert_eq!(mode(&[], true), Ok(Mode::Nested));
+        assert_eq!(mode(&[], false), Ok(Mode::Nested));
+    }
+
+    #[test]
+    fn a_session_has_to_be_asked_for() {
+        assert_eq!(mode(&["--session"], false), Ok(Mode::Session));
+    }
+
+    #[test]
+    fn a_session_wont_start_inside_another_one() {
+        assert!(mode(&["--session"], true).is_err());
+    }
+
+    #[test]
+    fn unknown_arguments_are_refused() {
+        assert!(mode(&["--tty"], false).is_err());
+        assert!(mode(&["--session", "--session"], false).is_err());
+    }
 }

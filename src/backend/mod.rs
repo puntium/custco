@@ -1,0 +1,214 @@
+pub mod udev;
+pub mod winit;
+
+use std::time::Duration;
+
+use smithay::{
+    backend::{
+        renderer::{
+            element::{
+                memory::MemoryRenderBufferRenderElement, solid::SolidColorRenderElement,
+                surface::WaylandSurfaceRenderElement, AsRenderElements,
+            },
+            gles::GlesRenderer,
+        },
+        winit::WinitGraphicsBackend,
+    },
+    desktop::{layer_map_for_output, Space, Window},
+    input::{keyboard::LedState, pointer::CursorImageStatus},
+    output::Output,
+    reexports::{wayland_protocols::xdg::shell::server::xdg_toplevel, wayland_server::Resource},
+    render_elements,
+    utils::{Point, Rectangle},
+    wayland::shell::wlr_layer::Layer,
+};
+
+use crate::{
+    handles,
+    layers::{ABOVE_WINDOWS, BELOW_WINDOWS},
+    state::State,
+    titlebar::{self, TitlebarPainter},
+};
+
+const BACKGROUND: [f32; 4] = [0.1, 0.1, 0.12, 1.0];
+
+render_elements! {
+    pub Element<=GlesRenderer>;
+    Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
+    ResizeHandle=SolidColorRenderElement,
+}
+
+/// What custco draws on and takes input from.
+pub enum Backend {
+    /// A window inside another compositor.
+    Nested(Box<WinitGraphicsBackend<GlesRenderer>>),
+    /// The screens and input devices themselves, as the root compositor of a session.
+    Session(Box<udev::Udev>),
+}
+
+impl Backend {
+    pub fn is_nested(&self) -> bool {
+        matches!(self, Self::Nested(_))
+    }
+
+    pub fn renderer(&mut self) -> &mut GlesRenderer {
+        match self {
+            Self::Nested(graphics) => graphics.renderer(),
+            Self::Session(udev) => udev.renderer(),
+        }
+    }
+
+    pub fn change_vt(&mut self, vt: i32) {
+        if let Self::Session(udev) = self {
+            udev.change_vt(vt);
+        }
+    }
+
+    pub fn update_leds(&mut self, leds: LedState) {
+        if let Self::Session(udev) = self {
+            udev.update_leds(leds);
+        }
+    }
+}
+
+impl State {
+    /// Call before drawing any output.
+    fn before_frame(&mut self) {
+        self.refresh_layer_focus();
+        self.refresh_idle_inhibitors();
+        self.update_resize_handles();
+
+        if let CursorImageStatus::Surface(surface) = &self.cursor_status {
+            if !surface.is_alive() {
+                self.cursor_status = CursorImageStatus::default_named();
+            }
+        }
+    }
+
+    /// Call after drawing `output`, to let the clients on it draw their next frame.
+    fn after_frame(&mut self, output: &Output) {
+        for window in self.space.elements() {
+            // A window that isn't on any output yet still has to draw its first frame.
+            let outputs = self.space.outputs_for_element(window);
+            if !outputs.is_empty() && !outputs.contains(output) {
+                continue;
+            }
+            window.send_frame(
+                output,
+                self.start_time.elapsed(),
+                Some(Duration::ZERO),
+                |_, _| Some(output.clone()),
+            );
+        }
+        for layer in layer_map_for_output(output).layers() {
+            layer.send_frame(
+                output,
+                self.start_time.elapsed(),
+                Some(Duration::ZERO),
+                |_, _| Some(output.clone()),
+            );
+        }
+
+        self.space.refresh();
+        layer_map_for_output(output).cleanup();
+        self.popups.cleanup();
+    }
+}
+
+/// Builds the scene front to back. Each title bar sits directly below its own window, so that
+/// a window stacked above it covers both.
+pub fn scene_elements(
+    renderer: &mut GlesRenderer,
+    space: &Space<Window>,
+    output: &Output,
+    painter: &mut TitlebarPainter,
+    scale: f64,
+) -> Vec<Element> {
+    let mut elements = layer_elements(renderer, output, &ABOVE_WINDOWS, scale);
+    let origin = space
+        .output_geometry(output)
+        .map_or_else(Point::default, |geometry| geometry.loc);
+
+    for window in space.elements().rev() {
+        let Some(location) = space.element_location(window) else {
+            continue;
+        };
+        let location = location - origin;
+        let geometry = window.geometry();
+        if geometry.size.w <= 0 || geometry.size.h <= 0 {
+            continue;
+        }
+
+        let surface_origin: Point<i32, _> =
+            (location - geometry.loc).to_physical_precise_round(scale);
+        elements.extend(
+            AsRenderElements::<GlesRenderer>::render_elements::<Element>(
+                window,
+                renderer,
+                surface_origin,
+                scale.into(),
+                1.0,
+            ),
+        );
+
+        let bar_location = location - Point::from((0, titlebar::TITLEBAR_HEIGHT));
+        match painter.element(
+            renderer,
+            window,
+            bar_location.to_physical_precise_round(scale),
+            is_activated(window),
+            scale,
+        ) {
+            Ok(element) => elements.push(element.into()),
+            Err(error) => tracing::error!(?error, "failed to draw a title bar"),
+        }
+
+        let frame = Rectangle::new(
+            bar_location,
+            (geometry.size.w, geometry.size.h + titlebar::TITLEBAR_HEIGHT).into(),
+        );
+        elements.extend(
+            handles::elements(window, frame, scale)
+                .into_iter()
+                .map(Element::from),
+        );
+    }
+
+    elements.extend(layer_elements(renderer, output, &BELOW_WINDOWS, scale));
+    elements
+}
+
+fn layer_elements(
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    layers: &[Layer],
+    scale: f64,
+) -> Vec<Element> {
+    let map = layer_map_for_output(output);
+    let mut elements = Vec::new();
+
+    for layer in layers.iter().flat_map(|&layer| map.layers_on(layer).rev()) {
+        let Some(geometry) = map.layer_geometry(layer) else {
+            continue;
+        };
+        elements.extend(
+            AsRenderElements::<GlesRenderer>::render_elements::<Element>(
+                layer,
+                renderer,
+                geometry.loc.to_physical_precise_round(scale),
+                scale.into(),
+                1.0,
+            ),
+        );
+    }
+
+    elements
+}
+
+/// Keyboard focus isn't enough here, because a window's open menu takes it from the window.
+fn is_activated(window: &Window) -> bool {
+    window.toplevel().is_some_and(|toplevel| {
+        toplevel.with_pending_state(|state| state.states.contains(xdg_toplevel::State::Activated))
+    })
+}

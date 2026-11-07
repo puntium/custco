@@ -11,17 +11,83 @@
         "aarch64-linux"
       ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+
+      # Loaded with dlopen at runtime, so they aren't linked in the usual way.
+      runtimeLibsFor =
+        pkgs: with pkgs; [
+          libglvnd
+          libxkbcommon
+          wayland
+        ];
+
+      # Linked against at build time.
+      nativeLibsFor =
+        pkgs: with pkgs; [
+          libdrm
+          libgbm
+          libinput
+          pixman
+          seatd
+          udev
+        ];
     in
     {
+      packages = forAllSystems (
+        pkgs:
+        let
+          runtimeLibs = runtimeLibsFor pkgs;
+        in
+        rec {
+          custco = pkgs.rustPlatform.buildRustPackage {
+            pname = "custco";
+            version = "0.1.0";
+
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./Cargo.lock
+                ./Cargo.toml
+                ./custco.desktop
+                ./src
+              ];
+            };
+            cargoLock.lockFile = ./Cargo.lock;
+
+            nativeBuildInputs = with pkgs; [
+              makeBinaryWrapper
+              pkg-config
+            ];
+            buildInputs = runtimeLibs ++ nativeLibsFor pkgs;
+
+            postInstall = ''
+              install -Dm644 custco.desktop -t $out/share/wayland-sessions
+            '';
+
+            # An rpath rather than LD_LIBRARY_PATH, which clients would inherit. The display
+            # manager's PATH doesn't have to know about the programs custco starts.
+            postFixup = ''
+              patchelf --add-rpath ${pkgs.lib.makeLibraryPath runtimeLibs} $out/bin/custco
+              wrapProgram $out/bin/custco \
+                --suffix PATH : ${
+                  pkgs.lib.makeBinPath [
+                    pkgs.dbus
+                    pkgs.ghostty
+                  ]
+                }
+            '';
+
+            passthru.providedSessions = [ "custco" ];
+
+            meta.mainProgram = "custco";
+          };
+          default = custco;
+        }
+      );
+
       devShells = forAllSystems (
         pkgs:
         let
-          # Loaded with dlopen at runtime, so they must be on LD_LIBRARY_PATH.
-          runtimeLibs = with pkgs; [
-            libglvnd
-            libxkbcommon
-            wayland
-          ];
+          runtimeLibs = runtimeLibsFor pkgs;
         in
         {
           default = pkgs.mkShell {
@@ -48,16 +114,7 @@
               wtype
             ];
 
-            buildInputs =
-              runtimeLibs
-              ++ (with pkgs; [
-                libdrm
-                libgbm
-                libinput
-                pixman
-                seatd
-                udev
-              ]);
+            buildInputs = runtimeLibs ++ nativeLibsFor pkgs;
 
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;
             RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
