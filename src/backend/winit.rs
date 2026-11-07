@@ -4,6 +4,7 @@ use smithay::{
         winit::{self, WinitEvent},
     },
     desktop::layer_map_for_output,
+    input::pointer::{CursorIcon, CursorImageStatus},
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{calloop::EventLoop, wayland_server::Display},
     utils::{Rectangle, Transform},
@@ -51,6 +52,7 @@ pub fn start(
     state.space.map_output(&output, (0, 0));
 
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
+    let mut host_cursor = CursorIcon::Default;
 
     event_loop
         .handle()
@@ -70,7 +72,7 @@ pub fn start(
                 layer_map_for_output(&output).arrange();
             }
             WinitEvent::Input(event) => state.process_input_event(event),
-            WinitEvent::Redraw => redraw(state, &output, &mut damage_tracker),
+            WinitEvent::Redraw => redraw(state, &output, &mut damage_tracker, &mut host_cursor),
             WinitEvent::CloseRequested => state.loop_signal.stop(),
             WinitEvent::Focus(_) => {}
         })?;
@@ -78,13 +80,27 @@ pub fn start(
     Ok(state)
 }
 
-fn redraw(state: &mut State, output: &Output, damage_tracker: &mut OutputDamageTracker) {
+fn redraw(
+    state: &mut State,
+    output: &Output,
+    damage_tracker: &mut OutputDamageTracker,
+    host_cursor: &mut CursorIcon,
+) {
     state.before_frame();
+    // Clients' cursors aren't passed on to the host, but custco's own named ones are.
+    let cursor = match state.cursor_image() {
+        CursorImageStatus::Named(icon) => icon,
+        _ => CursorIcon::Default,
+    };
 
     let Backend::Nested(graphics) = &mut state.backend else {
         unreachable!("only the nested backend draws this way");
     };
     let size = graphics.window_size();
+    if cursor != *host_cursor {
+        graphics.window().set_cursor(cursor);
+        *host_cursor = cursor;
+    }
 
     {
         let (renderer, mut framebuffer) = match graphics.bind() {

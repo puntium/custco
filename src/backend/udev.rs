@@ -513,6 +513,7 @@ impl State {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let pointer_location = pointer.current_location();
         let geometry = self.space.output_geometry(output);
+        let cursor_image = self.cursor_image();
 
         let Backend::Session(udev) = &mut self.backend else {
             unreachable!("only the session backend draws this way");
@@ -530,7 +531,7 @@ impl State {
         let mut elements = match geometry {
             Some(geometry) if geometry.to_f64().contains(pointer_location) => cursor.elements(
                 renderer,
-                &self.cursor_status,
+                &cursor_image,
                 pointer_location - geometry.loc.to_f64(),
                 scale,
                 time,

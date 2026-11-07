@@ -84,6 +84,8 @@ pub struct State {
     pub cursor_status: CursorImageStatus,
     pub titlebar_painter: TitlebarPainter,
     pub active_resize: Option<(Window, ResizeEdge)>,
+    /// The edge a click would start resizing, or that's being resized.
+    pub resize_edge_in_reach: Option<ResizeEdge>,
     pub handles_updated: std::time::Instant,
     pub idle_inhibitors: Vec<WlSurface>,
     pub pending_popup_grab: Option<(PopupSurface, WlSeat, Serial)>,
@@ -133,6 +135,7 @@ impl State {
             cursor_status: CursorImageStatus::default_named(),
             titlebar_painter: TitlebarPainter::new(),
             active_resize: None,
+            resize_edge_in_reach: None,
             handles_updated: std::time::Instant::now(),
             idle_inhibitors: Vec::new(),
             pending_popup_grab: None,
@@ -151,6 +154,15 @@ impl State {
             _idle_inhibit_manager_state: IdleInhibitManagerState::new::<Self>(&dh),
             _output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(&dh),
             _xdg_decoration_state: XdgDecorationState::new::<Self>(&dh),
+        }
+    }
+
+    /// The cursor to show, which says so when a click would start a resize, whatever the
+    /// client under the pointer asked for.
+    pub fn cursor_image(&self) -> CursorImageStatus {
+        match self.resize_edge_in_reach {
+            Some(edge) => CursorImageStatus::Named(handles::cursor_icon(edge)),
+            None => self.cursor_status.clone(),
         }
     }
 

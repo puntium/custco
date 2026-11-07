@@ -34,6 +34,10 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Windows can be dragged around.
 - Windows can be resized by dragging their corners and edges.
 - Unlike other shells, resize grab targets appear and fade in as the mouse gets close to them, so it is super clear what the user is aiming for.
+- As the mouse approaches, resize grab targets also grow in thickness, outwards away from the window's center, as well as fading in.
+- Resize grab targets are about 20% thicker than the original ones.
+- Moving along a side bar towards a corner brings the corner target in gradually, so it has already appeared by the time the pointer reaches the end of the side bar, rather than one target abruptly swapping for the other.
+- The mouse cursor changes to show when the mouse is in the zone where a resize would start.
 - Quickshell is supported in custco.
 - Windows can be moved around with the keyboard.
 - Win+Left snaps a window to the left half of the screen and Win+Right snaps it to the right half, with 10px of margin.
@@ -78,3 +82,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for a QEMU-based nested test space to play with.
 - Asked for the test VM to run Quickshell with a sample configuration on startup.
 - Asked for custco to resize along with the test VM's window.
+- Asked for resize grab targets to grow out from their center as the mouse approaches, in addition to fading in.
+- Asked for resize grab targets to be about 20% thicker.
+- Asked for the mouse cursor to change when the mouse is in the zone to start a resize.
+- Clarified that resize grab targets should grow in thickness away from the window's center, not in length.
+- Asked for the corner target to start appearing while the pointer is still on a side bar heading towards it, to avoid an abrupt swap between the two.

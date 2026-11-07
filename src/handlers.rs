@@ -156,7 +156,7 @@ impl SeatHandler for State {
         &mut self.seat_state
     }
 
-    // The host draws the cursor while nested, so this only gets used in a session.
+    // The host draws the cursor while nested, so clients' cursors only get used in a session.
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         self.cursor_status = image;
     }
