@@ -16,3 +16,4 @@ A custom Wayland compositor/shell in Rust, built with Smithay.
 - All dev dependencies and the toolchain come from `flake.nix`. Run commands inside the dev shell with `nix develop`, or `nix develop -c <command>` for a single command. To add a dependency, add it to the flake rather than installing it another way.
 - Run and test the compositor nested, as a window inside the current Wayland session. Don't run it on a bare TTY or take over the DRM device.
 - Start it with `nix develop -c cargo run`. Alt+Enter opens a Ghostty window inside it.
+- `nix develop -c custco-vm` boots a QEMU VM in a window, where custco is the root compositor of a GDM session, running the checkout's debug build, with Quickshell running `nix/quickshell/shell.qml`. Ctrl+Alt+Backspace in the VM restarts custco with whatever was built since. `custco-vm --help` covers the rest.

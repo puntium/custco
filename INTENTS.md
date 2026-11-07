@@ -18,6 +18,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - Use Nix facilities for dev dependencies and the toolchain.
 - Agents and the user test within a nested Wayland session, because the compositor will need restarting a lot in the early days.
+- There is a QEMU-based nested test space that the user can play with, for trying custco as the root compositor.
+- The test VM runs Quickshell with a sample configuration on startup.
 
 ### Rendering
 
@@ -69,3 +71,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### 2026-11-06
 
 - Asked for custco to be able to run as the root compositor in a Wayland session.
+
+### 2026-11-07
+
+- Asked for a QEMU-based nested test space to play with.
+- Asked for the test VM to run Quickshell with a sample configuration on startup.

@@ -81,6 +81,14 @@
             meta.mainProgram = "custco";
           };
           default = custco;
+
+          # Run with custco-vm from the dev shell, which builds custco for it first.
+          vm =
+            (nixpkgs.lib.nixosSystem {
+              inherit (pkgs.stdenv.hostPlatform) system;
+              modules = [ ./nix/vm.nix ];
+              specialArgs = { inherit runtimeLibs; };
+            }).config.system.build.vm;
         }
       );
 
@@ -88,6 +96,11 @@
         pkgs:
         let
           runtimeLibs = runtimeLibsFor pkgs;
+          custco-vm = pkgs.writeShellApplication {
+            name = "custco-vm";
+            runtimeInputs = [ pkgs.socat ];
+            text = builtins.readFile ./nix/custco-vm.sh;
+          };
         in
         {
           default = pkgs.mkShell {
@@ -107,6 +120,9 @@
               ghostty
               quickshell
               wayland-utils
+
+              # Runs custco as a root compositor, in a VM
+              custco-vm
 
               # Headless host for driving the nested session from scripts
               grim
