@@ -26,12 +26,23 @@ const FOCUSED_COLOR: [u8; 3] = [0x3b, 0x4a, 0x6b];
 const UNFOCUSED_COLOR: [u8; 3] = [0x2c, 0x2e, 0x34];
 const FOCUSED_TEXT: Color = Color::rgb(0xf2, 0xf4, 0xf8);
 const UNFOCUSED_TEXT: Color = Color::rgb(0x9a, 0x9e, 0xa8);
+/// A window that scrolling would move right now.
+const SCROLL_MOVABLE_COLOR: [u8; 3] = [0xe0, 0x7a, 0x1f];
+const SCROLL_MOVABLE_TEXT: Color = Color::rgb(0x1f, 0x16, 0x0e);
+
+/// What a title bar shows about its window.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Look {
+    Unfocused,
+    Focused,
+    ScrollMovable,
+}
 
 #[derive(PartialEq)]
 struct Appearance {
     title: String,
     width: i32,
-    focused: bool,
+    look: Look,
     buffer_scale: i32,
 }
 
@@ -59,13 +70,13 @@ impl TitlebarPainter {
         renderer: &mut GlesRenderer,
         window: &Window,
         location: Point<i32, Physical>,
-        focused: bool,
+        look: Look,
         scale: f64,
     ) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
         let appearance = Appearance {
             title: window_title(window),
             width: window.geometry().size.w,
-            focused,
+            look,
             buffer_scale: scale.ceil() as i32,
         };
 
@@ -98,10 +109,10 @@ impl TitlebarPainter {
     fn paint(&mut self, appearance: &Appearance) -> MemoryRenderBuffer {
         let scale = appearance.buffer_scale;
         let (width, height) = (appearance.width * scale, TITLEBAR_HEIGHT * scale);
-        let (background, text_color) = if appearance.focused {
-            (FOCUSED_COLOR, FOCUSED_TEXT)
-        } else {
-            (UNFOCUSED_COLOR, UNFOCUSED_TEXT)
+        let (background, text_color) = match appearance.look {
+            Look::Unfocused => (UNFOCUSED_COLOR, UNFOCUSED_TEXT),
+            Look::Focused => (FOCUSED_COLOR, FOCUSED_TEXT),
+            Look::ScrollMovable => (SCROLL_MOVABLE_COLOR, SCROLL_MOVABLE_TEXT),
         };
 
         // Argb8888 is stored as little-endian B, G, R, A.

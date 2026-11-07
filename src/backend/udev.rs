@@ -514,6 +514,7 @@ impl State {
         let pointer_location = pointer.current_location();
         let geometry = self.space.output_geometry(output);
         let cursor_image = self.cursor_image();
+        let scroll_movable = self.scroll_movable_window();
 
         let Backend::Session(udev) = &mut self.backend else {
             unreachable!("only the session backend draws this way");
@@ -543,6 +544,7 @@ impl State {
             &self.space,
             output,
             &mut self.titlebar_painter,
+            scroll_movable.as_ref(),
             scale,
         ));
 

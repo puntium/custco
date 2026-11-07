@@ -32,6 +32,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Windows are floating.
 - Windows have title bars.
 - Windows can be dragged around.
+- Two-finger scrolling that starts with the mouse over a window's title bar moves the window around the screen.
+- A window's title bar is orange while a two-finger scroll would move it, so it's clear whether scrolling again moves the same window.
 - Windows can be resized by dragging their corners and edges.
 - Unlike other shells, resize grab targets appear and fade in as the mouse gets close to them, so it is super clear what the user is aiming for.
 - As the mouse approaches, resize grab targets also grow in thickness, outwards away from the window's center, as well as fading in.
@@ -87,3 +89,6 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for the mouse cursor to change when the mouse is in the zone to start a resize.
 - Clarified that resize grab targets should grow in thickness away from the window's center, not in length.
 - Asked for the corner target to start appearing while the pointer is still on a side bar heading towards it, to avoid an abrupt swap between the two.
+- Asked for two-finger scrolling that starts over a window's title bar to move the window around the screen.
+- Asked for the title bar to turn orange while a two-finger scroll is moving the window.
+- Clarified the orange title bar: it shows whether a two-finger scroll would move that window right now, not only while one is moving it.

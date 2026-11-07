@@ -47,6 +47,7 @@ use crate::{
     backend::Backend,
     handles,
     layers::Under,
+    scroll_move::Scroll,
     titlebar::{TitlebarPainter, TITLEBAR_HEIGHT},
 };
 
@@ -89,6 +90,7 @@ pub struct State {
     pub handles_updated: std::time::Instant,
     pub idle_inhibitors: Vec<WlSurface>,
     pub pending_popup_grab: Option<(PopupSurface, WlSeat, Serial)>,
+    pub scroll: Option<Scroll>,
     windows_opened: i32,
 
     pub compositor_state: CompositorState,
@@ -139,6 +141,7 @@ impl State {
             handles_updated: std::time::Instant::now(),
             idle_inhibitors: Vec::new(),
             pending_popup_grab: None,
+            scroll: None,
             windows_opened: 0,
 
             compositor_state: CompositorState::new::<Self>(&dh),

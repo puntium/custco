@@ -92,6 +92,7 @@ fn redraw(
         CursorImageStatus::Named(icon) => icon,
         _ => CursorIcon::Default,
     };
+    let scroll_movable = state.scroll_movable_window();
 
     let Backend::Nested(graphics) = &mut state.backend else {
         unreachable!("only the nested backend draws this way");
@@ -115,6 +116,7 @@ fn redraw(
             &state.space,
             output,
             &mut state.titlebar_painter,
+            scroll_movable.as_ref(),
             output.current_scale().fractional_scale(),
         );
         if let Err(error) =

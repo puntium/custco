@@ -6,6 +6,7 @@ mod handles;
 mod input;
 mod layers;
 mod resize;
+mod scroll_move;
 mod snap;
 mod state;
 mod titlebar;

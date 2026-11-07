@@ -13,6 +13,7 @@ use smithay::{
 use crate::{
     grabs::BTN_LEFT,
     layers::Under,
+    scroll_move,
     snap::Direction,
     state::{State, WindowPart},
 };
@@ -115,27 +116,36 @@ impl State {
     }
 
     fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
+        self.end_scroll();
         let current = self.pointer_location();
-        let target = current + event.delta();
+        if let Some(target) = self.constrain_pointer(current, current + event.delta()) {
+            self.move_pointer(target, event.time_msec());
+        }
+    }
 
-        // The pointer can cross to another output, but stops at any edge with nothing beyond.
+    /// Where the pointer ends up heading from `current` to `target`. It can cross to another
+    /// output, but stops at any edge with nothing beyond.
+    pub fn constrain_pointer(
+        &self,
+        current: Point<f64, Logical>,
+        target: Point<f64, Logical>,
+    ) -> Option<Point<f64, Logical>> {
         let geometry = |pos| {
             let output = self.output_at(pos)?;
             self.space.output_geometry(output)
         };
-        let target = match geometry(target) {
-            Some(area) if area.to_f64().contains(target) => target,
-            Some(_) => geometry(current).map_or(target, |area| clamp_to(target, area)),
-            None => return,
-        };
-
-        self.move_pointer(target, event.time_msec());
+        match geometry(target) {
+            Some(area) if area.to_f64().contains(target) => Some(target),
+            Some(_) => Some(geometry(current).map_or(target, |area| clamp_to(target, area))),
+            None => None,
+        }
     }
 
     fn on_pointer_motion_absolute<I: InputBackend>(
         &mut self,
         event: I::PointerMotionAbsoluteEvent,
     ) {
+        self.end_scroll();
         let Some(output) = self.space.outputs().next() else {
             return;
         };
@@ -150,6 +160,7 @@ impl State {
     }
 
     fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
+        self.end_scroll();
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let serial = SERIAL_COUNTER.next_serial();
         let button = event.button_code();
@@ -194,6 +205,14 @@ impl State {
 
     fn on_pointer_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
         let source = event.source();
+        if scroll_move::moves_windows(source) {
+            let amounts = [Axis::Horizontal, Axis::Vertical].map(|axis| event.amount(axis));
+            let amounts = amounts.map(|amount| amount.unwrap_or(0.0));
+            if self.scroll_move(amounts, event.time_msec()) {
+                return;
+            }
+        }
+
         let mut frame = AxisFrame::new(event.time_msec()).source(source);
 
         for axis in [Axis::Horizontal, Axis::Vertical] {

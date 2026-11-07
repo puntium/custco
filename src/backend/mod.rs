@@ -27,7 +27,7 @@ use crate::{
     handles,
     layers::{ABOVE_WINDOWS, BELOW_WINDOWS},
     state::State,
-    titlebar::{self, TitlebarPainter},
+    titlebar::{self, Look, TitlebarPainter},
 };
 
 const BACKGROUND: [f32; 4] = [0.1, 0.1, 0.12, 1.0];
@@ -123,6 +123,7 @@ pub fn scene_elements(
     space: &Space<Window>,
     output: &Output,
     painter: &mut TitlebarPainter,
+    scroll_movable: Option<&Window>,
     scale: f64,
 ) -> Vec<Element> {
     let mut elements = layer_elements(renderer, output, &ABOVE_WINDOWS, scale);
@@ -153,11 +154,18 @@ pub fn scene_elements(
         );
 
         let bar_location = location - Point::from((0, titlebar::TITLEBAR_HEIGHT));
+        let look = if scroll_movable == Some(window) {
+            Look::ScrollMovable
+        } else if is_activated(window) {
+            Look::Focused
+        } else {
+            Look::Unfocused
+        };
         match painter.element(
             renderer,
             window,
             bar_location.to_physical_precise_round(scale),
-            is_activated(window),
+            look,
             scale,
         ) {
             Ok(element) => elements.push(element.into()),
