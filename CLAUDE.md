@@ -15,6 +15,13 @@ A custom Wayland compositor/shell in Rust, built with Smithay.
 
 `follow-ups/` holds one Markdown file per piece of future work the user has asked to keep track of: what the problem is, what a fix would involve, and when to do it. Add a file there when the user asks for something to be written up for later, and read the relevant one before starting on that work.
 
+Each file starts with a `Status:` line. When a follow-up has been implemented, in the commit that lands it:
+
+- Move the file to `follow-ups/done/`, so the top level of `follow-ups/` is only open work.
+- Change the status line to `Status: done <date>, in commit <hash>.`
+- Replace the plan sections with a `## What shipped` section saying what was built and where it lives, and a `## Left out` section listing anything from the write-up that wasn't done. Keep the original write-up below, under `## The write-up before the work`.
+- Anything left out that the user still wants gets its own file in `follow-ups/`. Don't create one for things they haven't asked for.
+
 ## Development
 
 - All dev dependencies and the toolchain come from `flake.nix`. Run commands inside the dev shell with `nix develop`, or `nix develop -c <command>` for a single command. To add a dependency, add it to the flake rather than installing it another way.

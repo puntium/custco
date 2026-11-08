@@ -1,13 +1,14 @@
 # Alt+Tab window switching
 
-Status: prototype built 2026-11-08, being tested. Asked for 2026-11-08.
+Status: done 2026-11-08, in commit 669fd6c. Asked for 2026-11-08.
 
-## The prototype
+## What shipped
 
 Alt+Tab brings up a strip of the windows' icons, most recently used first, with the cursor on
 the second one. Tab and Right move the cursor on, Shift+Tab and Left move it back, Escape
-cancels, a click cancels, and letting go of Alt focuses and raises the chosen window. Every
-window but the chosen one is faded and desaturated, easing over 180ms as the cursor moves.
+cancels, a click cancels, and letting go of Alt focuses and raises the chosen window. While
+the strip is up, the chosen window is drawn on top of the others, and every other window
+loses its colour and most of its opacity, easing over 180ms as the cursor moves.
 
 - `src/switcher.rs`: the switching state on `State`, and the strip's painter. The strip is a
   paper slab in the Slab style, with the chosen cell filled in its app's colour and the other
@@ -20,12 +21,16 @@ window but the chosen one is faded and desaturated, easing over 180ms as the cur
 - The switcher works even when the focused client inhibits shortcuts, like Win+Escape.
 - While the switcher is up, other keys are swallowed rather than sent to the client.
 
-Still open: whether to raise the chosen window while the cursor is on it (it isn't, so a
-chosen window under others only shows where it peeks out); SVG icons; whether the strip
-should show on every output (it does) or only the pointer's; and the window-list follow-up
-wants the same ordered list.
+## Left out
 
-## The problem
+- SVG icons. Apps with only an SVG icon get the coloured tile with their initial.
+- The strip shows on every output. Showing it only on the pointer's output was never decided.
+- A panel's window list (`../window-list.md`) wants the same most-recently-used order, which
+  today is just `space.elements()` reversed.
+
+## The write-up before the work
+
+### The problem
 
 The only ways to change which window has focus are clicking one or closing the focused
 one, after which `focus_topmost_window` in `src/state.rs` picks whatever is on top. There's
@@ -45,7 +50,7 @@ The pieces that exist:
 - A client that inhibits shortcuts swallows everything but Win+Escape. The switcher
   probably wants to be exempt too, the way Win+Escape is.
 
-## What a fix would involve
+### What a fix would involve
 
 - On the first Tab with the modifier held, snapshot the window list in MRU order and
   start a "switching" state in `State` with a cursor at the second entry. Each further
@@ -64,7 +69,7 @@ is what every other custco shortcut uses), whether to raise windows as the curso
 so the choice is previewed, and whether a window moving under the pointer during
 switching should change the hover highlight on title bars.
 
-## When
+### When
 
 Early. It's self-contained, it's used all day, and the overlay it needs is the first
 reuse of the quit prompt's painting code, which will show whether that code should

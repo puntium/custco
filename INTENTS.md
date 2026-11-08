@@ -101,7 +101,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - `CLAUDE.md` indicates this.
 - No agent-made decisions go in `INTENTS.md`.
 - `follow-ups/` holds a Markdown file per piece of future work to keep track of. `CLAUDE.md` describes it.
-- Future work to keep track of in `follow-ups/`: replacing winit in nested mode, config file reloading, custom acceleration curves per input device, Alt+Tab, saved layouts, better visuals for the resize handles, adjustable screen splits, maximize and fullscreen, and a window list.
+- Future work to keep track of in `follow-ups/`: replacing winit in nested mode, config file reloading, custom acceleration curves per input device, saved layouts, better visuals for the resize handles, adjustable screen splits, maximize and fullscreen, and a window list. Alt+Tab was there too, and is done.
+- When a follow-up has been implemented, its file moves to `follow-ups/done/`, its status line says when and in which commit, it gets a "What shipped" and a "Left out" section with the original write-up kept below, and anything left out that's still wanted gets its own follow-up. `CLAUDE.md` describes this.
 
 ## Change log
 
@@ -190,3 +191,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Started on Alt+Tab: it switches between windows rather than apps, with a popover that's a horizontal list of the windows' icons, the chosen window looking normal and the rest faded and desaturated, with a transition between the two looks as the user tabs along. Asked for a prototype to test in a nested session.
 - After trying the prototype, asked for the unselected windows to be transparent rather than just faded, to make the selection pop more.
 - Asked for the currently selected window to be temporarily drawn on top of all the other, transparent windows while the switcher is up.
+- Asked for a convention for follow-ups that have already been implemented, and adopted the one proposed: done follow-ups move to `follow-ups/done/` with a done status, a note of what shipped and what was left out, and the original write-up kept.
