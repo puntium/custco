@@ -1,4 +1,5 @@
-//! Two-finger scrolling that starts over a title bar moves the window, as if it were dragged.
+//! Two-finger scrolling that starts over a title bar, or anywhere on a window with Win held,
+//! moves the window, as if it were dragged.
 
 use std::time::{Duration, Instant};
 
@@ -36,9 +37,19 @@ struct ScrollMove {
     squeeze: Squeeze,
     /// How far the scroll has moved the window, short of pushing that changes nothing.
     travel: Point<f64, Logical>,
-    /// Where the pointer is on the frame. It goes along with the window, kept on its title
-    /// bar, so that the next scroll moves the window again however it was squeezed.
+    /// Where the pointer is on the frame. It goes along with the window, kept on the part the
+    /// scroll started from, so that the next scroll moves the window again however it was
+    /// squeezed.
     grab: Point<f64, Logical>,
+    hold: Hold,
+}
+
+/// What part of a window a scroll took hold of it by.
+#[derive(Clone, Copy)]
+enum Hold {
+    Titlebar,
+    /// Anywhere on the window, with Win held.
+    Anywhere,
 }
 
 impl Scroll {
@@ -117,27 +128,33 @@ impl State {
     }
 
     /// The window that scrolling right now would move: the one a scroll under way is moving,
-    /// or else the one whose title bar is under the pointer.
+    /// or else the one under the pointer that a scroll would take hold of.
     pub fn scroll_movable_window(&self) -> Option<Window> {
         match &self.scroll {
             Some(scroll) if !scroll.is_over(Instant::now()) => match &scroll.target {
                 Target::Move(scroll_move) => Some(scroll_move.window.clone()),
                 Target::Client => None,
             },
-            _ => self.titlebar_under_pointer(),
+            _ => self.holdable_under_pointer().map(|(window, _)| window),
         }
     }
 
-    /// The window whose title bar is under the pointer, unless a drag has the pointer.
-    fn titlebar_under_pointer(&self) -> Option<Window> {
+    /// The window under the pointer that a scroll starting now would take hold of, and how:
+    /// any window with Win held, or else one whose title bar is under the pointer. None while a
+    /// drag has the pointer.
+    fn holdable_under_pointer(&self) -> Option<(Window, Hold)> {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         if pointer.is_grabbed() {
             return None;
         }
-        match self.under(pointer.current_location()) {
-            Some(Under::Window(window, WindowPart::Titlebar | WindowPart::CloseButton)) => {
-                Some(window)
-            }
+        let Some(Under::Window(window, part)) = self.under(pointer.current_location()) else {
+            return None;
+        };
+        if self.win_held() {
+            return Some((window, Hold::Anywhere));
+        }
+        match part {
+            WindowPart::Titlebar | WindowPart::CloseButton => Some((window, Hold::Titlebar)),
             _ => None,
         }
     }
@@ -151,7 +168,7 @@ impl State {
     }
 
     fn scroll_target(&mut self) -> Target {
-        let Some(window) = self.titlebar_under_pointer() else {
+        let Some((window, hold)) = self.holdable_under_pointer() else {
             return Target::Client;
         };
         let Some(frame) = self.window_frame(&window) else {
@@ -168,6 +185,7 @@ impl State {
             squeeze,
             travel: Point::default(),
             grab,
+            hold,
         })
     }
 
@@ -200,11 +218,14 @@ impl State {
         scroll_move.travel = travel;
 
         let grab = scroll_move.grab;
+        let bottom = match scroll_move.hold {
+            Hold::Titlebar => titlebar::height(&window),
+            Hold::Anywhere => frame.size.h,
+        };
         let pointer = frame.loc.to_f64()
             + Point::from((
                 grab.x.clamp(0.0, f64::from(frame.size.w - 1)),
-                grab.y
-                    .clamp(0.0, f64::from((titlebar::height(&window) - 1).max(0))),
+                grab.y.clamp(0.0, f64::from((bottom - 1).max(0))),
             ));
         self.scroll = Some(scroll);
         self.move_pointer(pointer, time);

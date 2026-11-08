@@ -48,6 +48,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Double-clicking a window's title bar maximizes it, with a transition animation.
 - Maximized windows keep the same 10px margin from the screen edges as snapped windows.
 - Two-finger scrolling that starts with the mouse over a window's title bar moves the window around the screen.
+- Holding Super while two-finger scrolling moves the window under the mouse from anywhere on it, in addition to scrolling from the title bar.
+- Holding Super while click-dragging moves the window under the mouse from anywhere on it.
 - A window's title bar is orange while a two-finger scroll would move it, so it's clear whether scrolling again moves the same window.
 - Windows can be resized by dragging their corners and edges.
 - Unlike other shells, resize grab targets appear and fade in as the mouse gets close to them, so it is super clear what the user is aiming for.
@@ -192,3 +194,5 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - After trying the prototype, asked for the unselected windows to be transparent rather than just faded, to make the selection pop more.
 - Asked for the currently selected window to be temporarily drawn on top of all the other, transparent windows while the switcher is up.
 - Asked for a convention for follow-ups that have already been implemented, and adopted the one proposed: done follow-ups move to `follow-ups/done/` with a done status, a note of what shipped and what was left out, and the original write-up kept.
+- Asked for Super plus two-finger scrolling to move a window from anywhere on it, in addition to two-finger scrolling from the title bar.
+- Asked for Super plus click-dragging to move a window from anywhere on it too.

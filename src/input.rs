@@ -222,6 +222,17 @@ impl State {
         self.idle_notifier_state.notify_activity(&self.seat);
     }
 
+    /// Whether Win is held on its own, and custco's shortcuts aren't inhibited, so Win and the
+    /// pointer together are for custco rather than the client.
+    pub fn win_held(&self) -> bool {
+        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        let inhibited = keyboard
+            .current_focus()
+            .and_then(|surface| self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface))
+            .is_some_and(|inhibitor| inhibitor.is_active());
+        !inhibited && moves_windows(&keyboard.modifier_state())
+    }
+
     fn on_key<I: InputBackend>(&mut self, event: I::KeyboardKeyEvent) {
         let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
         let key_state = event.state();
@@ -373,6 +384,14 @@ impl State {
                 Some(Under::Window(window, part)) => {
                     self.focus_window(&window, serial);
                     match part {
+                        // With Win held, the left button drags the window from anywhere on it
+                        // but its resize handles. The move starts before the press goes on, so
+                        // the client under the pointer never gets it.
+                        WindowPart::Surface(_) | WindowPart::Titlebar | WindowPart::CloseButton
+                            if button == BTN_LEFT && self.win_held() =>
+                        {
+                            self.start_frame_drag(window, WindowPart::Titlebar, button, serial);
+                        }
                         WindowPart::Surface(_) => {}
                         _ if button != BTN_LEFT => {}
                         WindowPart::CloseButton => self.close_pressed = Some(window),
