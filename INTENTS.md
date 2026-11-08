@@ -45,6 +45,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Title bars have an X button in the corner that closes the window.
 - The close button's X has the same engraved look as the slashes, with thinner strokes than the first mockup.
 - Windows can be dragged around.
+- Double-clicking a window's title bar maximizes it, with a transition animation.
+- Maximized windows keep the same 10px margin from the screen edges as snapped windows.
 - Two-finger scrolling that starts with the mouse over a window's title bar moves the window around the screen.
 - A window's title bar is orange while a two-finger scroll would move it, so it's clear whether scrolling again moves the same window.
 - Windows can be resized by dragging their corners and edges.
@@ -174,3 +176,5 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for a follow-up on built-in external-monitor brightness, noting that the Pro Display XDR already works in other accounts through special utilities, and custco needs to replicate some of that.
 - Asked for the config file to be reloaded automatically whenever it changes, with config-controlled things kept relatively small and built to be reconfigured on the fly, and a parse and validation step with an error channel before anything is applied, applying the new config only when both succeed fully.
 - Asked for a notification when the config reloads successfully, but only when custco is the root compositor.
+- Asked for a double click on a window's title bar to maximize it, with a transition animation.
+- Asked for maximized windows to keep the same margin as Win+arrow snapping.

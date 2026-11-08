@@ -6,6 +6,7 @@ use smithay::{
         InputBackend, InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
         PointerMotionEvent,
     },
+    desktop::Window,
     input::{
         keyboard::{keysyms, FilterResult, ModifiersState},
         pointer::{AxisFrame, ButtonEvent},
@@ -103,6 +104,31 @@ fn quit_pending(requested: Option<Instant>, now: Instant) -> bool {
     requested.is_some_and(|requested| now.saturating_duration_since(requested) < QUIT_CONFIRM_TIME)
 }
 
+/// How soon a second press on a title bar has to follow the first to make a double click.
+const DOUBLE_CLICK_TIME_MS: u32 = 400;
+/// How far the pointer can stray between the presses of a double click.
+const DOUBLE_CLICK_DISTANCE: f64 = 6.0;
+
+/// A press on a window's title bar.
+pub struct TitlebarPress {
+    window: Window,
+    time: u32,
+    location: Point<f64, Logical>,
+}
+
+/// Whether a press at `time` and `location` follows one at `first_time` and `first_location`
+/// closely enough to make a double click with it. Event times are milliseconds that wrap.
+fn is_double_click(
+    first_time: u32,
+    first_location: Point<f64, Logical>,
+    time: u32,
+    location: Point<f64, Logical>,
+) -> bool {
+    let offset = location - first_location;
+    time.wrapping_sub(first_time) <= DOUBLE_CLICK_TIME_MS
+        && offset.x.hypot(offset.y) <= DOUBLE_CLICK_DISTANCE
+}
+
 /// Keeps `pos` inside the rectangle, which is exclusive at its far edges.
 fn clamp_to(pos: Point<f64, Logical>, area: Rectangle<i32, Logical>) -> Point<f64, Logical> {
     let min = area.loc.to_f64();
@@ -125,6 +151,24 @@ impl State {
             tracing::info!("asking to press Ctrl+Alt+Backspace again to quit");
             self.quit_requested = Some(now);
         }
+    }
+
+    /// Notes a left press on `window`'s title bar, and returns whether it's the second of a
+    /// double click.
+    fn titlebar_double_clicked(&mut self, window: &Window, time: u32) -> bool {
+        let location = self.pointer_location();
+        let double = self.titlebar_press.take().is_some_and(|first| {
+            first.window == *window && is_double_click(first.time, first.location, time, location)
+        });
+        // A third press starts over, rather than making another double click with the second.
+        if !double {
+            self.titlebar_press = Some(TitlebarPress {
+                window: window.clone(),
+                time,
+                location,
+            });
+        }
+        double
     }
 
     /// Whether the prompt to confirm quitting is up.
@@ -311,7 +355,12 @@ impl State {
         }
 
         if let Some((window, part)) = frame_press {
-            self.start_frame_drag(window, part, button, serial);
+            let on_titlebar = matches!(part, WindowPart::Titlebar);
+            if on_titlebar && self.titlebar_double_clicked(&window, event.time_msec()) {
+                self.toggle_maximize(&window);
+            } else {
+                self.start_frame_drag(window, part, button, serial);
+            }
         }
 
         // A grab gives focus back to what was under the pointer before the last motion, but a
@@ -411,6 +460,17 @@ mod tests {
             Some(-brightness::STEP)
         );
         assert_eq!(brightness_key_change(keysyms::KEY_a), None);
+    }
+
+    #[test]
+    fn double_clicks_are_quick_and_in_one_place() {
+        let here = Point::from((100.0, 10.0));
+        assert!(is_double_click(1000, here, 1300, here));
+        assert!(is_double_click(1000, here, 1300, (103.0, 12.0).into()));
+        assert!(!is_double_click(1000, here, 1500, here));
+        assert!(!is_double_click(1000, here, 1300, (120.0, 10.0).into()));
+        // The clock wrapping between the presses.
+        assert!(is_double_click(u32::MAX - 100, here, 100, here));
     }
 
     #[test]

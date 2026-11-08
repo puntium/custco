@@ -30,7 +30,7 @@ use smithay::{
         wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{Logical, Physical, Point, Rectangle, Size, Transform},
+    utils::{Logical, Point, Rectangle, Size, Transform},
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 
@@ -264,11 +264,12 @@ impl TitlebarPainter {
         }
     }
 
+    /// `window`'s title bar, filling `bar`, whose height is always the title bar's own.
     pub fn element(
         &mut self,
         renderer: &mut GlesRenderer,
         window: &Window,
-        location: Point<i32, Physical>,
+        bar: Rectangle<i32, Logical>,
         look: Look,
         close: CloseButton,
         scale: f64,
@@ -283,7 +284,7 @@ impl TitlebarPainter {
             title,
             color: app_color(app_id.as_deref().unwrap_or(&process)),
             process,
-            width: window.geometry().size.w,
+            width: bar.size.w,
             look,
             close,
             buffer_scale: scale.ceil() as i32,
@@ -306,7 +307,7 @@ impl TitlebarPainter {
 
         MemoryRenderBufferRenderElement::from_buffer(
             renderer,
-            location.to_f64(),
+            bar.loc.to_physical_precise_round::<_, i32>(scale).to_f64(),
             buffer,
             None,
             None,

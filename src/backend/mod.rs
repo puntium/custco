@@ -2,14 +2,15 @@ mod host;
 pub mod udev;
 pub mod winit;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smithay::{
     backend::{
         renderer::{
             element::{
                 memory::MemoryRenderBufferRenderElement, solid::SolidColorRenderElement,
-                surface::WaylandSurfaceRenderElement, AsRenderElements,
+                surface::WaylandSurfaceRenderElement, utils::RescaleRenderElement,
+                AsRenderElements,
             },
             gles::GlesRenderer,
         },
@@ -20,7 +21,7 @@ use smithay::{
     output::Output,
     reexports::{wayland_protocols::xdg::shell::server::xdg_toplevel, wayland_server::Resource},
     render_elements,
-    utils::{Point, Rectangle},
+    utils::{Logical, Point, Rectangle, Scale},
     wayland::shell::wlr_layer::Layer,
 };
 
@@ -31,6 +32,7 @@ use crate::{
     reload::ConfigNotice,
     state::State,
     titlebar::{self, CloseButton, Look, TitlebarPainter},
+    transition,
 };
 
 const BACKGROUND: [f32; 4] = [0.1, 0.1, 0.12, 1.0];
@@ -38,6 +40,8 @@ const BACKGROUND: [f32; 4] = [0.1, 0.1, 0.12, 1.0];
 render_elements! {
     pub Element<=GlesRenderer>;
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    /// A window stretched over the place it's passing through.
+    Stretched=RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
     Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
     Solid=SolidColorRenderElement,
 }
@@ -111,6 +115,7 @@ impl State {
     fn before_frame(&mut self) {
         self.refresh_layer_focus();
         self.refresh_idle_inhibitors();
+        self.refresh_transitions();
         self.update_resize_handles();
 
         if let CursorImageStatus::Surface(surface) = &self.cursor_status {
@@ -177,28 +182,43 @@ pub fn scene_elements(
     }
     elements.extend(layer_elements(renderer, output, &ABOVE_WINDOWS, scale));
     let origin = geometry.map_or_else(Point::default, |geometry| geometry.loc);
+    let now = Instant::now();
 
     for window in space.elements().rev() {
         let Some(location) = space.element_location(window) else {
             continue;
         };
-        let location = location - origin;
         let geometry = window.geometry();
         if geometry.size.w <= 0 || geometry.size.h <= 0 {
             continue;
         }
 
-        let surface_origin: Point<i32, _> =
-            (location - geometry.loc).to_physical_precise_round(scale);
-        elements.extend(
-            AsRenderElements::<GlesRenderer>::render_elements::<Element>(
-                window,
-                renderer,
-                surface_origin,
-                scale.into(),
-                1.0,
-            ),
-        );
+        // Mid-transition, the window is drawn where it's passing through instead, stretched
+        // to fit there.
+        let shown = transition::shown_rect(window, now).map(|rect| {
+            let rect = rect.to_i32_round::<i32>();
+            let size = (rect.size.w.max(1), rect.size.h.max(1)).into();
+            Rectangle::<i32, Logical>::new(rect.loc, size)
+        });
+        let shown = shown.unwrap_or(Rectangle::new(location, geometry.size));
+        let location = shown.loc - origin;
+        let stretch = Scale::from((
+            f64::from(shown.size.w) / f64::from(geometry.size.w),
+            f64::from(shown.size.h) / f64::from(geometry.size.h),
+        ));
+
+        let corner: Point<i32, _> = location.to_physical_precise_round(scale);
+        let surface_origin = corner - geometry.loc.to_physical_precise_round(scale);
+        let surfaces = AsRenderElements::<GlesRenderer>::render_elements::<
+            WaylandSurfaceRenderElement<GlesRenderer>,
+        >(window, renderer, surface_origin, scale.into(), 1.0);
+        if shown.size == geometry.size {
+            elements.extend(surfaces.into_iter().map(Element::from));
+        } else {
+            elements.extend(surfaces.into_iter().map(|surface| {
+                Element::from(RescaleRenderElement::from_element(surface, corner, stretch))
+            }));
+        }
 
         // Windows that draw their own title bars get none of custco's decorations, only the
         // resize targets around them.
@@ -224,7 +244,7 @@ pub fn scene_elements(
             match painter.element(
                 renderer,
                 window,
-                bar_location.to_physical_precise_round(scale),
+                Rectangle::new(bar_location, (shown.size.w, bar_height).into()),
                 look,
                 close,
                 scale,
@@ -236,7 +256,7 @@ pub fn scene_elements(
 
         let frame = Rectangle::new(
             bar_location,
-            (geometry.size.w, geometry.size.h + bar_height).into(),
+            (shown.size.w, shown.size.h + bar_height).into(),
         );
         let outline = if decorated {
             titlebar::outline_elements(window, frame, scale)

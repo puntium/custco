@@ -2,7 +2,8 @@ use std::cell::RefCell;
 
 use smithay::{
     desktop::Window,
-    utils::{Logical, Rectangle},
+    reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
+    utils::{Logical, Point, Rectangle, Serial},
 };
 
 use crate::{layers::with_reachable_titlebar, state::State, titlebar};
@@ -93,10 +94,32 @@ fn next_slot(slot: Option<Slot>, direction: Direction) -> Option<Slot> {
     }
 }
 
-/// A snapped window, and where it goes back to.
+/// A place a window is put in, rather than left wherever it was dragged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    Slot(Slot),
+    /// Filling the whole of the screen that panels leave.
+    Maximized,
+}
+
+/// Where a window goes from `place`, with `None` being its unsnapped place. A maximized window
+/// snaps to a half as an unsnapped one would, and Down puts it back.
+fn next_place(place: Option<Place>, direction: Direction) -> Option<Place> {
+    match place {
+        Some(Place::Slot(slot)) => next_slot(Some(slot), direction).map(Place::Slot),
+        Some(Place::Maximized) => match direction {
+            Direction::Up => place,
+            Direction::Down => None,
+            Direction::Left | Direction::Right => next_slot(None, direction).map(Place::Slot),
+        },
+        None => next_slot(None, direction).map(Place::Slot),
+    }
+}
+
+/// A snapped or maximized window, and where it goes back to.
 #[derive(Clone, Copy)]
 struct Snapped {
-    slot: Slot,
+    place: Place,
     unsnapped: Rectangle<i32, Logical>,
 }
 
@@ -135,46 +158,121 @@ impl State {
             return;
         }
 
-        let snapped = *snap_of(&window).borrow();
-        let slot = snapped.map(|snapped| snapped.slot);
-        let next = next_slot(slot, direction);
-        if next == slot {
-            return;
+        let place = snap_of(&window).borrow().map(|snapped| snapped.place);
+        let next = next_place(place, direction);
+        if next != place {
+            self.move_to_place(&window, location, next);
         }
+    }
 
-        let area = self.usable_area_of(&window);
+    /// Maximizes `window`, or puts it back where it was if it already is, gliding it there.
+    /// A window that hasn't been shown yet, asking to start out maximized, just starts out so.
+    pub fn toggle_maximize(&mut self, window: &Window) {
+        let Some(location) = self.space.element_location(window) else {
+            return;
+        };
+        let shown = window
+            .toplevel()
+            .is_some_and(|toplevel| toplevel.is_initial_configure_sent());
+        let from = self.current_rect(window);
+
+        let next = if is_maximized(window) {
+            None
+        } else {
+            Some(Place::Maximized)
+        };
+        let (target, serial) = self.move_to_place(window, location, next);
+        // Going back to a size the client never had, because it started out maximized, leaves
+        // the size to the client, which there's no knowing ahead.
+        if let Some(from) = from.filter(|_| shown && !target.size.is_empty()) {
+            self.start_transition(window, from, target, serial);
+        }
+    }
+
+    /// Puts `window`, which is at `location`, in `place`, and returns where it went and the
+    /// configure asking for its new size.
+    fn move_to_place(
+        &mut self,
+        window: &Window,
+        location: Point<i32, Logical>,
+        place: Option<Place>,
+    ) -> (Rectangle<i32, Logical>, Option<Serial>) {
+        let snapped = *snap_of(window).borrow();
+        let area = self.usable_area_of(window);
         let unsnapped = snapped.map_or_else(
             || Rectangle::new(location, window.geometry().size),
             |snapped| snapped.unsnapped,
         );
-        let titlebar = titlebar::height(&window);
-        let target = match next {
-            Some(slot) => surface_area(slot.frame(area), titlebar),
+        let titlebar = titlebar::height(window);
+        let target = match place {
+            Some(Place::Slot(slot)) => surface_area(slot.frame(area), titlebar),
+            Some(Place::Maximized) => surface_area(maximized_frame(area), titlebar),
             None => Rectangle::new(
                 with_reachable_titlebar(unsnapped.loc, area, titlebar),
                 unsnapped.size,
             ),
         };
 
-        *snap_of(&window).borrow_mut() = next.map(|slot| Snapped { slot, unsnapped });
-        self.place_window(&window, target);
+        *snap_of(window).borrow_mut() = place.map(|place| Snapped { place, unsnapped });
+        let maximized = place == Some(Place::Maximized);
+        (target, self.place_window(window, target, maximized))
     }
 
-    /// Makes a snapped window's current place its unsnapped one.
+    /// Makes a snapped or maximized window's current place its unsnapped one.
     pub fn forget_snap(&mut self, window: &Window) {
+        let was_maximized = is_maximized(window);
         *snap_of(window).borrow_mut() = None;
+        if was_maximized {
+            if let Some(toplevel) = window.toplevel().filter(|toplevel| toplevel.alive()) {
+                toplevel.with_pending_state(|state| {
+                    state.states.unset(xdg_toplevel::State::Maximized);
+                });
+                toplevel.send_pending_configure();
+            }
+        }
     }
 
-    fn place_window(&mut self, window: &Window, target: Rectangle<i32, Logical>) {
-        let Some(toplevel) = window.toplevel() else {
-            return;
-        };
+    fn place_window(
+        &mut self,
+        window: &Window,
+        target: Rectangle<i32, Logical>,
+        maximized: bool,
+    ) -> Option<Serial> {
+        let toplevel = window.toplevel()?;
         self.drop_resize_anchor(window);
         self.drop_squeeze(window);
         self.space.map_element(window.clone(), target.loc, false);
-        toplevel.with_pending_state(|state| state.size = Some(target.size));
-        toplevel.send_pending_configure();
+        toplevel.with_pending_state(|state| {
+            state.size = Some(target.size);
+            if maximized {
+                state.states.set(xdg_toplevel::State::Maximized);
+            } else {
+                state.states.unset(xdg_toplevel::State::Maximized);
+            }
+        });
+        // Before its first configure, a client gets all this in that.
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure()
+        } else {
+            None
+        }
     }
+}
+
+/// Whether `window` is maximized.
+pub fn is_maximized(window: &Window) -> bool {
+    snap_of(window)
+        .borrow()
+        .is_some_and(|snapped| snapped.place == Place::Maximized)
+}
+
+/// A maximized window's frame, title bar included, in `area`, with the same margin all round
+/// as snapped windows.
+fn maximized_frame(area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    Rectangle::new(
+        (area.loc.x + MARGIN, area.loc.y + MARGIN).into(),
+        (area.size.w - 2 * MARGIN, area.size.h - 2 * MARGIN).into(),
+    )
 }
 
 /// The part of `frame` below a title bar `titlebar` high, which is what a client sizes.
@@ -245,6 +343,15 @@ mod tests {
     }
 
     #[test]
+    fn maximized_windows_snap_like_unsnapped_ones() {
+        let maximized = Some(Place::Maximized);
+        assert_eq!(next_place(maximized, Left), LEFT.map(Place::Slot));
+        assert_eq!(next_place(maximized, Right), RIGHT.map(Place::Slot));
+        assert_eq!(next_place(maximized, Up), maximized);
+        assert_eq!(next_place(maximized, Down), None);
+    }
+
+    #[test]
     fn crossing_goes_through_the_unsnapped_place() {
         assert_eq!(walk(LEFT, &[Right, Right]), [None, RIGHT]);
         assert_eq!(walk(RIGHT, &[Left, Left]), [None, LEFT]);
@@ -262,6 +369,23 @@ mod tests {
         let right = RIGHT.unwrap().frame(area());
         assert_eq!(left, Rectangle::new((10, 50).into(), (485, 640).into()));
         assert_eq!(right, Rectangle::new((505, 50).into(), (485, 640).into()));
+    }
+
+    #[test]
+    fn maximized_windows_keep_the_margin_all_round() {
+        let maximized = maximized_frame(area());
+        assert_eq!(
+            maximized,
+            Rectangle::new((10, 50).into(), (980, 640).into())
+        );
+        // Lined up with the outer edges of the halves.
+        let left = LEFT.unwrap().frame(area());
+        let right = RIGHT.unwrap().frame(area());
+        assert_eq!(maximized.loc, left.loc);
+        assert_eq!(
+            maximized.loc.x + maximized.size.w,
+            right.loc.x + right.size.w
+        );
     }
 
     #[test]

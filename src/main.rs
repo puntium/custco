@@ -16,6 +16,7 @@ mod snap;
 mod squeeze;
 mod state;
 mod titlebar;
+mod transition;
 
 use std::{ffi::OsStr, process::Command};
 

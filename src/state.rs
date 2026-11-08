@@ -50,6 +50,7 @@ use crate::{
     brightness::{self, Backlight},
     config::{Config, Xkb},
     handles,
+    input::TitlebarPress,
     layers::Under,
     locale1,
     scroll_move::Scroll,
@@ -103,6 +104,8 @@ pub struct State {
     pub host_scroll_direction: Option<[AxisRelativeDirection; 2]>,
     /// The window whose close button the left button went down on, until it comes back up.
     pub close_pressed: Option<Window>,
+    /// The last press on a title bar, which a second one soon after makes a double click.
+    pub titlebar_press: Option<TitlebarPress>,
     /// When Ctrl+Alt+Backspace was last pressed as the root compositor, which asks to press it
     /// again to quit.
     pub quit_requested: Option<std::time::Instant>,
@@ -194,6 +197,7 @@ impl State {
             scroll: None,
             host_scroll_direction: None,
             close_pressed: None,
+            titlebar_press: None,
             quit_requested: None,
             backlight: Backlight::default(),
             xkb_from_locale1: None,

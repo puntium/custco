@@ -70,7 +70,7 @@ use smithay::{
 };
 
 use crate::{
-    layers,
+    layers, snap,
     state::{ClientState, State},
     titlebar,
 };
@@ -255,6 +255,32 @@ impl XdgShellHandler for State {
         };
         if let Some(window) = self.window_for_surface(wl_surface) {
             self.start_move(window, start_data, serial);
+        }
+    }
+
+    /// Lets clients that draw their own title bars maximize, as a double click on custco's does.
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        let Some(window) = self.window_for_surface(surface.wl_surface()) else {
+            return;
+        };
+        if snap::is_maximized(&window) {
+            // The protocol wants a configure in answer, even when nothing changes.
+            if surface.is_initial_configure_sent() {
+                surface.send_configure();
+            }
+        } else {
+            self.toggle_maximize(&window);
+        }
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        let Some(window) = self.window_for_surface(surface.wl_surface()) else {
+            return;
+        };
+        if snap::is_maximized(&window) {
+            self.toggle_maximize(&window);
+        } else if surface.is_initial_configure_sent() {
+            surface.send_configure();
         }
     }
 
