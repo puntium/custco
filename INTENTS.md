@@ -62,6 +62,11 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Shortcuts aren't special-cased for nested mode. They're the same nested as in a session.
 - custco honours keyboard shortcut inhibition from its own clients, so a custco nested inside custco gets its shortcuts too.
 - Win+Escape is the escape switch from a client that's inhibiting custco's shortcuts.
+- The volume keys and screen brightness keys work.
+- The brightness keys change the brightness of the screen the mouse is on.
+- custco catches the brightness keys, and the config file can give a single command that carries out the change, with placeholders for the monitor's identifier and the change asked for, rather than a target level. That command works out how to change the brightness for those parameters.
+- Without a brightness command in the config file, custco changes the brightness itself through logind.
+- Eventually, custco should have built-in logic for controlling the brightness of external monitors of different types. For now, basic control is enough.
 - Quitting custco with Ctrl+Alt+Backspace asks for confirmation when custco is the root compositor.
 - custco has a config file, similar to niri's.
 - The config file is KDL.
@@ -154,3 +159,9 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for a `follow-ups/` directory for future work, described in `CLAUDE.md`, with the question of replacing winit in nested mode as its first entry.
 - Reported that the Caps Lock to Ctrl remap stopped working with custco as the root compositor, and asked for custco to pick the keymap up the way niri does.
 - Asked for a config option for the terminal command, for the terminal binding to move from Alt+Enter to Win+Enter, and for a Win+Space binding that opens a launcher set by a new config option, defaulting to fuzzel.
+- Asked for the volume keys and screen brightness keys to work.
+- Asked for the brightness keys to control the screen the mouse is on.
+- Asked for the config file to be able to give one command, with placeholders for the desired brightness level and the monitor's identifier, that custco runs to carry out a brightness change.
+- Chose a placeholder for the change (up or down by a step) over one for the desired level, so the command reads the current brightness itself.
+- Asked for custco to fall back to changing the brightness itself through logind when the config file gives no brightness command.
+- Said that custco should eventually have built-in brightness logic for external monitors of different types, with basic control enough for now.

@@ -17,6 +17,11 @@ pub struct Config {
     pub terminal: Vec<String>,
     /// The launcher that Win+Space opens, a program followed by its arguments.
     pub launcher: Vec<String>,
+    /// What the brightness keys run, a program followed by its arguments, in which `{output}`
+    /// stands for the screen the pointer is on, as its connector name like `eDP-1`, and
+    /// `{change}` for how far to move its brightness, in percent, like `+5` or `-5`. Without one,
+    /// custco sets the backlight itself.
+    pub brightness_command: Option<Vec<String>>,
     pub keyboard: Keyboard,
     pub touchpad: Touchpad,
 }
@@ -31,6 +36,7 @@ impl Default for Config {
                 .map(str::to_owned)
                 .to_vec(),
             launcher: vec!["fuzzel".to_owned()],
+            brightness_command: None,
             keyboard: Keyboard::default(),
             touchpad: Touchpad::default(),
         }
@@ -143,6 +149,9 @@ fn parse(text: &str) -> (Config, Vec<String>) {
             }
             "terminal" => command(node).map(|command| config.terminal = command),
             "launcher" => command(node).map(|command| config.launcher = command),
+            "brightness-command" => {
+                command(node).map(|command| config.brightness_command = Some(command))
+            }
             "input" => input(node, text, &mut config, &mut problems),
             name => Err(format!("custco doesn't know `{name}`, so it's left out")),
         };
@@ -402,6 +411,18 @@ mod tests {
             .map(|problem| problem.split(':').next().unwrap())
             .collect();
         assert_eq!(lines, ["1", "2"]);
+    }
+
+    #[test]
+    fn the_brightness_command_is_unset_unless_given() {
+        assert_eq!(Config::default().brightness_command, None);
+        let (config, problems) =
+            parse(r#"brightness-command "ddc-brightness" "{output}" "{change}""#);
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(
+            config.brightness_command.unwrap(),
+            ["ddc-brightness", "{output}", "{change}"]
+        );
     }
 
     #[test]

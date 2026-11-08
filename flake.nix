@@ -78,6 +78,7 @@
                     pkgs.dbus
                     pkgs.fuzzel
                     pkgs.ghostty
+                    pkgs.wireplumber
                   ]
                 }
             '';

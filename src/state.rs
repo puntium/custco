@@ -47,6 +47,7 @@ use smithay::{
 
 use crate::{
     backend::Backend,
+    brightness::{self, Backlight},
     config::{Config, Xkb},
     handles,
     layers::Under,
@@ -105,6 +106,8 @@ pub struct State {
     /// When Ctrl+Alt+Backspace was last pressed as the root compositor, which asks to press it
     /// again to quit.
     pub quit_requested: Option<std::time::Instant>,
+    /// Sets the backlight when the config file gives no brightness command.
+    pub backlight: Backlight,
     /// What systemd-localed last said the keymap is, when the config file leaves it to localed.
     xkb_from_locale1: Option<Xkb>,
     windows_opened: i32,
@@ -184,6 +187,7 @@ impl State {
             host_scroll_direction: None,
             close_pressed: None,
             quit_requested: None,
+            backlight: Backlight::default(),
             xkb_from_locale1: None,
             windows_opened: 0,
 
@@ -481,6 +485,24 @@ impl State {
     /// Opens the config file's launcher.
     pub fn spawn_launcher(&self) {
         self.spawn_argv(&self.config.launcher);
+    }
+
+    /// Moves the brightness of the screen the pointer is on by `change` percent.
+    pub fn change_brightness(&mut self, change: i32) {
+        let output = self
+            .output_at(self.pointer_location())
+            .map(|output| output.name());
+        if let Some(template) = &self.config.brightness_command {
+            let argv = brightness::fill_in(template, output.as_deref().unwrap_or(""), change);
+            self.spawn_argv(&argv);
+        } else if self.backend.is_session() {
+            if let Some(output) = output {
+                self.backlight.change(Some(&output), change);
+            }
+        } else {
+            // Nested, the output is a window on the host's screens, not a screen of its own.
+            self.backlight.change(None, change);
+        }
     }
 
     /// Runs a program and its arguments, as the config file lists them, as one of custco's

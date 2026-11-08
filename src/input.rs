@@ -15,6 +15,7 @@ use smithay::{
 };
 
 use crate::{
+    brightness,
     grabs::BTN_LEFT,
     layers::Under,
     scroll_move,
@@ -29,6 +30,37 @@ enum Action {
     Snap(Direction),
     SwitchVt(i32),
     Quit,
+    Run(&'static [&'static str]),
+    Brightness(i32),
+}
+
+/// What the volume keys run, a program followed by its arguments, which go through WirePlumber.
+fn volume_key_command(keysym: u32) -> Option<&'static [&'static str]> {
+    Some(match keysym {
+        keysyms::KEY_XF86AudioRaiseVolume => &[
+            "wpctl",
+            "set-volume",
+            "@DEFAULT_AUDIO_SINK@",
+            "0.1+",
+            "-l",
+            "1.0",
+        ],
+        keysyms::KEY_XF86AudioLowerVolume => {
+            &["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "0.1-"]
+        }
+        keysyms::KEY_XF86AudioMute => &["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"],
+        keysyms::KEY_XF86AudioMicMute => &["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"],
+        _ => return None,
+    })
+}
+
+/// How far a brightness key moves the brightness, in percent.
+fn brightness_key_change(keysym: u32) -> Option<i32> {
+    match keysym {
+        keysyms::KEY_XF86MonBrightnessUp => Some(brightness::STEP),
+        keysyms::KEY_XF86MonBrightnessDown => Some(-brightness::STEP),
+        _ => None,
+    }
 }
 
 /// Whether `modifiers` are Win on its own, the modifier for custco's own shortcuts.
@@ -153,6 +185,12 @@ impl State {
                 if modifiers.ctrl && modifiers.alt && sym == keysyms::KEY_BackSpace {
                     return FilterResult::Intercept(Action::Quit);
                 }
+                if let Some(command) = volume_key_command(sym) {
+                    return FilterResult::Intercept(Action::Run(command));
+                }
+                if let Some(change) = brightness_key_change(sym) {
+                    return FilterResult::Intercept(Action::Brightness(change));
+                }
                 if let Some(vt) = switch_vt_target(sym) {
                     return FilterResult::Intercept(Action::SwitchVt(vt));
                 }
@@ -178,6 +216,12 @@ impl State {
             Some(Action::Snap(direction)) => self.snap_focused_window(direction),
             Some(Action::SwitchVt(vt)) => self.backend.change_vt(vt),
             Some(Action::Quit) => self.request_quit(),
+            Some(Action::Run(argv)) => {
+                let mut command = std::process::Command::new(argv[0]);
+                command.args(&argv[1..]);
+                self.spawn(command);
+            }
+            Some(Action::Brightness(change)) => self.change_brightness(change),
             None => {}
         }
     }
@@ -355,6 +399,18 @@ mod tests {
         assert_eq!(switch_vt_target(keysyms::KEY_XF86Switch_VT_1), Some(1));
         assert_eq!(switch_vt_target(keysyms::KEY_XF86Switch_VT_12), Some(12));
         assert_eq!(switch_vt_target(keysyms::KEY_F1), None);
+    }
+
+    #[test]
+    fn volume_and_brightness_keys_are_caught() {
+        let raise = volume_key_command(keysyms::KEY_XF86AudioRaiseVolume).unwrap();
+        assert_eq!(raise[..2], ["wpctl", "set-volume"]);
+        assert_eq!(volume_key_command(keysyms::KEY_a), None);
+        assert_eq!(
+            brightness_key_change(keysyms::KEY_XF86MonBrightnessDown),
+            Some(-brightness::STEP)
+        );
+        assert_eq!(brightness_key_change(keysyms::KEY_a), None);
     }
 
     #[test]

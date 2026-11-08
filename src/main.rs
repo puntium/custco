@@ -1,4 +1,5 @@
 mod backend;
+mod brightness;
 mod config;
 mod cursor;
 mod grabs;
