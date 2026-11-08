@@ -60,6 +60,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Resize grab targets are about 20% thicker than the original ones.
 - Moving along a side bar towards a corner brings the corner target in gradually, so it has already appeared by the time the pointer reaches the end of the side bar, rather than one target abruptly swapping for the other.
 - The mouse cursor changes to show when the mouse is in the zone where a resize would start.
+- A drag started from anywhere on a corner's grab target resizes from that corner, not just from the very corner.
 - Quickshell is supported in custco.
 - Windows can be moved around with the keyboard.
 - Win+Left snaps a window to the left half of the screen and Win+Right snaps it to the right half, with 10px of margin.
@@ -211,3 +212,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Started on custom acceleration curves per device: asked for a way to list the device names custco can match against, in a way that survives restarts, and a config file format for a custom curve.
 - Asked for the touchpad on their own machine to move the pointer less at the start of a movement, so small precise movements are easier, like on macOS.
 - Asked for two fingers coming back down on the touchpad to stop an app's kinetic scrolling, as GNOME and niri do, by finding out how they do it and doing the same.
+- Reported that dragging a corner grab target anywhere but the very corner gave a side resize, and asked for a drag from anywhere on the corner target to resize from the corner.

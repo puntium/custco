@@ -320,17 +320,26 @@ impl State {
         windows.find_map(|(_, window)| {
             let location = self.space.element_location(window)?;
             let surface_origin = location - window.geometry().loc;
-
-            if let Some((surface, surface_loc)) =
-                window.surface_under(pos - surface_origin.to_f64(), WindowSurfaceType::ALL)
-            {
+            let surface_under = |surface_type| {
+                let (surface, surface_loc) =
+                    window.surface_under(pos - surface_origin.to_f64(), surface_type)?;
                 let surface_loc = (surface_loc + surface_origin).to_f64();
-                let hit = WindowPart::Surface((surface, surface_loc));
-                return Some((window.clone(), hit));
+                Some((window.clone(), WindowPart::Surface((surface, surface_loc))))
+            };
+
+            // Menus can reach past the window, and take clicks before anything else.
+            let popups = WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE;
+            if let Some(hit) = surface_under(popups) {
+                return Some(hit);
             }
+
+            let toplevel = WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE;
 
             // A fullscreen window has nothing around it but its backdrop.
             if let Some(output) = fullscreen::output_of(window) {
+                if let Some(hit) = surface_under(toplevel) {
+                    return Some(hit);
+                }
                 let geometry = self.space.output_geometry(&output)?;
                 return geometry
                     .to_f64()
@@ -338,7 +347,19 @@ impl State {
                     .then(|| (window.clone(), WindowPart::Backdrop));
             }
 
+            // Clients that draw their own borders, like Chrome, take input a little way past
+            // their window, right where the resize targets are. The targets come first there,
+            // so a drag anywhere on one does what it shows rather than whatever the client
+            // makes of it. They never cover the window itself.
             let frame = self.window_frame(window)?;
+            if let Some(edge) = handles::target_at(frame, pos) {
+                return Some((window.clone(), WindowPart::ResizeHandle(edge)));
+            }
+
+            if let Some(hit) = surface_under(toplevel) {
+                return Some(hit);
+            }
+
             let titlebar =
                 Rectangle::new(frame.loc, (frame.size.w, titlebar::height(window)).into());
             if titlebar.to_f64().contains(pos) {
@@ -350,8 +371,7 @@ impl State {
                 return Some((window.clone(), part));
             }
 
-            let edge = handles::target_at(frame, pos)?;
-            Some((window.clone(), WindowPart::ResizeHandle(edge)))
+            None
         })
     }
 
