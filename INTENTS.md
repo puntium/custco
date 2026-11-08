@@ -57,7 +57,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Two-finger dragging always moves the window along with the fingers, whether or not the user has natural scrolling on. There is no case where it moves the opposite way.
 - A window's title bar is orange while a two-finger scroll would move it, so it's clear whether scrolling again moves the same window.
 - Windows can be moved around with the keyboard (see Snapping and maximizing).
-- Moving a window keeps the same margin as snapping and maximizing: a window squeezes against the side margins rather than the screen edges, and can't go below the margin above the bottom of the screen.
+- Moving a window keeps the same margin as snapping and maximizing: a window squeezes against the side margins rather than the screen edges, can't go below the margin above the bottom of the screen, and stops at the margin below the top of the screen or the panels there, growth from a squeeze included.
 - Experiment: a window moved against the left or right side squeezes up against it, and no part of it goes past that side. The further it's pushed, the narrower it gets, and it grows taller to keep its overall pixel area. The top and bottom of the screen don't squeeze windows.
 - A window growing taller from a squeeze doesn't grow off the top or bottom of the screen. A window squeezed against a side near the bottom grows upwards.
 
@@ -214,3 +214,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for the wp_viewporter follow-up to be implemented.
 - Asked for a consolidation pass on `INTENTS.md`: Current intents regrouped by topic with overlapping entries merged, and the change log's repeated 2026-11-07 headings merged into one, with nothing the user asked for dropped.
 - Asked for a follow-up on supporting a screen capture protocol.
+- Reported that moving and squeezing windows kept the margin from the sides and bottom but not from the top, where windows went right up against Quickshell's bar, and asked for the top to keep it too.

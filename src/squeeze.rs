@@ -1,6 +1,7 @@
 //! A window moved against a side of the screen squeezes up against it rather than going off
 //! it. The further it's pushed, the thinner it gets, and it grows taller to keep its area.
-//! The top and bottom of the screen don't squeeze, but windows stop at them.
+//! The top and bottom of the screen don't squeeze, but windows stop at them. Windows keep the
+//! same margin from every side as snapped ones.
 
 use std::cell::RefCell;
 
@@ -178,15 +179,14 @@ fn settled(window: &Window, placement: &Placement) -> bool {
         .is_none_or(|serial| has_committed(window, serial))
 }
 
-/// The part of `area` a moved window keeps to: `margin` in from the sides and the bottom, the
-/// same as snapped and maximized windows. The top is left as it is. Too big a margin for the
-/// area leaves at least a pixel.
+/// The part of `area` a moved window keeps to: `margin` in from every side, the same as
+/// snapped and maximized windows. Too big a margin for the area leaves at least a pixel.
 fn inset_for_moves(area: Rectangle<i32, Logical>, margin: i32) -> Rectangle<i32, Logical> {
     let side = margin.min((area.size.w - 1) / 2).max(0);
-    let bottom = margin.min(area.size.h - 1).max(0);
+    let end = margin.min((area.size.h - 1) / 2).max(0);
     Rectangle::new(
-        (area.loc.x + side, area.loc.y).into(),
-        (area.size.w - 2 * side, area.size.h - bottom).into(),
+        (area.loc.x + side, area.loc.y + end).into(),
+        (area.size.w - 2 * side, area.size.h - 2 * end).into(),
     )
 }
 
@@ -348,9 +348,9 @@ mod tests {
     }
 
     #[test]
-    fn moves_keep_the_margin_from_the_sides_and_bottom() {
+    fn moves_keep_the_margin_from_every_side() {
         let inset = inset_for_moves(area(), 10);
-        assert_eq!(inset, Rectangle::new((10, 40).into(), (980, 650).into()));
+        assert_eq!(inset, Rectangle::new((10, 50).into(), (980, 640).into()));
         let squeeze = |x, y| {
             let free = Rectangle::new((x, y).into(), (400, 200).into());
             let frame = squeezed_frame(free, inset, (96, 48).into(), (i32::MAX, i32::MAX).into()).1;
@@ -359,15 +359,17 @@ mod tests {
         // Squeezing starts 10 pixels in from either side.
         assert_eq!(squeeze(690, 200), (690, 167, 300, 267));
         assert_eq!(squeeze(-190, 200), (10, 100, 200, 400));
-        // The bottom edge stops 10 pixels up, and the top stays at the panel.
+        // The bottom edge stops 10 pixels up, and the title bar 10 pixels below the panel.
         assert_eq!(squeeze(300, 600), (300, 490, 400, 200));
-        assert_eq!(squeeze(300, -60), (300, 40, 400, 200));
+        assert_eq!(squeeze(300, -60), (300, 50, 400, 200));
+        // Growth from a squeeze stops at the margins too.
+        assert_eq!(squeeze(-190, 60), (10, 50, 200, 400));
     }
 
     #[test]
     fn too_big_a_margin_leaves_some_room() {
         let inset = inset_for_moves(area(), 5000);
-        assert_eq!(inset.size, (2, 1).into());
+        assert_eq!(inset.size, (2, 2).into());
         assert_eq!(inset_for_moves(area(), 0), area());
     }
 
