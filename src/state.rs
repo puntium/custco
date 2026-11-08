@@ -43,6 +43,7 @@ use smithay::{
         },
         shm::ShmState,
         socket::ListeningSocketSource,
+        viewporter::ViewporterState,
     },
 };
 
@@ -144,6 +145,7 @@ pub struct State {
     _idle_inhibit_manager_state: IdleInhibitManagerState,
     _output_manager_state: OutputManagerState,
     _pointer_gestures_state: PointerGesturesState,
+    _viewporter_state: ViewporterState,
     _xdg_decoration_state: XdgDecorationState,
 }
 
@@ -245,6 +247,7 @@ impl State {
             _idle_inhibit_manager_state: IdleInhibitManagerState::new::<Self>(&dh),
             _output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(&dh),
             _pointer_gestures_state: PointerGesturesState::new::<Self>(&dh),
+            _viewporter_state: ViewporterState::new::<Self>(&dh),
             _xdg_decoration_state: XdgDecorationState::new::<Self>(&dh),
         }
     }

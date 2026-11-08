@@ -109,6 +109,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - There's a way to list the device names custco can match against, and the names stay the same across restarts.
 - On the user's own laptop touchpad, the start of a movement moves the pointer less than libinput's default, so small precise movements are easier, more like macOS.
 - Putting two fingers back down on the touchpad stops an app's kinetic scrolling, such as Chrome's, the way it does in GNOME and niri.
+- custco supports the wp_viewporter protocol, so video players like mpv, which need it, can open a window.
 
 ### Process
 
@@ -220,3 +221,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for a scroll factor per input device in the config file.
 - Asked whether devices can be identified more precisely than by name, and chose adding the vendor:product ID as `id=` next to the name in device blocks.
 - Asked for moving a window, both squeezing it against a side and moving it to the bottom edge, to keep the same margin as snapping and maximizing, and for that margin to be set in the config file.
+- Asked for the wp_viewporter follow-up to be implemented.

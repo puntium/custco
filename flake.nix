@@ -126,6 +126,7 @@
               foot
               fuzzel
               ghostty
+              mpv
               quickshell
               wayland-utils
 
