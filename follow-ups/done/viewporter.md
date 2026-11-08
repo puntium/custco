@@ -1,6 +1,6 @@
 # Support wp_viewporter
 
-Status: done 2026-11-08, in commit 53e0329. Raised 2026-11-08 while testing fullscreen, when
+Status: done 2026-11-08, in commit 5b145b1. Raised 2026-11-08 while testing fullscreen, when
 mpv wouldn't open a window at all.
 
 ## What shipped
