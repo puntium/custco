@@ -4,8 +4,9 @@ use smithay::{
         renderer::{utils::on_commit_buffer_handler, ImportDma},
     },
     delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_idle_inhibit,
-    delegate_idle_notify, delegate_kde_decoration, delegate_layer_shell, delegate_output,
-    delegate_seat, delegate_shm, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_idle_notify, delegate_kde_decoration, delegate_keyboard_shortcuts_inhibit,
+    delegate_layer_shell, delegate_output, delegate_seat, delegate_shm, delegate_xdg_decoration,
+    delegate_xdg_shell,
     desktop::{
         find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output, LayerSurface,
         PopupKeyboardGrab, PopupKind, PopupPointerGrab, PopupUngrabStrategy, Window,
@@ -42,6 +43,10 @@ use smithay::{
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         idle_inhibit::IdleInhibitHandler,
         idle_notify::{IdleNotifierHandler, IdleNotifierState},
+        keyboard_shortcuts_inhibit::{
+            KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState,
+            KeyboardShortcutsInhibitor,
+        },
         output::OutputHandler,
         selection::{
             data_device::{
@@ -436,6 +441,17 @@ impl IdleInhibitHandler for State {
     }
 }
 
+impl KeyboardShortcutsInhibitHandler for State {
+    fn keyboard_shortcuts_inhibit_state(&mut self) -> &mut KeyboardShortcutsInhibitState {
+        &mut self.keyboard_shortcuts_inhibit_state
+    }
+
+    fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
+        // Win+Escape always stays with custco, so a client can't trap the keyboard.
+        inhibitor.activate();
+    }
+}
+
 impl State {
     pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
         self.space
@@ -506,6 +522,7 @@ delegate_dmabuf!(State);
 delegate_idle_inhibit!(State);
 delegate_idle_notify!(State);
 delegate_kde_decoration!(State);
+delegate_keyboard_shortcuts_inhibit!(State);
 delegate_layer_shell!(State);
 delegate_output!(State);
 delegate_seat!(State);

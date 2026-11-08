@@ -31,6 +31,7 @@ use smithay::{
         dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufState},
         idle_inhibit::IdleInhibitManagerState,
         idle_notify::IdleNotifierState,
+        keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
         selection::data_device::DataDeviceState,
         shell::{
@@ -105,6 +106,7 @@ pub struct State {
     pub kde_decoration_state: KdeDecorationState,
     pub layer_shell_state: WlrLayerShellState,
     pub idle_notifier_state: IdleNotifierState<Self>,
+    pub keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
     _dmabuf_global: DmabufGlobal,
     _idle_inhibit_manager_state: IdleInhibitManagerState,
     _output_manager_state: OutputManagerState,
@@ -157,6 +159,7 @@ impl State {
             kde_decoration_state: KdeDecorationState::new::<Self>(&dh, KdeDecorationMode::Server),
             layer_shell_state: WlrLayerShellState::new::<Self>(&dh),
             idle_notifier_state: IdleNotifierState::new(&dh, event_loop.handle()),
+            keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState::new::<Self>(&dh),
             _dmabuf_global: dmabuf_global,
             _idle_inhibit_manager_state: IdleInhibitManagerState::new::<Self>(&dh),
             _output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(&dh),

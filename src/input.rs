@@ -8,6 +8,7 @@ use smithay::{
         pointer::{AxisFrame, ButtonEvent},
     },
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
+    wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
 };
 
 use crate::{
@@ -19,6 +20,7 @@ use crate::{
 };
 
 enum Action {
+    ToggleShortcutsInhibitor,
     OpenTerminal,
     Snap(Direction),
     SwitchVt(i32),
@@ -28,6 +30,11 @@ enum Action {
 /// Whether `modifiers` are the ones that move windows.
 fn moves_windows(modifiers: &ModifiersState) -> bool {
     modifiers.logo && !modifiers.shift && !modifiers.ctrl && !modifiers.alt
+}
+
+/// Whether this is Win+Escape, which turns the focused client's shortcuts inhibitor off and on.
+fn toggles_shortcuts_inhibitor(modifiers: &ModifiersState, keysym: u32) -> bool {
+    moves_windows(modifiers) && keysym == keysyms::KEY_Escape
 }
 
 fn arrow_direction(keysym: u32) -> Option<Direction> {
@@ -76,6 +83,11 @@ impl State {
     fn on_key<I: InputBackend>(&mut self, event: I::KeyboardKeyEvent) {
         let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
         let key_state = event.state();
+        // A client that inhibits shortcuts gets all of them while it has focus, except Win+Escape.
+        let inhibitor = keyboard
+            .current_focus()
+            .and_then(|surface| self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface));
+        let inhibited = inhibitor.as_ref().is_some_and(|i| i.is_active());
 
         let action = keyboard.input(
             self,
@@ -88,6 +100,12 @@ impl State {
                     return FilterResult::Forward;
                 }
                 let sym = keysym.modified_sym().raw();
+                if inhibitor.is_some() && toggles_shortcuts_inhibitor(modifiers, sym) {
+                    return FilterResult::Intercept(Action::ToggleShortcutsInhibitor);
+                }
+                if inhibited {
+                    return FilterResult::Forward;
+                }
                 if modifiers.alt && sym == keysyms::KEY_Return {
                     return FilterResult::Intercept(Action::OpenTerminal);
                 }
@@ -105,6 +123,15 @@ impl State {
         );
 
         match action {
+            Some(Action::ToggleShortcutsInhibitor) => {
+                if let Some(inhibitor) = inhibitor {
+                    if inhibitor.is_active() {
+                        inhibitor.inactivate();
+                    } else {
+                        inhibitor.activate();
+                    }
+                }
+            }
             Some(Action::OpenTerminal) => self.spawn_terminal(),
             Some(Action::Snap(direction)) => self.snap_focused_window(direction),
             Some(Action::SwitchVt(vt)) => self.backend.change_vt(vt),
@@ -278,5 +305,16 @@ mod tests {
         assert!(!moves_windows(&modifiers(true, true, false, false)));
         assert!(!moves_windows(&modifiers(true, false, true, false)));
         assert!(!moves_windows(&modifiers(false, false, false, false)));
+    }
+
+    #[test]
+    fn win_escape_toggles_the_shortcuts_inhibitor() {
+        let win = modifiers(true, false, false, false);
+        assert!(toggles_shortcuts_inhibitor(&win, keysyms::KEY_Escape));
+        assert!(!toggles_shortcuts_inhibitor(&win, keysyms::KEY_Return));
+        let ctrl_win = modifiers(true, true, false, false);
+        assert!(!toggles_shortcuts_inhibitor(&ctrl_win, keysyms::KEY_Escape));
+        let none = modifiers(false, false, false, false);
+        assert!(!toggles_shortcuts_inhibitor(&none, keysyms::KEY_Escape));
     }
 }

@@ -58,6 +58,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - A window snapped to the left half goes back to its unsnapped position on Win+Right. Another Win+Right snaps it to the right half.
 - When custco runs nested inside another compositor, it asks the outer compositor to inhibit its keyboard shortcuts, so they go to custco instead.
 - Shortcuts aren't special-cased for nested mode. They're the same nested as in a session.
+- custco honours keyboard shortcut inhibition from its own clients, so a custco nested inside custco gets its shortcuts too.
+- Win+Escape is the escape switch from a client that's inhibiting custco's shortcuts.
 - Experiment: a window moved against a side edge of the screen squeezes up against it. No part of it goes off that edge. The further it's pushed, the narrower it gets, and it grows taller to keep its overall pixel area.
 - Only the left and right edges of the screen squeeze windows, not the top and bottom.
 - A window growing taller from a squeeze doesn't grow off the top or bottom of the screen.
@@ -123,3 +125,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for the close button's X to be engraved like the slashes and a bit thinner, and for the Swatch title bar to be built into custco.
 - Asked for windows like Chrome, which draw their own title bar, not to get custco's title bar.
 - Asked for the title bar's process name to be just the basename of the first part of the command.
+- Asked for custco to support keyboard shortcut inhibition for its own clients, so it works when custco runs inside custco, with Win+Escape as the escape switch.
