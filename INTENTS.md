@@ -7,118 +7,114 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 ### Project
 
-- Build a custom Wayland compositor/shell.
-- Write it in Rust.
-- Use Smithay.
-- The repo is `puntium/custco`.
-- The git author email is `self@puntium.me`.
-- custco can be the root compositor in a Wayland session.
-- The user wants to use custco as the root compositor on their own account (`viber`), choosing it as a session in GDM.
+- Build a custom Wayland compositor/shell, written in Rust with Smithay.
+- The repo is `puntium/custco`, and the git author email is `self@puntium.me`.
+- custco can be the root compositor in a Wayland session. The user wants to use it that way on their own account (`viber`), choosing it as a session in GDM.
 
 ### Development
 
 - Use Nix facilities for dev dependencies and the toolchain.
 - Agents and the user test within a nested Wayland session, because the compositor will need restarting a lot in the early days.
-- There is a QEMU-based nested test space that the user can play with, for trying custco as the root compositor.
-- The test VM runs Quickshell with a sample configuration on startup.
-- Resizing the test VM's window resizes custco's screen to match.
+- There is a QEMU-based test VM the user can play with, for trying custco as the root compositor. It runs Quickshell with a sample configuration on startup, and resizing its window resizes custco's screen to match.
 
 ### Rendering
 
 - Use the GLES renderer for now.
 
-### Behavior
+### Config file
 
-- Win+Enter opens a new terminal window. The terminal command is set in the config file with a `terminal` option, and defaults to Ghostty.
-- Win+Space opens the system launcher. The launcher command is set in the config file with a `launcher` option, and defaults to fuzzel.
-- Windows are floating.
-- Windows have title bars.
-- Title bars should look more stylish.
-- Title bars follow the "Swatch" variant of the neo-brutalist "Slab" mockups: a black outline, a pastel bar colour per app that washes out when unfocused, an uppercase monospace title, and diagonal hatching.
-- No hard offset shadow under windows.
-- The diagonal hatching only ever draws whole slashes, never partial ones cut off at either end.
-- The process name shows in the title bar, the way the "Label" mockup has it.
-- The process name is the basename of the first part of the command, not the whole command line.
-- Windows that draw their own title bar, like Chrome, don't get custco's title bar.
-- The slashes have a slight 3D look, as if each one is cut into the material.
-- The slashes' shadows and highlights take their colour from the bar's colour, rather than being neutral grey.
-- Title bars have an X button in the corner that closes the window.
-- The close button's X has the same engraved look as the slashes, with thinner strokes than the first mockup.
-- Windows can be dragged around.
-- Double-clicking a window's title bar maximizes it, with a transition animation.
-- Maximized windows keep the same margin from the screen edges as snapped windows.
-- Win+Up maximizes an unsnapped window, with the same transition animation as double-clicking the title bar.
+- custco has a config file, in KDL, similar to niri's.
+- What the config file controls is kept relatively small, and everything it controls can be changed on the fly by a reload.
+- custco notices when the config file changes and reloads it while running. A changed file is parsed and validated first, and is applied only if parsing and validation both succeed fully. Problems are reported through an appropriate error channel.
+- When a reload succeeds and custco is the root compositor, custco pops up a notification saying so. Nested, it doesn't.
+- The config file can list programs to start when custco starts, with niri's `spawn-at-startup` key.
+- The other things it sets are listed with the features they belong to below.
+
+### Keys and shortcuts
+
+- Win+Enter opens a new terminal window. The terminal command is set with a `terminal` option, and defaults to Ghostty.
+- Win+Space opens the system launcher. The launcher command is set with a `launcher` option, and defaults to fuzzel.
+- The volume keys and screen brightness keys work (see Brightness).
+- Quitting custco with Ctrl+Alt+Backspace asks for confirmation when custco is the root compositor.
+- When custco runs nested inside another compositor, it asks the outer compositor to inhibit its keyboard shortcuts, so they go to custco instead.
+- Shortcuts aren't special-cased for nested mode. They're the same nested as in a session.
+- custco honours keyboard shortcut inhibition from its own clients, so a custco nested inside custco gets its shortcuts too. Win+Escape is the escape switch from a client that's inhibiting custco's shortcuts.
+- The keyboard's xkb settings come from systemd-localed, the ones `localectl set-x11-keymap` sets, the way niri does it, so the user's Caps Lock to Ctrl remap works with custco as the root compositor.
+
+### Title bars
+
+- Windows are floating and have title bars. Windows that draw their own title bar, like Chrome, don't get custco's.
+- Title bars follow the "Swatch" variant of the neo-brutalist "Slab" mockups: a black outline, a pastel bar colour per app that washes out when unfocused, an uppercase monospace title, and diagonal hatching. No hard offset shadow under windows.
+- The process name shows in the title bar, the way the "Label" mockup has it. It's the basename of the first part of the command, not the whole command line.
+- The hatching only ever draws whole slashes, never partial ones cut off at either end.
+- The slashes have a slight 3D look, as if each one is cut into the material. Their shadows and highlights take their colour from the bar's colour, rather than being neutral grey.
+- Title bars have an X button in the corner that closes the window. Its X has the same engraved look as the slashes, with thinner strokes than the first mockup.
+
+### Moving windows
+
+- Windows can be dragged around. Holding Super while click-dragging moves the window under the mouse from anywhere on it.
+- Two-finger scrolling that starts with the mouse over a window's title bar moves the window around the screen. Holding Super while two-finger scrolling moves the window under the mouse from anywhere on it.
+- Two-finger dragging always moves the window along with the fingers, whether or not the user has natural scrolling on. There is no case where it moves the opposite way.
+- A window's title bar is orange while a two-finger scroll would move it, so it's clear whether scrolling again moves the same window.
+- Windows can be moved around with the keyboard (see Snapping and maximizing).
+- Moving a window keeps the same margin as snapping and maximizing: a window squeezes against the side margins rather than the screen edges, and can't go below the margin above the bottom of the screen.
+- Experiment: a window moved against the left or right side squeezes up against it, and no part of it goes past that side. The further it's pushed, the narrower it gets, and it grows taller to keep its overall pixel area. The top and bottom of the screen don't squeeze windows.
+- A window growing taller from a squeeze doesn't grow off the top or bottom of the screen. A window squeezed against a side near the bottom grows upwards.
+
+### Snapping and maximizing
+
+- Win+Left snaps a window to the left half of the screen and Win+Right snaps it to the right half.
+- Snapped and maximized windows keep a margin from the screen edges, 10px to start with, set in the config file.
+- Snapping is stateful. From the left half, Win+Up snaps to the upper left quarter. Win+Down from there returns to the whole left half, and Win+Down again snaps to the bottom left.
+- A window snapped to the left half goes back to its unsnapped position on Win+Right. Another Win+Right snaps it to the right half.
+- Double-clicking a window's title bar maximizes it, with a transition animation. Win+Up maximizes an unsnapped window, and maximizing and unmaximizing with Win+arrows glides the same way.
 - Fullscreen is only ever app-driven, with no custco shortcut for it.
 - An app asking to minimize itself hides the window, and Alt+Tab brings it back.
-- Two-finger scrolling that starts with the mouse over a window's title bar moves the window around the screen.
-- Holding Super while two-finger scrolling moves the window under the mouse from anywhere on it, in addition to scrolling from the title bar.
-- Holding Super while click-dragging moves the window under the mouse from anywhere on it.
-- A window's title bar is orange while a two-finger scroll would move it, so it's clear whether scrolling again moves the same window.
+
+### Resizing
+
 - Windows can be resized by dragging their corners and edges.
-- Unlike other shells, resize grab targets appear and fade in as the mouse gets close to them, so it is super clear what the user is aiming for.
-- As the mouse approaches, resize grab targets also grow in thickness, outwards away from the window's center, as well as fading in.
+- Unlike other shells, resize grab targets appear and fade in as the mouse gets close to them, so it is super clear what the user is aiming for. As the mouse approaches they also grow in thickness, outwards away from the window's center.
 - Resize grab targets are about 20% thicker than the original ones.
 - Moving along a side bar towards a corner brings the corner target in gradually, so it has already appeared by the time the pointer reaches the end of the side bar, rather than one target abruptly swapping for the other.
 - The mouse cursor changes to show when the mouse is in the zone where a resize would start.
 - A drag started from anywhere on a corner's grab target resizes from that corner, not just from the very corner.
-- Quickshell is supported in custco.
-- Windows can be moved around with the keyboard.
-- Win+Left snaps a window to the left half of the screen and Win+Right snaps it to the right half, with 10px of margin.
-- The margin that snapped and maximized windows keep is set in the config file.
-- Snapping is stateful. From the left half, Win+Up snaps to the upper left quarter. Win+Down from there returns to the whole left half, and Win+Down again snaps to the bottom left.
-- A window snapped to the left half goes back to its unsnapped position on Win+Right. Another Win+Right snaps it to the right half.
-- When custco runs nested inside another compositor, it asks the outer compositor to inhibit its keyboard shortcuts, so they go to custco instead.
-- Shortcuts aren't special-cased for nested mode. They're the same nested as in a session.
-- custco honours keyboard shortcut inhibition from its own clients, so a custco nested inside custco gets its shortcuts too.
-- Win+Escape is the escape switch from a client that's inhibiting custco's shortcuts.
-- The volume keys and screen brightness keys work.
-- The brightness keys change the brightness of the screen the mouse is on.
-- custco catches the brightness keys, and the config file can give a single command that carries out the change, with placeholders for the monitor's identifier and the change asked for, rather than a target level. That command works out how to change the brightness for those parameters.
-- Without a brightness command in the config file, custco changes the brightness itself through logind.
-- Eventually, custco should have built-in logic for controlling the brightness of external monitors of different types. For now, basic control is enough.
-- The first external monitor that matters is the Apple Pro Display XDR, whose brightness already works in the user's other accounts through special utilities. custco needs to replicate some of what they do.
-- Built-in external-monitor brightness is written up in `follow-ups/`.
-- Quitting custco with Ctrl+Alt+Backspace asks for confirmation when custco is the root compositor.
-- custco has a config file, similar to niri's.
-- The config file is KDL.
-- The config file can list programs to start when custco starts, with niri's `spawn-at-startup` key.
-- custco notices when the config file changes and reloads it while running.
-- What the config file controls is kept relatively small, and everything it controls can be changed on the fly by a reload.
-- A changed config file is parsed and validated first, and is applied only if parsing and validation both succeed fully. Problems are reported through an appropriate error channel.
-- When a reload succeeds and custco is the root compositor, custco pops up a notification saying so. Nested, it doesn't.
-- Two-finger dragging always moves the window along with the fingers, whether or not the user has natural scrolling on. There is no case where it moves the opposite way.
-- Every touchpad uses libinput's clickfinger click method, hardcoded rather than configured.
-- The config file can set a custom touchpad scroll factor per app, because apps use different scroll multipliers and that makes scrolling feel inconsistent from one app to the next.
-- A nested custco learns which way the host's scrolling goes from the host itself, through the standard `wl_pointer.axis_relative_direction` event, rather than a custom protocol. Root custco sends that event to its clients.
-- The keyboard's xkb settings come from systemd-localed, the ones `localectl set-x11-keymap` sets, the way niri does it, so the user's Caps Lock to Ctrl remap works with custco as the root compositor.
-- Experiment: a window moved against a side edge of the screen squeezes up against it. No part of it goes off that edge. The further it's pushed, the narrower it gets, and it grows taller to keep its overall pixel area.
-- Only the left and right edges of the screen squeeze windows, not the top and bottom.
-- A window growing taller from a squeeze doesn't grow off the top or bottom of the screen.
-- Scrolling a window can't put its bottom edge off the bottom of the screen. A window squeezed against a side near the bottom grows upwards.
-- Moving a window keeps the same margin as snapping and maximizing: a window squeezes against the side margins rather than the screen edges, and stops at the margin above the bottom of the screen.
+
+### Alt+Tab
+
 - Alt+Tab switches between windows, not between apps the way macOS does.
 - The switcher's popover is a horizontal list of the windows' icons.
-- While the switcher is up, the chosen window looks normal and every other window looks faded and desaturated.
-- The unselected windows are transparent while the switcher is up, not just faded, so the selection pops even more.
-- While the switcher is up, the currently selected window is temporarily drawn on top of all the other, transparent windows.
-- Windows transition between the faded and normal looks as the user tabs from one to the next, rather than snapping.
-- The switcher started as a prototype to test in a nested session.
-- The config file can set a custom pointer acceleration curve, for a device picked out by name.
-- The config file can set a scroll factor per input device.
-- A device block in the config file can give the device's vendor:product ID with `id=` alongside its name, to pick it out more precisely.
+- While the switcher is up, the chosen window looks normal and is drawn on top of all the others. Every other window is faded, desaturated and transparent, so the selection pops.
+- Windows transition between the two looks as the user tabs from one to the next, rather than snapping.
+
+### Touchpad and input devices
+
+- Every touchpad uses libinput's clickfinger click method, hardcoded rather than configured.
+- The config file can set a custom touchpad scroll factor per app, because apps use different scroll multipliers and that makes scrolling feel inconsistent from one app to the next.
+- The config file can set a scroll factor and a custom pointer acceleration curve per input device. A device block picks the device out by name, and can give its vendor:product ID with `id=` alongside the name to pick it out more precisely.
 - There's a way to list the device names custco can match against, and the names stay the same across restarts.
 - On the user's own laptop touchpad, the start of a movement moves the pointer less than libinput's default, so small precise movements are easier, more like macOS.
 - Putting two fingers back down on the touchpad stops an app's kinetic scrolling, such as Chrome's, the way it does in GNOME and niri.
+- A nested custco learns which way the host's scrolling goes from the host itself, through the standard `wl_pointer.axis_relative_direction` event, rather than a custom protocol. Root custco sends that event to its clients.
+
+### Brightness
+
+- The brightness keys change the brightness of the screen the mouse is on.
+- custco catches the brightness keys, and the config file can give a single command that carries out the change, with placeholders for the monitor's identifier and the change asked for, rather than a target level. That command works out how to change the brightness for those parameters.
+- Without a brightness command in the config file, custco changes the brightness itself through logind.
+- Eventually, custco should have built-in logic for controlling the brightness of external monitors of different types. For now, basic control is enough. The first external monitor that matters is the Apple Pro Display XDR, whose brightness already works in the user's other accounts through special utilities, and custco needs to replicate some of what they do. This is written up in `follow-ups/`.
+
+### Clients and protocols
+
+- Quickshell is supported in custco.
 - custco supports the wp_viewporter protocol, so video players like mpv, which need it, can open a window.
 
 ### Process
 
-- `INTENTS.md` stores all of the user's decisions and the things they said they want, including a log of changes.
-- `CLAUDE.md` indicates this.
-- No agent-made decisions go in `INTENTS.md`.
-- `follow-ups/` holds a Markdown file per piece of future work to keep track of. `CLAUDE.md` describes it.
-- Future work to keep track of in `follow-ups/`: replacing winit in nested mode, saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, and built-in brightness for external monitors. Alt+Tab, config file reloading, maximize and fullscreen, custom acceleration curves per input device, and support for the wp_viewporter protocol were there too, and are done.
-- When a follow-up has been implemented, its file moves to `follow-ups/done/`, its status line says when and in which commit, it gets a "What shipped" and a "Left out" section with the original write-up kept below, and anything left out that's still wanted gets its own follow-up. `CLAUDE.md` describes this.
+- `INTENTS.md` stores all of the user's decisions and the things they said they want, including a log of changes, and no agent-made decisions. `CLAUDE.md` indicates this.
+- `follow-ups/` holds a Markdown file per piece of future work to keep track of. When one has been implemented, its file moves to `follow-ups/done/`, its status line says when and in which commit, it gets a "What shipped" and a "Left out" section with the original write-up kept below, and anything left out that's still wanted gets its own follow-up. `CLAUDE.md` describes all this.
+- Open follow-ups: replacing winit in nested mode, saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, and built-in brightness for external monitors.
+- Done follow-ups: Alt+Tab, config file reloading, maximize and fullscreen, custom acceleration curves per input device, and support for the wp_viewporter protocol.
 
 ## Change log
 
@@ -163,9 +159,6 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Limited squeezing to the left and right edges of the screen, not the top and bottom.
 - Asked that a window growing taller from a squeeze not grow off the top or bottom of the screen.
 - Asked that scrolling a window not put its bottom edge off the bottom of the screen, so a window squeezed against a side near the bottom grows upwards.
-
-### 2026-11-07
-
 - Asked for a nested custco to ask the outer compositor (niri) to inhibit its keyboard shortcuts.
 - Dropped the nested special case for shortcuts: window snapping uses Win, not Ctrl+Alt+Win, when nested too.
 - Asked for more stylish title bar designs, and picked the neo-brutalist "Slab" mockup as the favourite direction so far.
@@ -176,9 +169,6 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for the title bar's process name to be just the basename of the first part of the command.
 - Asked for custco to support keyboard shortcut inhibition for its own clients, so it works when custco runs inside custco, with Win+Escape as the escape switch.
 - Asked for a confirmation step before Ctrl+Alt+Backspace quits custco when it's the root compositor.
-
-### 2026-11-07
-
 - The user wants to start using custco as the root compositor on their account, as a session choice in GDM.
 - The user decided custco gets a KDL config file like niri's, starting with `spawn-at-startup`.
 - Reported that two-finger window dragging goes backwards as the root compositor, and asked for it to be corrected to the direction it had nested.
@@ -222,3 +212,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked whether devices can be identified more precisely than by name, and chose adding the vendor:product ID as `id=` next to the name in device blocks.
 - Asked for moving a window, both squeezing it against a side and moving it to the bottom edge, to keep the same margin as snapping and maximizing, and for that margin to be set in the config file.
 - Asked for the wp_viewporter follow-up to be implemented.
+- Asked for a consolidation pass on `INTENTS.md`: Current intents regrouped by topic with overlapping entries merged, and the change log's repeated 2026-11-07 headings merged into one, with nothing the user asked for dropped.
