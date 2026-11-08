@@ -30,6 +30,9 @@ pub struct Config {
     /// `{change}` for how far to move its brightness, in percent, like `+5` or `-5`. Without one,
     /// custco sets the backlight itself.
     pub brightness_command: Option<Vec<String>>,
+    /// The gap, in logical pixels, that snapped and maximized windows keep from the edges of
+    /// the screen and from each other, and that moved windows keep from the sides and bottom.
+    pub window_margin: i32,
     pub keyboard: Keyboard,
     pub touchpad: Touchpad,
     /// Settings for devices picked out by name, from `input { device "name" { ... } }`, in the
@@ -48,6 +51,7 @@ impl Default for Config {
                 .to_vec(),
             launcher: vec!["fuzzel".to_owned()],
             brightness_command: None,
+            window_margin: 10,
             keyboard: Keyboard::default(),
             touchpad: Touchpad::default(),
             devices: Vec::new(),
@@ -457,6 +461,7 @@ fn parse_document(text: &str) -> Result<(Parsed, Vec<Problem>), Vec<Problem>> {
             "brightness-command" => {
                 command(node).map(|command| parsed.config.brightness_command = Some(command))
             }
+            "window-margin" => margin(node).map(|margin| parsed.config.window_margin = margin),
             "input" => input(node, text, &mut parsed, &mut problems),
             name => Err(format!("custco doesn't know `{name}`")),
         };
@@ -857,6 +862,28 @@ fn number_setting(node: &KdlNode) -> Result<f64, String> {
     }
 }
 
+/// A setting that takes a number of logical pixels that can be 0, like `window-margin 10`.
+fn margin(node: &KdlNode) -> Result<i32, String> {
+    let name = node.name().value();
+    if node.children().is_some() {
+        return Err(format!("`{name}` doesn't take a block"));
+    }
+    match node.entries() {
+        [entry] if entry.name().is_none() => entry
+            .value()
+            .as_integer()
+            .and_then(|pixels| i32::try_from(pixels).ok())
+            .filter(|pixels| *pixels >= 0)
+            .ok_or_else(|| {
+                format!(
+                    "`{name}` takes a whole number of pixels, 0 or more, and `{}` isn't one",
+                    entry.value()
+                )
+            }),
+        _ => Err(format!("`{name}` takes exactly one number")),
+    }
+}
+
 /// A number, whether it's written like `1` or like `1.0`.
 fn number(value: &kdl::KdlValue) -> Option<f64> {
     value
@@ -1015,6 +1042,27 @@ mod tests {
             ),
             [Some(1), Some(2), Some(3), Some(4), Some(5)]
         );
+    }
+
+    #[test]
+    fn the_window_margin_is_10_unless_set() {
+        assert_eq!(ok("").window_margin, 10);
+        assert_eq!(ok("window-margin 24").window_margin, 24);
+        assert_eq!(ok("window-margin 0").window_margin, 0);
+    }
+
+    #[test]
+    fn the_window_margin_is_a_whole_number_of_pixels_not_below_0() {
+        for text in [
+            "window-margin -1",
+            "window-margin 1.5",
+            "window-margin \"10\"",
+            "window-margin",
+            "window-margin 1 2",
+            "window-margin 99999999999",
+        ] {
+            assert!(parse(text).is_err(), "{text}");
+        }
     }
 
     #[test]

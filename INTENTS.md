@@ -46,7 +46,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - The close button's X has the same engraved look as the slashes, with thinner strokes than the first mockup.
 - Windows can be dragged around.
 - Double-clicking a window's title bar maximizes it, with a transition animation.
-- Maximized windows keep the same 10px margin from the screen edges as snapped windows.
+- Maximized windows keep the same margin from the screen edges as snapped windows.
 - Win+Up maximizes an unsnapped window, with the same transition animation as double-clicking the title bar.
 - Fullscreen is only ever app-driven, with no custco shortcut for it.
 - An app asking to minimize itself hides the window, and Alt+Tab brings it back.
@@ -64,6 +64,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Quickshell is supported in custco.
 - Windows can be moved around with the keyboard.
 - Win+Left snaps a window to the left half of the screen and Win+Right snaps it to the right half, with 10px of margin.
+- The margin that snapped and maximized windows keep is set in the config file.
 - Snapping is stateful. From the left half, Win+Up snaps to the upper left quarter. Win+Down from there returns to the whole left half, and Win+Down again snaps to the bottom left.
 - A window snapped to the left half goes back to its unsnapped position on Win+Right. Another Win+Right snaps it to the right half.
 - When custco runs nested inside another compositor, it asks the outer compositor to inhibit its keyboard shortcuts, so they go to custco instead.
@@ -94,6 +95,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Only the left and right edges of the screen squeeze windows, not the top and bottom.
 - A window growing taller from a squeeze doesn't grow off the top or bottom of the screen.
 - Scrolling a window can't put its bottom edge off the bottom of the screen. A window squeezed against a side near the bottom grows upwards.
+- Moving a window keeps the same margin as snapping and maximizing: a window squeezes against the side margins rather than the screen edges, and stops at the margin above the bottom of the screen.
 - Alt+Tab switches between windows, not between apps the way macOS does.
 - The switcher's popover is a horizontal list of the windows' icons.
 - While the switcher is up, the chosen window looks normal and every other window looks faded and desaturated.
@@ -217,3 +219,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Reported that dragging a corner grab target anywhere but the very corner gave a side resize, and asked for a drag from anywhere on the corner target to resize from the corner.
 - Asked for a scroll factor per input device in the config file.
 - Asked whether devices can be identified more precisely than by name, and chose adding the vendor:product ID as `id=` next to the name in device blocks.
+- Asked for moving a window, both squeezing it against a side and moving it to the bottom edge, to keep the same margin as snapping and maximizing, and for that margin to be set in the config file.

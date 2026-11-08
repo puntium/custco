@@ -8,9 +8,6 @@ use smithay::{
 
 use crate::{fullscreen, layers::with_reachable_titlebar, state::State, titlebar};
 
-/// The gap around snapped windows, and between them.
-const MARGIN: i32 = 10;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     Left,
@@ -44,25 +41,26 @@ impl Slot {
         Self { side, span }
     }
 
-    /// The slot's frame, title bar included, in `area`.
-    fn frame(self, area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-        let width = area.size.w - 2 * MARGIN;
-        let height = area.size.h - 2 * MARGIN;
-        let left_width = (width - MARGIN) / 2;
-        let top_height = (height - MARGIN) / 2;
+    /// The slot's frame, title bar included, in `area`, with `margin` around it and between
+    /// it and the slots next to it.
+    fn frame(self, area: Rectangle<i32, Logical>, margin: i32) -> Rectangle<i32, Logical> {
+        let width = area.size.w - 2 * margin;
+        let height = area.size.h - 2 * margin;
+        let left_width = (width - margin) / 2;
+        let top_height = (height - margin) / 2;
 
         let (x, w) = match self.side {
             Side::Left => (0, left_width),
-            Side::Right => (left_width + MARGIN, width - MARGIN - left_width),
+            Side::Right => (left_width + margin, width - margin - left_width),
         };
         let (y, h) = match self.span {
             Span::Top => (0, top_height),
             Span::Full => (0, height),
-            Span::Bottom => (top_height + MARGIN, height - MARGIN - top_height),
+            Span::Bottom => (top_height + margin, height - margin - top_height),
         };
 
         Rectangle::new(
-            (area.loc.x + MARGIN + x, area.loc.y + MARGIN + y).into(),
+            (area.loc.x + margin + x, area.loc.y + margin + y).into(),
             (w, h).into(),
         )
     }
@@ -218,9 +216,10 @@ impl State {
         let area = self.usable_area_of(window);
         let unsnapped = snapped.map_or(here, |snapped| snapped.unsnapped);
         let titlebar = titlebar::height(window);
+        let margin = self.config.window_margin;
         let target = match place {
-            Some(Place::Slot(slot)) => surface_area(slot.frame(area), titlebar),
-            Some(Place::Maximized) => surface_area(maximized_frame(area), titlebar),
+            Some(Place::Slot(slot)) => surface_area(slot.frame(area, margin), titlebar),
+            Some(Place::Maximized) => surface_area(maximized_frame(area, margin), titlebar),
             None => Rectangle::new(
                 with_reachable_titlebar(unsnapped.loc, area, titlebar),
                 unsnapped.size,
@@ -230,6 +229,26 @@ impl State {
         *snap_of(window).borrow_mut() = place.map(|place| Snapped { place, unsnapped });
         let maximized = place == Some(Place::Maximized);
         (target, self.place_window(window, target, maximized))
+    }
+
+    /// Puts every snapped and maximized window back in its place, for when the margin
+    /// changes. The stacking order stays as it is.
+    pub fn refit_snapped_windows(&mut self) {
+        let stack: Vec<Window> = self.space.elements().cloned().collect();
+        for window in &stack {
+            let Some(place) = snap_of(window).borrow().map(|snapped| snapped.place) else {
+                continue;
+            };
+            let Some(location) = self.space.element_location(window) else {
+                continue;
+            };
+            let here = Rectangle::new(location, window.geometry().size);
+            self.move_to_place(window, here, Some(place));
+        }
+        // Placing a window raises it, so this puts the stack back the way it was.
+        for window in &stack {
+            self.space.raise_element(window, false);
+        }
     }
 
     /// Takes `window`'s snap away, without telling the client, for it to go fullscreen.
@@ -298,12 +317,12 @@ pub fn is_maximized(window: &Window) -> bool {
         .is_some_and(|snapped| snapped.place == Place::Maximized)
 }
 
-/// A maximized window's frame, title bar included, in `area`, with the same margin all round
-/// as snapped windows.
-fn maximized_frame(area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+/// A maximized window's frame, title bar included, in `area`, with `margin` all round, as
+/// snapped windows have.
+fn maximized_frame(area: Rectangle<i32, Logical>, margin: i32) -> Rectangle<i32, Logical> {
     Rectangle::new(
-        (area.loc.x + MARGIN, area.loc.y + MARGIN).into(),
-        (area.size.w - 2 * MARGIN, area.size.h - 2 * MARGIN).into(),
+        (area.loc.x + margin, area.loc.y + margin).into(),
+        (area.size.w - 2 * margin, area.size.h - 2 * margin).into(),
     )
 }
 
@@ -320,6 +339,8 @@ mod tests {
     use super::*;
     use crate::titlebar::TITLEBAR_HEIGHT;
     use Direction::*;
+
+    const MARGIN: i32 = 10;
 
     const LEFT: Option<Slot> = Some(Slot::new(Side::Left, Span::Full));
     const RIGHT: Option<Slot> = Some(Slot::new(Side::Right, Span::Full));
@@ -410,22 +431,22 @@ mod tests {
 
     #[test]
     fn halves_keep_the_margin_all_round() {
-        let left = LEFT.unwrap().frame(area());
-        let right = RIGHT.unwrap().frame(area());
+        let left = LEFT.unwrap().frame(area(), MARGIN);
+        let right = RIGHT.unwrap().frame(area(), MARGIN);
         assert_eq!(left, Rectangle::new((10, 50).into(), (485, 640).into()));
         assert_eq!(right, Rectangle::new((505, 50).into(), (485, 640).into()));
     }
 
     #[test]
     fn maximized_windows_keep_the_margin_all_round() {
-        let maximized = maximized_frame(area());
+        let maximized = maximized_frame(area(), MARGIN);
         assert_eq!(
             maximized,
             Rectangle::new((10, 50).into(), (980, 640).into())
         );
         // Lined up with the outer edges of the halves.
-        let left = LEFT.unwrap().frame(area());
-        let right = RIGHT.unwrap().frame(area());
+        let left = LEFT.unwrap().frame(area(), MARGIN);
+        let right = RIGHT.unwrap().frame(area(), MARGIN);
         assert_eq!(maximized.loc, left.loc);
         assert_eq!(
             maximized.loc.x + maximized.size.w,
@@ -435,8 +456,8 @@ mod tests {
 
     #[test]
     fn quarters_keep_the_margin_between_them() {
-        let top = TOP_LEFT.unwrap().frame(area());
-        let bottom = BOTTOM_LEFT.unwrap().frame(area());
+        let top = TOP_LEFT.unwrap().frame(area(), MARGIN);
+        let bottom = BOTTOM_LEFT.unwrap().frame(area(), MARGIN);
         assert_eq!(top, Rectangle::new((10, 50).into(), (485, 315).into()));
         assert_eq!(bottom, Rectangle::new((10, 375).into(), (485, 315).into()));
     }
@@ -444,13 +465,13 @@ mod tests {
     #[test]
     fn odd_sizes_lose_no_pixels() {
         let area = Rectangle::new((0, 0).into(), (1001, 701).into());
-        let left = LEFT.unwrap().frame(area);
-        let right = RIGHT.unwrap().frame(area);
+        let left = LEFT.unwrap().frame(area, MARGIN);
+        let right = RIGHT.unwrap().frame(area, MARGIN);
         assert_eq!(right.loc.x, left.loc.x + left.size.w + MARGIN);
         assert_eq!(right.loc.x + right.size.w, 1001 - MARGIN);
 
-        let top = TOP_RIGHT.unwrap().frame(area);
-        let bottom = BOTTOM_RIGHT.unwrap().frame(area);
+        let top = TOP_RIGHT.unwrap().frame(area, MARGIN);
+        let bottom = BOTTOM_RIGHT.unwrap().frame(area, MARGIN);
         assert_eq!(bottom.loc.y, top.loc.y + top.size.h + MARGIN);
         assert_eq!(bottom.loc.y + bottom.size.h, 701 - MARGIN);
     }

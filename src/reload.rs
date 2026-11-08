@@ -198,12 +198,15 @@ impl State {
             terminal: _,
             launcher: _,
             brightness_command: _,
+            window_margin,
             keyboard: Keyboard { xkb },
             touchpad,
             devices,
         } = &self.config;
         let keymap_changed = *xkb != old.keyboard.xkb;
         let pointers_changed = *touchpad != old.touchpad || *devices != old.devices;
+        // Moves read the margin as they go.
+        let margin_changed = *window_margin != old.window_margin;
 
         if keymap_changed {
             self.refresh_keymap();
@@ -211,6 +214,9 @@ impl State {
         // Nested, natural scrolling is read on each scroll instead, when the host doesn't say.
         if pointers_changed {
             self.backend.apply_pointer_settings(&self.config);
+        }
+        if margin_changed {
+            self.refit_snapped_windows();
         }
     }
 
