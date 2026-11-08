@@ -1,8 +1,36 @@
 # Reload the config file while custco runs
 
-Status: idea, not started. Asked for 2026-11-08.
+Status: done 2026-11-08, in commit 5d62352. Asked for 2026-11-08.
 
-## The problem
+## What shipped
+
+custco checks the config file every 250ms and reads it once it has held still for a check,
+so saves in place, editors renaming over the file, and symlink swaps are all caught. Each
+version is parsed and then validated, which includes compiling the xkb keymap, and is
+applied only if neither step finds a problem. That holds at startup too: a file with
+problems leaves the defaults in place rather than applying the parts that were fine.
+
+- `src/reload.rs`: the watcher on the calloop loop, `apply_config`, and the notice state.
+  `apply_config` destructures `Config`, so a new setting doesn't compile until it says how
+  it's applied while running.
+- Problems go to the log with their line numbers, and to a banner at the top of the screen
+  showing the first one for 10 seconds, painted by `config_notice_element` in
+  `src/titlebar.rs`.
+- `src/notify.rs`: a desktop notification when a reload is applied, only when custco is the
+  root compositor.
+- Applying a config switches the keymap between the file's and systemd-localed's as needed,
+  and sets natural scrolling on the touchpads that are already there, which `Udev` now
+  tracks. `terminal`, `launcher` and `brightness-command` are read when used, so they just
+  follow. `spawn-at-startup` still runs only at startup.
+
+## Left out
+
+- Reloading is automatic only. There's no key binding to reload on demand.
+- No setting needs a restart yet, so there's no "this takes a restart" message.
+
+## The write-up before the work
+
+### The problem
 
 `Config::load()` runs once, in `src/main.rs`, and the result sits in `state.config` for the
 life of the process. Changing `~/.config/custco/config.kdl` means restarting custco, which as
@@ -22,7 +50,7 @@ How each setting is consumed today decides how much work reloading is:
   `src/state.rs` already shows how to swap the keymap at runtime with `set_xkb_config`,
   and it also decides whether to follow systemd-localed, which a reload can change.
 
-## What a fix would involve
+### What a fix would involve
 
 - Watch the file. Either inotify on the config directory (the file is usually replaced,
   not rewritten, so watching the path itself misses edits), fed into the calloop event
@@ -42,7 +70,7 @@ Things for the user to decide: whether reloading is automatic on file change, on
 binding, or both, and whether a bad file should show something on screen rather than
 only in the log.
 
-## When
+### When
 
 Before per-device acceleration curves (`per-device-acceleration-curves.md`), since tuning
 a curve means editing the file many times in a row and restarting the session each time
