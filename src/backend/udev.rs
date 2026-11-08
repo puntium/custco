@@ -41,11 +41,7 @@ use smithay::{
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 
 use super::{scene_elements, Backend, Element, BACKGROUND};
-use crate::{
-    config::{Config, Touchpad},
-    cursor::Cursor,
-    state::State,
-};
+use crate::{accel, config::Config, cursor::Cursor, state::State};
 
 type Allocator = GbmAllocator<DrmDeviceFd>;
 type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
@@ -83,7 +79,8 @@ pub struct Udev {
     session: LibSeatSession,
     libinput: Libinput,
     keyboards: Vec<InputDevice>,
-    touchpads: Vec<InputDevice>,
+    /// Everything with pointer acceleration, which includes the touchpads.
+    pointers: Vec<InputDevice>,
     handle: LoopHandle<'static, State>,
     node: DrmNode,
     renderer: GlesRenderer,
@@ -110,19 +107,41 @@ impl Udev {
         }
     }
 
-    pub fn apply_touchpad(&mut self, touchpad: &Touchpad) {
-        for device in &mut self.touchpads {
-            configure_touchpad(device, touchpad);
+    /// Brings the pointer devices there are now into line with `config`.
+    pub fn apply_pointer_settings(&mut self, config: &Config) {
+        for device in &mut self.pointers {
+            configure_pointer(device, config);
+        }
+        for named in &config.devices {
+            if !self
+                .pointers
+                .iter()
+                .any(|device| device.name() == named.name)
+            {
+                tracing::info!(
+                    device = named.name,
+                    "the config file has settings for a device that isn't here, so they wait \
+                     until it is (`custco --list-devices` lists the names)"
+                );
+            }
         }
     }
 }
 
+/// Whether libinput's device is a touchpad, which is what the config's `touchpad` block is for.
+fn is_touchpad(device: &InputDevice) -> bool {
+    device.config_tap_finger_count() > 0
+}
+
 /// The settings from the config file. The rest of what custco sets on a touchpad is fixed, and
 /// set once when it's added.
-fn configure_touchpad(device: &mut InputDevice, touchpad: &Touchpad) {
-    if device.config_scroll_has_natural_scroll() {
-        let _ = device.config_scroll_set_natural_scroll_enabled(touchpad.natural_scroll);
+fn configure_pointer(device: &mut InputDevice, config: &Config) {
+    let touchpad = is_touchpad(device);
+    if touchpad && device.config_scroll_has_natural_scroll() {
+        let _ = device.config_scroll_set_natural_scroll_enabled(config.touchpad.natural_scroll);
     }
+    let accel = config.accel_for(device.name(), touchpad);
+    accel::configure(device, &accel);
 }
 
 /// Starts custco as the root compositor of the current login session. This takes over the
@@ -180,7 +199,7 @@ pub fn start(
         session,
         libinput,
         keyboards: Vec::new(),
-        touchpads: Vec::new(),
+        pointers: Vec::new(),
         handle: handle.clone(),
         node,
         renderer,
@@ -228,12 +247,18 @@ impl State {
             InputEvent::DeviceAdded { device } => {
                 // Touchpads come with tapping turned off, and most default to button areas,
                 // where a click low on the pad swallows the drag that follows it.
-                if device.config_tap_finger_count() > 0 {
+                if is_touchpad(device) {
                     let _ = device.config_tap_set_enabled(true);
                     let _ = device.config_click_set_method(ClickMethod::Clickfinger);
-                    let touchpad = self.config.touchpad.clone();
-                    configure_touchpad(device, &touchpad);
-                    self.udev().touchpads.push(device.clone());
+                }
+                if device.config_accel_is_available() || is_touchpad(device) {
+                    tracing::info!(
+                        name = device.name(),
+                        touchpad = is_touchpad(device),
+                        "pointer device added"
+                    );
+                    configure_pointer(device, &self.config);
+                    self.udev().pointers.push(device.clone());
                 }
                 if device.has_capability(DeviceCapability::Keyboard) {
                     let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
@@ -244,7 +269,7 @@ impl State {
             InputEvent::DeviceRemoved { device } => {
                 let udev = self.udev();
                 udev.keyboards.retain(|keyboard| keyboard != device);
-                udev.touchpads.retain(|touchpad| touchpad != device);
+                udev.pointers.retain(|pointer| pointer != device);
             }
             _ => {}
         }

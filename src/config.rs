@@ -32,6 +32,9 @@ pub struct Config {
     pub brightness_command: Option<Vec<String>>,
     pub keyboard: Keyboard,
     pub touchpad: Touchpad,
+    /// Settings for devices picked out by name, from `input { device "name" { ... } }`, in the
+    /// order they're in the file.
+    pub devices: Vec<Device>,
 }
 
 impl Default for Config {
@@ -47,7 +50,33 @@ impl Default for Config {
             brightness_command: None,
             keyboard: Keyboard::default(),
             touchpad: Touchpad::default(),
+            devices: Vec::new(),
         }
+    }
+}
+
+impl Config {
+    /// The acceleration settings for the device called `name`: the touchpad block's, if it's a
+    /// touchpad, with those of each `device` block that names it laid over them in turn.
+    pub fn accel_for(&self, name: &str, touchpad: bool) -> Accel {
+        let mut accel = if touchpad {
+            self.touchpad.accel.clone().resolved()
+        } else {
+            Accel::default()
+        };
+        for device in self.devices.iter().filter(|device| device.name == name) {
+            accel = accel.overlaid(&device.accel);
+        }
+        accel
+    }
+
+    /// Whether anything in the config sets pointer acceleration.
+    pub fn sets_accel(&self) -> bool {
+        self.touchpad.accel != Accel::default()
+            || self
+                .devices
+                .iter()
+                .any(|device| device.accel != Accel::default())
     }
 }
 
@@ -106,6 +135,7 @@ pub struct Touchpad {
     /// scrolling should go. Each app is named by the app ID its windows give, which is meant to
     /// match the name of its `.desktop` file.
     pub app_scroll_factors: Vec<AppScrollFactor>,
+    pub accel: Accel,
 }
 
 impl Touchpad {
@@ -125,6 +155,96 @@ impl Touchpad {
 pub struct AppScrollFactor {
     pub app_id: String,
     pub factor: f64,
+}
+
+/// Settings for one device, from `input { device "name" { ... } }`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Device {
+    /// The name libinput and the kernel give the device, which `custco --list-devices` lists.
+    pub name: String,
+    pub accel: Accel,
+}
+
+/// Pointer acceleration settings, as libinput has them. Anything left unset is libinput's
+/// default for the device.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Accel {
+    /// The profile named with `accel-profile`.
+    pub profile: Option<Profile>,
+    /// From -1 to 1, for the flat and adaptive profiles. The custom one ignores it.
+    pub speed: Option<f64>,
+    /// The curves for the custom profile, one for each kind of movement.
+    pub motion: Option<Curve>,
+    pub scroll: Option<Curve>,
+    pub fallback: Option<Curve>,
+}
+
+impl Accel {
+    fn has_curves(&self) -> bool {
+        self.motion.is_some() || self.scroll.is_some() || self.fallback.is_some()
+    }
+
+    /// The profile these settings pick: the one they name, or else the custom one when they
+    /// give a curve. So a curve on its own is enough to use it, and naming another profile
+    /// switches it off while leaving the curve in the file.
+    pub fn chosen_profile(&self) -> Option<Profile> {
+        self.profile
+            .or_else(|| self.has_curves().then_some(Profile::Custom))
+    }
+
+    /// These settings with the profile they pick spelled out.
+    fn resolved(mut self) -> Self {
+        self.profile = self.chosen_profile();
+        self
+    }
+
+    /// These settings with `over`'s laid on top. A block that gives any curve gives all of
+    /// them, so curves from underneath don't carry through into one that sets its own.
+    fn overlaid(self, over: &Accel) -> Accel {
+        let curves = if over.has_curves() { over } else { &self };
+        Accel {
+            profile: over.chosen_profile().or(self.chosen_profile()),
+            speed: over.speed.or(self.speed),
+            motion: curves.motion.clone(),
+            scroll: curves.scroll.clone(),
+            fallback: curves.fallback.clone(),
+        }
+    }
+
+    fn curve_mut(&mut self, kind: Movement) -> &mut Option<Curve> {
+        match kind {
+            Movement::Motion => &mut self.motion,
+            Movement::Scroll => &mut self.scroll,
+            Movement::Fallback => &mut self.fallback,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    Flat,
+    Adaptive,
+    Custom,
+}
+
+/// The kinds of movement libinput's custom profile takes a curve for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Movement {
+    /// Moving the pointer.
+    Motion,
+    /// Scrolling, by two fingers on a touchpad or by a mouse's wheel.
+    Scroll,
+    /// Everything else, like pinching, and motion or scrolling that has no curve of its own.
+    Fallback,
+}
+
+/// A curve for the custom profile: the output speeds for input speeds of 0, `step`, 2 × `step`
+/// and so on, in device units per millisecond. Between the points libinput interpolates, and
+/// past the last one it carries on along the line through the last two.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Curve {
+    pub step: f64,
+    pub points: Vec<f64>,
 }
 
 /// Something wrong with the config file, and the line it's on when it's on one.
@@ -195,6 +315,8 @@ struct Parsed {
     config: Config,
     /// The line of the first `xkb` block.
     xkb_line: Option<usize>,
+    /// Each acceleration curve, with its line.
+    curves: Vec<(usize, Movement, Curve)>,
 }
 
 /// Checks what parsing alone can't, which is whether the settings work once they're handed to
@@ -217,6 +339,15 @@ fn validate(parsed: &Parsed) -> Vec<Problem> {
             None => Problem::whole_file(message),
         });
     }
+    for (line, kind, curve) in &parsed.curves {
+        if !crate::accel::takes_curve(*kind, curve) {
+            problems.push(Problem::at(
+                *line,
+                "libinput turns this curve down. It takes 2 to 64 points, each from 0 to 10000, \
+                 and a step above 0 and up to 10000",
+            ));
+        }
+    }
     problems
 }
 
@@ -226,6 +357,7 @@ fn parse_document(text: &str) -> Result<(Parsed, Vec<Problem>), Vec<Problem>> {
     let mut parsed = Parsed {
         config: Config::default(),
         xkb_line: None,
+        curves: Vec::new(),
     };
     let mut problems = Vec::new();
 
@@ -281,7 +413,8 @@ fn input(
         let line = line_of(text, section.span().offset());
         let result = match section.name().value() {
             "keyboard" => keyboard(section, text, parsed, problems),
-            "touchpad" => touchpad(section, text, &mut parsed.config.touchpad, problems),
+            "touchpad" => touchpad(section, text, parsed, problems),
+            "device" => device(section, text, parsed, problems),
             name => Err(format!("custco doesn't know `input {{ {name} }}`")),
         };
         if let Err(message) = result {
@@ -343,14 +476,17 @@ fn xkb(
 fn touchpad(
     node: &KdlNode,
     text: &str,
-    touchpad: &mut Touchpad,
+    parsed: &mut Parsed,
     problems: &mut Vec<Problem>,
 ) -> Result<(), String> {
+    let mut accel = parsed.config.touchpad.accel.clone();
+    let mut block = AccelBlock::default();
     for setting in children(node)? {
         let line = line_of(text, setting.span().offset());
         let result = match setting.name().value() {
-            "natural-scroll" => flag(setting).map(|on| touchpad.natural_scroll = on),
+            "natural-scroll" => flag(setting).map(|on| parsed.config.touchpad.natural_scroll = on),
             "scroll-factor" => app_scroll_factor(setting).and_then(|factor| {
+                let touchpad = &mut parsed.config.touchpad;
                 if touchpad
                     .app_scroll_factors
                     .iter()
@@ -364,6 +500,9 @@ fn touchpad(
                 touchpad.app_scroll_factors.push(factor);
                 Ok(())
             }),
+            name if name.starts_with("accel-") => {
+                accel_setting(setting, line, &mut accel, &mut block, parsed)
+            }
             name => Err(format!(
                 "custco doesn't know `input {{ touchpad {{ {name} }} }}`"
             )),
@@ -372,6 +511,8 @@ fn touchpad(
             problems.push(Problem::at(line, message));
         }
     }
+    problems.extend(block.problem(&accel));
+    parsed.config.touchpad.accel = accel;
     Ok(())
 }
 
@@ -405,20 +546,178 @@ fn app_scroll_factor(node: &KdlNode) -> Result<AppScrollFactor, String> {
                 })?;
                 app_id = Some(value.to_owned());
             }
-            _ => {
-                return Err(
-                    "`scroll-factor` takes one number and one `app-id=\"...\"`".to_owned(),
-                )
-            }
+            _ => return Err("`scroll-factor` takes one number and one `app-id=\"...\"`".to_owned()),
         }
     }
     match (factor, app_id) {
         (Some(factor), Some(app_id)) => Ok(AppScrollFactor { app_id, factor }),
         (None, _) => Err("`scroll-factor` needs a number, like `scroll-factor 0.5`".to_owned()),
-        (_, None) => Err(
-            "`scroll-factor` needs the app it's for, like `app-id=\"firefox\"`".to_owned(),
-        ),
+        (_, None) => {
+            Err("`scroll-factor` needs the app it's for, like `app-id=\"firefox\"`".to_owned())
+        }
     }
+}
+
+/// A `device "name" { ... }` block, for one device picked out by the name libinput gives it.
+fn device(
+    node: &KdlNode,
+    text: &str,
+    parsed: &mut Parsed,
+    problems: &mut Vec<Problem>,
+) -> Result<(), String> {
+    let name = match node.entries() {
+        [entry] if entry.name().is_none() => entry.value().as_string().ok_or_else(|| {
+            format!(
+                "`device` takes the device's name as a string, and `{}` isn't one",
+                entry.value()
+            )
+        })?,
+        _ => {
+            return Err(
+                "`device` takes the device's name, as `custco --list-devices` lists it, and \
+                        then a block"
+                    .to_owned(),
+            )
+        }
+    };
+    let mut accel = Accel::default();
+    let mut block = AccelBlock::default();
+    for setting in node.children().map_or(&[][..], |block| block.nodes()) {
+        let line = line_of(text, setting.span().offset());
+        let result = match setting.name().value() {
+            setting_name if setting_name.starts_with("accel-") => {
+                accel_setting(setting, line, &mut accel, &mut block, parsed)
+            }
+            setting_name => Err(format!(
+                "custco doesn't know `input {{ device {{ {setting_name} }} }}`"
+            )),
+        };
+        if let Err(message) = result {
+            problems.push(Problem::at(line, message));
+        }
+    }
+    problems.extend(block.problem(&accel));
+    parsed.config.devices.push(Device {
+        name: name.to_owned(),
+        accel,
+    });
+    Ok(())
+}
+
+/// What's needed to check a block's acceleration settings once it's all been read.
+#[derive(Default)]
+struct AccelBlock {
+    /// The line of `accel-profile "custom"`, if there's one.
+    custom_line: Option<usize>,
+}
+
+impl AccelBlock {
+    fn problem(&self, accel: &Accel) -> Option<Problem> {
+        let line = self.custom_line?;
+        (accel.profile == Some(Profile::Custom) && !accel.has_curves()).then(|| {
+            Problem::at(
+                line,
+                "the custom profile needs an `accel-curve` in the same block",
+            )
+        })
+    }
+}
+
+/// One of `accel-profile`, `accel-speed` and `accel-curve`.
+fn accel_setting(
+    node: &KdlNode,
+    line: usize,
+    accel: &mut Accel,
+    block: &mut AccelBlock,
+    parsed: &mut Parsed,
+) -> Result<(), String> {
+    match node.name().value() {
+        "accel-profile" => {
+            let profile = match string(node)?.as_str() {
+                "flat" => Profile::Flat,
+                "adaptive" => Profile::Adaptive,
+                "custom" => Profile::Custom,
+                other => {
+                    return Err(format!(
+                        "`accel-profile` is \"flat\", \"adaptive\" or \"custom\", not {other:?}"
+                    ))
+                }
+            };
+            block.custom_line = (profile == Profile::Custom).then_some(line);
+            accel.profile = Some(profile);
+            Ok(())
+        }
+        "accel-speed" => {
+            let speed = number_setting(node)?;
+            if !(-1.0..=1.0).contains(&speed) {
+                return Err(format!("`accel-speed` goes from -1 to 1, so not {speed}"));
+            }
+            accel.speed = Some(speed);
+            Ok(())
+        }
+        "accel-curve" => {
+            let (kind, curve) = accel_curve(node)?;
+            parsed.curves.push((line, kind, curve.clone()));
+            *accel.curve_mut(kind) = Some(curve);
+            Ok(())
+        }
+        name => Err(format!("custco doesn't know `{name}`")),
+    }
+}
+
+/// A curve like `accel-curve step=0.25 0 0.05 0.15`, or `accel-curve "scroll" step=1 0 1` for a
+/// kind of movement other than pointer motion.
+fn accel_curve(node: &KdlNode) -> Result<(Movement, Curve), String> {
+    if node.children().is_some() {
+        return Err("`accel-curve` doesn't take a block".to_owned());
+    }
+    let mut kind = Movement::Motion;
+    let mut step = None;
+    let mut points = Vec::new();
+    for (index, entry) in node.entries().iter().enumerate() {
+        let value = entry.value();
+        match entry.name().map(|name| name.value()) {
+            Some("step") => {
+                step =
+                    Some(number(value).ok_or_else(|| {
+                        format!("`step` takes a number, and `{value}` isn't one")
+                    })?);
+            }
+            Some(property) => {
+                return Err(format!("`accel-curve` takes `step=`, not `{property}=`"))
+            }
+            None => match (value.as_string(), number(value)) {
+                (Some(name), _) if index == 0 => {
+                    kind = match name {
+                        "motion" => Movement::Motion,
+                        "scroll" => Movement::Scroll,
+                        "fallback" => Movement::Fallback,
+                        other => {
+                            return Err(format!(
+                                "a curve is for \"motion\", \"scroll\" or \"fallback\", not \
+                                 {other:?}"
+                            ))
+                        }
+                    }
+                }
+                (Some(_), _) => {
+                    return Err(
+                        "the kind of movement goes first in `accel-curve`, before the points"
+                            .to_owned(),
+                    )
+                }
+                (None, Some(point)) => points.push(point),
+                (None, None) => {
+                    return Err(format!(
+                        "`accel-curve` takes numbers for its points, and `{value}` isn't one"
+                    ))
+                }
+            },
+        }
+    }
+    let step =
+        step.ok_or("`accel-curve` needs `step=`, the input speed between one point and the next")?;
+    Ok((kind, Curve { step, points }))
 }
 
 /// The nodes in a block like `input { ... }`, which takes nothing but the block.
@@ -447,6 +746,26 @@ fn flag(node: &KdlNode) -> Result<bool, String> {
         }),
         _ => Err(format!("`{name}` takes at most one of true or false")),
     }
+}
+
+/// A setting that takes one number, like `accel-speed 0.2`.
+fn number_setting(node: &KdlNode) -> Result<f64, String> {
+    let name = node.name().value();
+    if node.children().is_some() {
+        return Err(format!("`{name}` doesn't take a block"));
+    }
+    match node.entries() {
+        [entry] if entry.name().is_none() => number(entry.value())
+            .ok_or_else(|| format!("`{name}` takes a number, and `{}` isn't one", entry.value())),
+        _ => Err(format!("`{name}` takes exactly one number")),
+    }
+}
+
+/// A number, whether it's written like `1` or like `1.0`.
+fn number(value: &kdl::KdlValue) -> Option<f64> {
+    value
+        .as_float()
+        .or_else(|| value.as_integer().map(|integer| integer as f64))
 }
 
 /// A setting that takes one string, like `layout "us"`.
@@ -658,7 +977,15 @@ mod tests {
                  \x20   }\n\
                  }\n",
             ),
-            [Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(10)]
+            [
+                Some(3),
+                Some(4),
+                Some(5),
+                Some(6),
+                Some(7),
+                Some(8),
+                Some(10)
+            ]
         );
     }
 
@@ -740,6 +1067,166 @@ mod tests {
                 "input {\n    keyboard {\n        xkb { layout \"no-such-layout\"; }\n    }\n}\n"
             ),
             [Some(3)]
+        );
+    }
+
+    fn curve(step: f64, points: &[f64]) -> Option<Curve> {
+        Some(Curve {
+            step,
+            points: points.to_vec(),
+        })
+    }
+
+    #[test]
+    fn acceleration_is_libinputs_default_unless_set() {
+        let config = ok("input { touchpad { natural-scroll; } }");
+        assert_eq!(config.touchpad.accel, Accel::default());
+        assert_eq!(config.accel_for("anything", true), Accel::default());
+        assert!(!config.sets_accel());
+    }
+
+    #[test]
+    fn a_touchpad_curve_is_enough_to_use_the_custom_profile() {
+        let config = ok(r#"
+            input {
+                touchpad {
+                    accel-curve step=0.25 0 0.05 0.15 0.4
+                    accel-curve "scroll" step=1 0.0 0.9
+                }
+            }
+            "#);
+        let accel = config.accel_for("PIXA3854:00 093A:0274 Touchpad", true);
+        assert_eq!(accel.profile, Some(Profile::Custom));
+        assert_eq!(accel.motion, curve(0.25, &[0.0, 0.05, 0.15, 0.4]));
+        assert_eq!(accel.scroll, curve(1.0, &[0.0, 0.9]));
+        assert_eq!(accel.fallback, None);
+        // The touchpad block isn't for mice.
+        assert_eq!(config.accel_for("Some Mouse", false), Accel::default());
+        assert!(config.sets_accel());
+    }
+
+    #[test]
+    fn naming_another_profile_leaves_the_curve_in_the_file_unused() {
+        let config = ok(r#"
+            input {
+                touchpad {
+                    accel-profile "adaptive"
+                    accel-speed -0.3
+                    accel-curve step=0.25 0 0.05 0.15 0.4
+                }
+            }
+            "#);
+        let accel = config.accel_for("pad", true);
+        assert_eq!(accel.profile, Some(Profile::Adaptive));
+        assert_eq!(accel.speed, Some(-0.3));
+    }
+
+    #[test]
+    fn a_device_block_overrides_the_touchpad_block_for_that_device() {
+        let config = ok(r#"
+            input {
+                touchpad {
+                    accel-profile "flat"
+                    accel-speed 0.5
+                }
+                device "PIXA3854:00 093A:0274 Touchpad" {
+                    accel-curve step=0.5 0 0.2 0.8
+                }
+                device "Logitech Mouse" {
+                    accel-profile "flat"
+                }
+                device "Logitech Mouse" {
+                    accel-speed 0.2
+                }
+            }
+            "#);
+        let pad = config.accel_for("PIXA3854:00 093A:0274 Touchpad", true);
+        assert_eq!(pad.profile, Some(Profile::Custom));
+        assert_eq!(pad.speed, Some(0.5));
+        assert_eq!(pad.motion, curve(0.5, &[0.0, 0.2, 0.8]));
+
+        let other_pad = config.accel_for("Another Touchpad", true);
+        assert_eq!(other_pad.profile, Some(Profile::Flat));
+        assert_eq!(other_pad.motion, None);
+
+        let mouse = config.accel_for("Logitech Mouse", false);
+        assert_eq!(mouse.profile, Some(Profile::Flat));
+        assert_eq!(mouse.speed, Some(0.2));
+    }
+
+    #[test]
+    fn a_device_block_with_curves_replaces_the_touchpad_blocks_curves() {
+        let config = ok(r#"
+            input {
+                touchpad {
+                    accel-curve step=1 0 1
+                    accel-curve "scroll" step=1 0 1
+                }
+                device "pad" {
+                    accel-curve step=0.5 0 0.2 0.8
+                }
+            }
+            "#);
+        let accel = config.accel_for("pad", true);
+        assert_eq!(accel.motion, curve(0.5, &[0.0, 0.2, 0.8]));
+        assert_eq!(accel.scroll, None);
+    }
+
+    #[test]
+    fn bad_acceleration_settings_are_listed_with_their_line() {
+        assert_eq!(
+            lines(
+                "input {\n\
+                 \x20   touchpad {\n\
+                 \x20       accel-profile \"fast\"\n\
+                 \x20       accel-speed 2\n\
+                 \x20       accel-curve 0 1\n\
+                 \x20       accel-curve step=1 0 \"x\"\n\
+                 \x20       accel-curve step=1 0 1 \"scroll\"\n\
+                 \x20       accel-curve \"zoom\" step=1 0 1\n\
+                 \x20       accel-curve step=1 speed=2 0 1\n\
+                 \x20       accel-wobble 3\n\
+                 \x20   }\n\
+                 \x20   device { accel-speed 0; }\n\
+                 \x20   device \"pad\" { natural-scroll; }\n\
+                 }\n",
+            ),
+            [
+                Some(3),
+                Some(4),
+                Some(5),
+                Some(6),
+                Some(7),
+                Some(8),
+                Some(9),
+                Some(10),
+                Some(12),
+                Some(13)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_custom_profile_needs_a_curve_in_its_block() {
+        assert_eq!(
+            lines("input {\n    touchpad {\n        accel-profile \"custom\"\n    }\n}\n"),
+            [Some(3)]
+        );
+    }
+
+    #[test]
+    fn validation_turns_down_curves_libinput_wont_take() {
+        assert_eq!(
+            lines(
+                "input {\n\
+                 \x20   touchpad { accel-curve step=1 0.5; }\n\
+                 \x20   device \"pad\" {\n\
+                 \x20       accel-curve step=0 0 1\n\
+                 \x20       accel-curve \"scroll\" step=1 0 -1\n\
+                 \x20   }\n\
+                 }\n",
+            ),
+            [Some(2), Some(4), Some(5)]
         );
     }
 

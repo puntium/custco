@@ -26,7 +26,7 @@ use smithay::{
 };
 
 use crate::{
-    config::Touchpad,
+    config::Config,
     fade::{self, FadeProgram, Faded},
     fullscreen, handles,
     layers::BELOW_WINDOWS,
@@ -89,11 +89,19 @@ impl Backend {
         }
     }
 
-    /// Applies new touchpad settings to the touchpads there are now. Nested, the host owns the
-    /// touchpad, so there's nothing to do here.
-    pub fn apply_touchpad(&mut self, touchpad: &Touchpad) {
-        if let Self::Session(udev) = self {
-            udev.apply_touchpad(touchpad);
+    /// Applies new touchpad and pointer settings to the devices there are now. Nested, the
+    /// host owns the devices, so all that's left is to say the acceleration settings do nothing.
+    pub fn apply_pointer_settings(&mut self, config: &Config) {
+        match self {
+            Self::Session(udev) => udev.apply_pointer_settings(config),
+            Self::Nested(_) => {
+                if config.sets_accel() {
+                    tracing::warn!(
+                        "the config file sets pointer acceleration, which only works with \
+                         custco as the root compositor. Nested, the host's settings apply"
+                    );
+                }
+            }
         }
     }
 }

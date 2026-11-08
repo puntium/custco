@@ -100,6 +100,9 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - While the switcher is up, the currently selected window is temporarily drawn on top of all the other, transparent windows.
 - Windows transition between the faded and normal looks as the user tabs from one to the next, rather than snapping.
 - The switcher started as a prototype to test in a nested session.
+- The config file can set a custom pointer acceleration curve, for a device picked out by name.
+- There's a way to list the device names custco can match against, and the names stay the same across restarts.
+- On the user's own laptop touchpad, the start of a movement moves the pointer less than libinput's default, so small precise movements are easier, more like macOS.
 
 ### Process
 
@@ -204,3 +207,5 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Started on maximize and fullscreen. Chose Win+Up to maximize an unsnapped window, no shortcut for fullscreen so that it's only app-driven, and for minimize requests to hide the window with Alt+Tab bringing it back.
 - Asked for a follow-up on supporting the wp_viewporter protocol, which mpv needs to open a window.
 - Asked for maximizing and unmaximizing with Win+arrows to glide like the double click does.
+- Started on custom acceleration curves per device: asked for a way to list the device names custco can match against, in a way that survives restarts, and a config file format for a custom curve.
+- Asked for the touchpad on their own machine to move the pointer less at the start of a movement, so small precise movements are easier, like on macOS.

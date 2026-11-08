@@ -139,6 +139,10 @@ impl State {
         if let Some(problems) = startup.problems {
             self.show_config_problems(problems);
         }
+        // As the root compositor, devices get the config as they're added.
+        if !self.backend.is_session() {
+            self.backend.apply_pointer_settings(&self.config);
+        }
         let Some(path) = startup.path else {
             return;
         };
@@ -196,16 +200,17 @@ impl State {
             brightness_command: _,
             keyboard: Keyboard { xkb },
             touchpad,
+            devices,
         } = &self.config;
         let keymap_changed = *xkb != old.keyboard.xkb;
-        let touchpad_changed = (*touchpad != old.touchpad).then(|| touchpad.clone());
+        let pointers_changed = *touchpad != old.touchpad || *devices != old.devices;
 
         if keymap_changed {
             self.refresh_keymap();
         }
-        // Nested, this is read on each scroll instead, when the host doesn't say.
-        if let Some(touchpad) = touchpad_changed {
-            self.backend.apply_touchpad(&touchpad);
+        // Nested, natural scrolling is read on each scroll instead, when the host doesn't say.
+        if pointers_changed {
+            self.backend.apply_pointer_settings(&self.config);
         }
     }
 

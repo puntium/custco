@@ -1,7 +1,9 @@
+mod accel;
 mod backend;
 mod brightness;
 mod config;
 mod cursor;
+mod devices;
 mod fade;
 mod fullscreen;
 mod grabs;
@@ -29,12 +31,14 @@ use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
 use crate::state::State;
 
-const USAGE: &str = "usage: custco [--session]
+const USAGE: &str = "usage: custco [--session | --list-devices]
 
 Runs as a window inside the current Wayland session.
 
-  --session  run as the root compositor of this login session, taking over its
-             screens and input devices";
+  --session       run as the root compositor of this login session, taking over
+                  its screens and input devices
+  --list-devices  list the pointer devices, by the names the config file's
+                  `device` blocks match, and exit";
 
 /// What gets passed on to services that dbus starts, so that they can find this session.
 const SESSION_VARIABLES: [(&str, &str); 3] = [
@@ -47,6 +51,7 @@ const SESSION_VARIABLES: [(&str, &str); 3] = [
 enum Mode {
     Nested,
     Session,
+    ListDevices,
 }
 
 /// Works out the mode. Taking over the screens always has to be asked for, so that nothing
@@ -58,6 +63,7 @@ fn parse_mode(
     let mode = match args.next().as_deref() {
         None => Mode::Nested,
         Some("--session") => Mode::Session,
+        Some("--list-devices") => Mode::ListDevices,
         Some(argument) => return Err(format!("unknown argument {argument}\n\n{USAGE}")),
     };
     if let Some(argument) = args.next() {
@@ -101,6 +107,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let inside_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
     let mode = parse_mode(std::env::args().skip(1), inside_wayland)?;
+    if mode == Mode::ListDevices {
+        print!("{}", devices::describe(&devices::list()?));
+        return Ok(());
+    }
 
     let mut event_loop: EventLoop<State> = EventLoop::try_new()?;
     let display: Display<State> = Display::new()?;
@@ -114,6 +124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             export_session_environment(&state.socket_name);
             state
         }
+        Mode::ListDevices => unreachable!("listing devices doesn't start custco"),
     };
 
     tracing::info!(socket = ?state.socket_name, "custco is running");
@@ -153,6 +164,12 @@ mod tests {
     #[test]
     fn a_session_wont_start_inside_another_one() {
         assert!(mode(&["--session"], true).is_err());
+    }
+
+    #[test]
+    fn devices_can_be_listed_from_anywhere() {
+        assert_eq!(mode(&["--list-devices"], true), Ok(Mode::ListDevices));
+        assert_eq!(mode(&["--list-devices"], false), Ok(Mode::ListDevices));
     }
 
     #[test]
