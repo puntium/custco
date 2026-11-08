@@ -75,8 +75,16 @@ impl State {
 
         let moved = match scroll.target {
             Target::Move(_) => {
-                // Scrolling moves the window the way it moves the content in one.
-                let delta = Point::from((-amounts[0], -amounts[1]));
+                // The window goes along with the fingers, whichever way the content in one
+                // would scroll. Scroll amounts follow the fingers unless natural scrolling
+                // turns them around: as the root compositor custco set that itself, and
+                // nested it takes the config to say what the host does.
+                let along_fingers = if self.config.touchpad.natural_scroll {
+                    -1.0
+                } else {
+                    1.0
+                };
+                let delta = Point::from((amounts[0] * along_fingers, amounts[1] * along_fingers));
                 self.drag_by_scroll(delta, time);
                 true
             }

@@ -12,6 +12,14 @@ use kdl::{KdlDocument, KdlNode};
 pub struct Config {
     /// Commands to run once custco is up, each a program followed by its arguments.
     pub spawn_at_startup: Vec<Vec<String>>,
+    pub touchpad: Touchpad,
+}
+
+/// Touchpad settings, from `input { touchpad { ... } }`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Touchpad {
+    /// Whether two-finger scrolling moves content along with the fingers.
+    pub natural_scroll: bool,
 }
 
 impl Config {
@@ -81,6 +89,7 @@ fn parse(text: &str) -> (Config, Vec<String>) {
             "spawn-at-startup" => {
                 command(node).map(|command| config.spawn_at_startup.push(command))
             }
+            "input" => input(node, text, &mut config, &mut problems),
             name => Err(format!("custco doesn't know `{name}`, so it's left out")),
         };
         if let Err(problem) = result {
@@ -89,6 +98,82 @@ fn parse(text: &str) -> (Config, Vec<String>) {
     }
 
     (config, problems)
+}
+
+/// The `input` block, whose `touchpad` block holds libinput settings as niri's does.
+fn input(
+    node: &KdlNode,
+    text: &str,
+    config: &mut Config,
+    problems: &mut Vec<String>,
+) -> Result<(), String> {
+    for section in children(node)? {
+        let line = line_of(text, section.span().offset());
+        let result = match section.name().value() {
+            "touchpad" => touchpad(section, text, &mut config.touchpad, problems),
+            name => Err(format!(
+                "custco doesn't know `input {{ {name} }}`, so it's left out"
+            )),
+        };
+        if let Err(problem) = result {
+            problems.push(format!("{line}: {problem}"));
+        }
+    }
+    Ok(())
+}
+
+fn touchpad(
+    node: &KdlNode,
+    text: &str,
+    touchpad: &mut Touchpad,
+    problems: &mut Vec<String>,
+) -> Result<(), String> {
+    for setting in children(node)? {
+        let line = line_of(text, setting.span().offset());
+        let result = match setting.name().value() {
+            "natural-scroll" => flag(setting).map(|on| touchpad.natural_scroll = on),
+            name => Err(format!(
+                "custco doesn't know `input {{ touchpad {{ {name} }} }}`, so it's left out"
+            )),
+        };
+        if let Err(problem) = result {
+            problems.push(format!("{line}: {problem}"));
+        }
+    }
+    Ok(())
+}
+
+/// The nodes in a block like `input { ... }`, which takes nothing but the block.
+fn children(node: &KdlNode) -> Result<&[KdlNode], String> {
+    let name = node.name().value();
+    if !node.entries().is_empty() {
+        return Err(format!(
+            "`{name}` takes a block and nothing else, so it's left out"
+        ));
+    }
+    Ok(node.children().map_or(&[], |block| block.nodes()))
+}
+
+/// A setting that's on when it's there, like `natural-scroll`, or set outright, like
+/// `natural-scroll false`.
+fn flag(node: &KdlNode) -> Result<bool, String> {
+    let name = node.name().value();
+    if node.children().is_some() {
+        return Err(format!("`{name}` doesn't take a block, so it's left out"));
+    }
+    match node.entries() {
+        [] => Ok(true),
+        [entry] if entry.name().is_none() => entry.value().as_bool().ok_or_else(|| {
+            format!(
+                "`{name}` is on by itself or takes true or false, and `{}` is neither, so it's \
+                 left out",
+                entry.value()
+            )
+        }),
+        _ => Err(format!(
+            "`{name}` takes at most one of true or false, so it's left out"
+        )),
+    }
 }
 
 /// A node like `spawn-at-startup "qs" "-c" "bar"`, whose arguments are a program and what to
@@ -192,6 +277,55 @@ mod tests {
             .map(|problem| problem.split(':').next().unwrap())
             .collect();
         assert_eq!(lines, ["1", "2", "3", "4", "5"]);
+    }
+
+    #[test]
+    fn natural_scroll_is_off_unless_the_touchpad_block_turns_it_on() {
+        assert!(!parse("").0.touchpad.natural_scroll);
+        assert!(!parse("input { touchpad { } }").0.touchpad.natural_scroll);
+        assert!(
+            parse("input { touchpad { natural-scroll; } }")
+                .0
+                .touchpad
+                .natural_scroll
+        );
+        assert!(
+            parse("input { touchpad { natural-scroll #true; } }")
+                .0
+                .touchpad
+                .natural_scroll
+        );
+        assert!(
+            !parse("input { touchpad { natural-scroll #false; } }")
+                .0
+                .touchpad
+                .natural_scroll
+        );
+        assert_eq!(
+            problems("input { touchpad { natural-scroll; } }"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn unknown_input_settings_are_left_out_with_their_line() {
+        let (config, problems) = parse(
+            "input {\n\
+             \x20   touchpad {\n\
+             \x20       tap\n\
+             \x20       natural-scroll \"yes\"\n\
+             \x20       natural-scroll\n\
+             \x20   }\n\
+             \x20   mouse { natural-scroll; }\n\
+             }\n\
+             input \"x\" { }\n",
+        );
+        assert!(config.touchpad.natural_scroll);
+        let lines: Vec<_> = problems
+            .iter()
+            .map(|problem| problem.split(':').next().unwrap())
+            .collect();
+        assert_eq!(lines, ["3", "4", "7", "9"]);
     }
 
     #[test]

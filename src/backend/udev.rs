@@ -41,7 +41,7 @@ use smithay::{
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 
 use super::{scene_elements, Backend, Element, BACKGROUND};
-use crate::{cursor::Cursor, state::State};
+use crate::{config::Config, cursor::Cursor, state::State};
 
 type Allocator = GbmAllocator<DrmDeviceFd>;
 type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
@@ -111,6 +111,7 @@ impl Udev {
 pub fn start(
     event_loop: &mut EventLoop<'static, State>,
     display: Display<State>,
+    config: Config,
 ) -> Result<State, Box<dyn std::error::Error>> {
     let (mut session, session_events) = LibSeatSession::new()
         .map_err(|error| format!("couldn't take control of the login session: {error}"))?;
@@ -168,7 +169,12 @@ pub fn start(
         surfaces: HashMap::new(),
         cursor: Cursor::new(),
     };
-    let mut state = State::new(event_loop, display, Backend::Session(Box::new(backend)));
+    let mut state = State::new(
+        event_loop,
+        display,
+        Backend::Session(Box::new(backend)),
+        config,
+    );
 
     handle.insert_source(input_events, |mut event, _, state| {
         state.track_input_device(&mut event);
@@ -203,6 +209,10 @@ impl State {
                 // Touchpads come with tapping turned off.
                 if device.config_tap_finger_count() > 0 {
                     let _ = device.config_tap_set_enabled(true);
+                    if device.config_scroll_has_natural_scroll() {
+                        let natural = self.config.touchpad.natural_scroll;
+                        let _ = device.config_scroll_set_natural_scroll_enabled(natural);
+                    }
                 }
                 if device.has_capability(DeviceCapability::Keyboard) {
                     let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");

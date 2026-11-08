@@ -11,7 +11,7 @@ use smithay::{
 };
 
 use super::{scene_elements, shortcuts_inhibit::ShortcutsInhibit, Backend, BACKGROUND};
-use crate::state::State;
+use crate::{config::Config, state::State};
 
 const REFRESH_MILLIHERTZ: i32 = 60_000;
 
@@ -19,12 +19,18 @@ const REFRESH_MILLIHERTZ: i32 = 60_000;
 pub fn start(
     event_loop: &mut EventLoop<'static, State>,
     display: Display<State>,
+    config: Config,
 ) -> Result<State, Box<dyn std::error::Error>> {
     let (graphics, winit_events) = winit::init()?;
     let size = graphics.window_size();
     let scale = graphics.scale_factor();
     let mut shortcuts_inhibit = ShortcutsInhibit::new(graphics.window());
-    let mut state = State::new(event_loop, display, Backend::Nested(Box::new(graphics)));
+    let mut state = State::new(
+        event_loop,
+        display,
+        Backend::Nested(Box::new(graphics)),
+        config,
+    );
 
     let output = Output::new(
         "winit".to_string(),

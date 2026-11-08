@@ -46,6 +46,7 @@ use smithay::{
 
 use crate::{
     backend::Backend,
+    config::Config,
     handles,
     layers::Under,
     scroll_move::Scroll,
@@ -83,6 +84,7 @@ pub struct State {
     pub backend: Backend,
     pub space: Space<Window>,
     pub popups: PopupManager,
+    pub config: Config,
     pub seat: Seat<Self>,
     pub cursor_status: CursorImageStatus,
     pub titlebar_painter: TitlebarPainter,
@@ -121,6 +123,7 @@ impl State {
         event_loop: &mut EventLoop<'static, Self>,
         display: Display<Self>,
         mut backend: Backend,
+        config: Config,
     ) -> Self {
         let dh = display.handle();
 
@@ -141,6 +144,7 @@ impl State {
             backend,
             space: Space::default(),
             popups: PopupManager::default(),
+            config,
             seat,
             cursor_status: CursorImageStatus::default_named(),
             titlebar_painter: TitlebarPainter::new(),

@@ -95,10 +95,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut event_loop: EventLoop<State> = EventLoop::try_new()?;
     let display: Display<State> = Display::new()?;
 
+    let config = Config::load();
     let mut state = match mode {
-        Mode::Nested => backend::winit::start(&mut event_loop, display)?,
+        Mode::Nested => backend::winit::start(&mut event_loop, display, config)?,
         Mode::Session => {
-            let state = backend::udev::start(&mut event_loop, display)?;
+            let state = backend::udev::start(&mut event_loop, display, config)?;
             export_session_environment(&state.socket_name);
             state
         }
@@ -106,8 +107,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     tracing::info!(socket = ?state.socket_name, "custco is running");
 
-    let config = Config::load();
-    for argv in &config.spawn_at_startup {
+    for argv in &state.config.spawn_at_startup {
         tracing::info!(command = ?argv, "starting a spawn-at-startup program");
         let mut command = Command::new(&argv[0]);
         command.args(&argv[1..]);
