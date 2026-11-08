@@ -51,9 +51,9 @@ const SEMI_BOLD: &[u8] =
     include_bytes!(concat!(env!("CUSTCO_FONTS"), "/JetBrainsMono-SemiBold.otf"));
 const FAMILY: &str = "JetBrains Mono";
 
-type Rgb = [f32; 3];
+pub(crate) type Rgb = [f32; 3];
 
-const fn rgb(hex: u32) -> Rgb {
+pub(crate) const fn rgb(hex: u32) -> Rgb {
     [
         ((hex >> 16) & 0xff) as f32 / 255.0,
         ((hex >> 8) & 0xff) as f32 / 255.0,
@@ -61,7 +61,7 @@ const fn rgb(hex: u32) -> Rgb {
     ]
 }
 
-const INK: Rgb = rgb(0x0d0d0d);
+pub(crate) const INK: Rgb = rgb(0x0d0d0d);
 /// A window that scrolling would move right now.
 const SCROLL_MOVABLE: Rgb = rgb(0xff7a1a);
 /// Bar colours, picked by app. None of them is close to the scroll orange.
@@ -80,13 +80,13 @@ const PALETTE: [Rgb; 8] = [
 const PADDING: f32 = 10.0;
 const TITLE_SIZE: f32 = 11.5;
 /// Extra space between letters, as a fraction of the font size.
-const TITLE_TRACKING: f32 = 0.08;
+pub(crate) const TITLE_TRACKING: f32 = 0.08;
 const PROCESS_SIZE: f32 = 10.0;
 const PROCESS_TRACKING: f32 = 0.12;
 const PROCESS_OPACITY: f32 = 0.7;
 const UNFOCUSED_PROCESS_OPACITY: f32 = 0.55;
 /// Height of JetBrains Mono's capitals as a fraction of the font size, for centring them.
-const CAP_HEIGHT: f32 = 0.73;
+pub(crate) const CAP_HEIGHT: f32 = 0.73;
 /// Space between the slashes and the top and bottom of the bar.
 const SLASH_INSET: f32 = 6.0;
 /// Space between the slashes and the text on either side of them.
@@ -207,6 +207,15 @@ pub fn remember_process(window: &Window, pid: Option<i32>) {
     window.user_data().insert_if_missing(|| ProcessName(name));
 }
 
+/// The name of the program behind `window`, as remembered when it opened.
+pub(crate) fn process_name_of(window: &Window) -> String {
+    window
+        .user_data()
+        .get::<ProcessName>()
+        .map(|name| name.0.clone())
+        .unwrap_or_default()
+}
+
 pub struct TitlebarPainter {
     font_system: FontSystem,
     swash_cache: SwashCache,
@@ -275,11 +284,7 @@ impl TitlebarPainter {
         scale: f64,
     ) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
         let (title, app_id) = toplevel_names(window);
-        let process = window
-            .user_data()
-            .get::<ProcessName>()
-            .map(|name| name.0.clone())
-            .unwrap_or_default();
+        let process = process_name_of(window);
         let appearance = Appearance {
             title,
             color: app_color(app_id.as_deref().unwrap_or(&process)),
@@ -539,7 +544,7 @@ impl TitlebarPainter {
 
     /// Lays `text` out on one line, `size` pixels high, with `tracking` (a fraction of the size)
     /// between letters.
-    fn shape(&mut self, text: &str, weight: Weight, size: f32, tracking: f32) -> Text {
+    pub(crate) fn shape(&mut self, text: &str, weight: Weight, size: f32, tracking: f32) -> Text {
         let key = (
             text.to_string(),
             weight.0,
@@ -577,7 +582,14 @@ impl TitlebarPainter {
         }
     }
 
-    fn draw_text(&mut self, canvas: &mut Canvas, text: &Text, x: f32, baseline: f32, opacity: f32) {
+    pub(crate) fn draw_text(
+        &mut self,
+        canvas: &mut Canvas,
+        text: &Text,
+        x: f32,
+        baseline: f32,
+        opacity: f32,
+    ) {
         for (i, glyph) in text.glyphs.iter().enumerate() {
             let physical = glyph.physical((x + i as f32 * text.tracking, baseline), 1.0);
             self.swash_cache.with_pixels(
@@ -612,13 +624,13 @@ fn slab_element(
 
 /// A line of laid out glyphs, spread apart by `tracking` pixels.
 #[derive(Default, Clone)]
-struct Text {
+pub(crate) struct Text {
     glyphs: Vec<LayoutGlyph>,
     tracking: f32,
 }
 
 impl Text {
-    fn width(&self) -> f32 {
+    pub(crate) fn width(&self) -> f32 {
         self.width_of(self.glyphs.len())
     }
 
@@ -631,7 +643,7 @@ impl Text {
     }
 
     /// Cuts the text down to `max` pixels wide, ending it with `ellipsis` if anything had to go.
-    fn fit(mut self, max: f32, ellipsis: &Text) -> Text {
+    pub(crate) fn fit(mut self, max: f32, ellipsis: &Text) -> Text {
         if self.width() <= max {
             return self;
         }
@@ -750,7 +762,7 @@ impl Tones {
 }
 
 /// An unfocused window's bar: mostly desaturated, and a little darker.
-fn wash_out([r, g, b]: Rgb) -> Rgb {
+pub(crate) fn wash_out([r, g, b]: Rgb) -> Rgb {
     const SATURATION: f32 = 0.25;
     const BRIGHTNESS: f32 = 0.85;
     // The luminance weights CSS's saturate() uses.
@@ -793,15 +805,15 @@ fn from_hsl(hue: f32, saturation: f32, lightness: f32) -> Rgb {
     [r + m, g + m, b + m]
 }
 
-/// The pixels of a title bar while it's being painted.
-struct Canvas {
+/// The pixels of a title bar, or another slab, while it's being painted.
+pub(crate) struct Canvas {
     width: i32,
     height: i32,
     pixels: Vec<Rgb>,
 }
 
 impl Canvas {
-    fn new(width: i32, height: i32, color: Rgb) -> Self {
+    pub(crate) fn new(width: i32, height: i32, color: Rgb) -> Self {
         Self {
             width,
             height,
@@ -809,7 +821,7 @@ impl Canvas {
         }
     }
 
-    fn fill(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: Rgb) {
+    pub(crate) fn fill(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: Rgb) {
         for y in y0.max(0)..y1.min(self.height) {
             for x in x0.max(0)..x1.min(self.width) {
                 self.pixels[(y * self.width + x) as usize] = color;
@@ -817,7 +829,7 @@ impl Canvas {
         }
     }
 
-    fn blend(&mut self, x: i32, y: i32, color: Rgb, alpha: f32) {
+    pub(crate) fn blend(&mut self, x: i32, y: i32, color: Rgb, alpha: f32) {
         if !(0..self.width).contains(&x) || !(0..self.height).contains(&y) {
             return;
         }
@@ -827,8 +839,6 @@ impl Canvas {
         }
     }
 
-    /// Paints the part of `bounds` (left, top, right, bottom) where `inside` holds, in
-    /// whatever colour `color_at` gives for each spot.
     /// Paints the part of `bounds` (left, top, right, bottom) where `inside` holds, in
     /// whatever colour `color_at` gives for each spot.
     fn paint(
@@ -864,7 +874,7 @@ impl Canvas {
     }
 
     /// The pixels as Argb8888, which is stored as little-endian B, G, R, A.
-    fn into_argb(self) -> Vec<u8> {
+    pub(crate) fn into_argb(self) -> Vec<u8> {
         let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
         self.pixels
             .into_iter()
@@ -940,11 +950,12 @@ impl Stamp {
 /// The black outline around a window's frame, kept in the window's user data.
 type Outline = RefCell<[SolidColorBuffer; 4]>;
 
-/// Render elements for the outline just outside `frame`.
+/// Render elements for the outline just outside `frame`, `alpha` opaque.
 pub fn outline_elements(
     window: &Window,
     frame: Rectangle<i32, Logical>,
     scale: f64,
+    alpha: f32,
 ) -> Vec<SolidColorRenderElement> {
     let [r, g, b] = INK;
     window.user_data().insert_if_missing(|| -> Outline {
@@ -975,7 +986,7 @@ pub fn outline_elements(
                 buffer,
                 side.loc.to_physical_precise_round(scale),
                 scale,
-                1.0,
+                alpha,
                 Kind::Unspecified,
             )
         })
@@ -983,7 +994,7 @@ pub fn outline_elements(
 }
 
 /// A bar colour for an app, the same one every time.
-fn app_color(app: &str) -> Rgb {
+pub(crate) fn app_color(app: &str) -> Rgb {
     // FNV-1a, which unlike the standard library's hasher is the same from run to run.
     let hash = app.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
         (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3)
@@ -1023,7 +1034,7 @@ fn unwrapped(name: &str) -> &str {
 }
 
 /// A window's title and app ID.
-fn toplevel_names(window: &Window) -> (String, Option<String>) {
+pub(crate) fn toplevel_names(window: &Window) -> (String, Option<String>) {
     window
         .toplevel()
         .and_then(|toplevel| {

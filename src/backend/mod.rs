@@ -27,10 +27,12 @@ use smithay::{
 
 use crate::{
     config::Touchpad,
+    fade::{self, FadeProgram, Faded},
     handles,
     layers::{ABOVE_WINDOWS, BELOW_WINDOWS},
     reload::ConfigNotice,
     state::State,
+    switcher::{SwitcherPainter, SwitcherView},
     titlebar::{self, CloseButton, Look, TitlebarPainter},
     transition,
 };
@@ -44,6 +46,14 @@ render_elements! {
     Stretched=RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
     Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
     Solid=SolidColorRenderElement,
+    Faded=Faded<Element>,
+}
+
+/// What draws custco's own graphics, and the shaders they need.
+pub struct Painters {
+    pub titlebar: TitlebarPainter,
+    pub switcher: SwitcherPainter,
+    pub fade: FadeProgram,
 }
 
 /// What custco draws on and takes input from.
@@ -98,6 +108,12 @@ pub struct Marks {
     quit_prompt: bool,
     /// What to say about the config file.
     config_notice: Option<ConfigNotice>,
+    /// How faded each window is, leaving out the ones that aren't.
+    fades: Vec<(Window, f32)>,
+    /// The window switcher, while it's up.
+    switcher: Option<SwitcherView>,
+    /// When this frame is drawn, since custco started.
+    time: Duration,
 }
 
 impl State {
@@ -108,11 +124,15 @@ impl State {
             close_button: self.close_button_look(),
             quit_prompt: self.quit_prompt_showing(),
             config_notice: self.config_notice_showing(),
+            fades: self.window_fades(Instant::now()),
+            switcher: self.switcher_view(),
+            time: self.start_time.elapsed(),
         }
     }
 
     /// Call before drawing any output.
     fn before_frame(&mut self) {
+        self.switcher_tick(Instant::now());
         self.refresh_layer_focus();
         self.refresh_idle_inhibitors();
         self.refresh_transitions();
@@ -161,30 +181,45 @@ pub fn scene_elements(
     renderer: &mut GlesRenderer,
     space: &Space<Window>,
     output: &Output,
-    painter: &mut TitlebarPainter,
+    painters: &mut Painters,
     marks: &Marks,
     scale: f64,
 ) -> Vec<Element> {
     let mut elements = Vec::new();
     let geometry = space.output_geometry(output);
     if let Some(geometry) = geometry.filter(|_| marks.quit_prompt) {
-        match painter.quit_prompt_element(renderer, geometry.size, scale) {
+        match painters
+            .titlebar
+            .quit_prompt_element(renderer, geometry.size, scale)
+        {
             Ok(element) => elements.push(element.into()),
             Err(error) => tracing::error!(?error, "failed to draw the quit prompt"),
         }
     }
     if let Some(notice) = &marks.config_notice {
         let area = layer_map_for_output(output).non_exclusive_zone();
-        match painter.config_notice_element(renderer, notice, area, scale) {
+        match painters
+            .titlebar
+            .config_notice_element(renderer, notice, area, scale)
+        {
             Ok(element) => elements.push(element.into()),
             Err(error) => tracing::error!(?error, "failed to draw the config notice"),
+        }
+    }
+    if let Some((geometry, view)) = geometry.zip(marks.switcher.as_ref()) {
+        let Painters {
+            titlebar, switcher, ..
+        } = painters;
+        match switcher.element(renderer, titlebar, view, geometry.size, scale) {
+            Ok(element) => elements.push(element.into()),
+            Err(error) => tracing::error!(?error, "failed to draw the window switcher"),
         }
     }
     elements.extend(layer_elements(renderer, output, &ABOVE_WINDOWS, scale));
     let origin = geometry.map_or_else(Point::default, |geometry| geometry.loc);
     let now = Instant::now();
 
-    for window in space.elements().rev() {
+    for window in draw_order(space, marks).into_iter().rev() {
         let Some(location) = space.element_location(window) else {
             continue;
         };
@@ -207,16 +242,32 @@ pub fn scene_elements(
             f64::from(shown.size.h) / f64::from(geometry.size.h),
         ));
 
+        // While the switcher is up, everything but the chosen window is faded, title bar
+        // included.
+        let fade = marks
+            .fades
+            .iter()
+            .find(|(faded, _)| faded == window)
+            .map_or(0.0, |(_, amount)| *amount);
+        let faded = |element: Element| {
+            if fade > 0.0 {
+                Element::Faded(Faded::new(element, fade, &painters.fade, marks.time))
+            } else {
+                element
+            }
+        };
+
         let corner: Point<i32, _> = location.to_physical_precise_round(scale);
         let surface_origin = corner - geometry.loc.to_physical_precise_round(scale);
         let surfaces = AsRenderElements::<GlesRenderer>::render_elements::<
             WaylandSurfaceRenderElement<GlesRenderer>,
         >(window, renderer, surface_origin, scale.into(), 1.0);
         if shown.size == geometry.size {
-            elements.extend(surfaces.into_iter().map(Element::from));
+            elements.extend(surfaces.into_iter().map(|surface| faded(Element::from(surface))));
         } else {
             elements.extend(surfaces.into_iter().map(|surface| {
-                Element::from(RescaleRenderElement::from_element(surface, corner, stretch))
+                let stretched = RescaleRenderElement::from_element(surface, corner, stretch);
+                faded(Element::from(stretched))
             }));
         }
 
@@ -241,7 +292,7 @@ pub fn scene_elements(
                 Some((pointed_at, close)) if pointed_at == window => *close,
                 _ => CloseButton::Idle,
             };
-            match painter.element(
+            match painters.titlebar.element(
                 renderer,
                 window,
                 Rectangle::new(bar_location, (shown.size.w, bar_height).into()),
@@ -249,7 +300,7 @@ pub fn scene_elements(
                 close,
                 scale,
             ) {
-                Ok(element) => elements.push(element.into()),
+                Ok(element) => elements.push(faded(element.into())),
                 Err(error) => tracing::error!(?error, "failed to draw a title bar"),
             }
         }
@@ -259,7 +310,7 @@ pub fn scene_elements(
             (shown.size.w, shown.size.h + bar_height).into(),
         );
         let outline = if decorated {
-            titlebar::outline_elements(window, frame, scale)
+            titlebar::outline_elements(window, frame, scale, fade::outline_alpha(fade))
         } else {
             Vec::new()
         };
@@ -273,6 +324,20 @@ pub fn scene_elements(
 
     elements.extend(layer_elements(renderer, output, &BELOW_WINDOWS, scale));
     elements
+}
+
+/// The windows from bottom to top as they're drawn. While the switcher is up, the chosen
+/// window is drawn on top of the others, which are see-through, without its place in the
+/// stack changing until it's chosen for good.
+fn draw_order<'a>(space: &'a Space<Window>, marks: &Marks) -> Vec<&'a Window> {
+    let mut windows: Vec<&Window> = space.elements().collect();
+    if let Some(chosen) = marks.switcher.as_ref().and_then(SwitcherView::chosen) {
+        if let Some(index) = windows.iter().position(|window| *window == chosen) {
+            let chosen = windows.remove(index);
+            windows.push(chosen);
+        }
+    }
+    windows
 }
 
 fn layer_elements(

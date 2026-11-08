@@ -128,7 +128,7 @@ fn redraw(
             renderer,
             &state.space,
             output,
-            &mut state.titlebar_painter,
+            &mut state.painters,
             &marks,
             output.current_scale().fractional_scale(),
         );

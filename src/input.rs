@@ -26,6 +26,14 @@ use crate::{
 
 enum Action {
     ToggleShortcutsInhibitor,
+    /// Alt+Tab, or Alt+Shift+Tab going backwards.
+    SwitchWindow {
+        backwards: bool,
+    },
+    MoveSwitchCursor(isize),
+    CancelSwitch,
+    /// A key that means nothing while the switcher is up, and shouldn't reach the client.
+    Swallow,
     OpenTerminal,
     OpenLauncher,
     Snap(Direction),
@@ -77,6 +85,26 @@ fn moves_windows(modifiers: &ModifiersState) -> bool {
 /// Whether this is Win+Escape, which turns the focused client's shortcuts inhibitor off and on.
 fn toggles_shortcuts_inhibitor(modifiers: &ModifiersState, keysym: u32) -> bool {
     moves_windows(modifiers) && keysym == keysyms::KEY_Escape
+}
+
+/// What a key press does to the window switcher: Alt+Tab brings it up or moves it along, and
+/// while it's up the other keys are for it too, so none of them reach the client.
+fn switcher_action(switching: bool, modifiers: &ModifiersState, keysym: u32) -> Option<Action> {
+    let tab = keysym == keysyms::KEY_Tab || keysym == keysyms::KEY_ISO_Left_Tab;
+    if modifiers.alt && !modifiers.ctrl && !modifiers.logo && tab {
+        return Some(Action::SwitchWindow {
+            backwards: modifiers.shift,
+        });
+    }
+    if !switching {
+        return None;
+    }
+    Some(match keysym {
+        keysyms::KEY_Escape => Action::CancelSwitch,
+        keysyms::KEY_Left => Action::MoveSwitchCursor(-1),
+        keysyms::KEY_Right => Action::MoveSwitchCursor(1),
+        _ => Action::Swallow,
+    })
 }
 
 fn arrow_direction(keysym: u32) -> Option<Direction> {
@@ -202,6 +230,7 @@ impl State {
             .current_focus()
             .and_then(|surface| self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface));
         let inhibited = inhibitor.as_ref().is_some_and(|i| i.is_active());
+        let switching = self.is_switching();
 
         let action = keyboard.input(
             self,
@@ -216,6 +245,10 @@ impl State {
                 let sym = keysym.modified_sym().raw();
                 if inhibitor.is_some() && toggles_shortcuts_inhibitor(modifiers, sym) {
                     return FilterResult::Intercept(Action::ToggleShortcutsInhibitor);
+                }
+                // Like Win+Escape, the switcher works whatever the client inhibits.
+                if let Some(action) = switcher_action(switching, modifiers, sym) {
+                    return FilterResult::Intercept(action);
                 }
                 if inhibited {
                     return FilterResult::Forward;
@@ -255,6 +288,10 @@ impl State {
                     }
                 }
             }
+            Some(Action::SwitchWindow { backwards }) => self.switch_window(backwards),
+            Some(Action::MoveSwitchCursor(by)) => self.move_switch_cursor(by),
+            Some(Action::CancelSwitch) => self.cancel_switch(),
+            Some(Action::Swallow) => {}
             Some(Action::OpenTerminal) => self.spawn_terminal(),
             Some(Action::OpenLauncher) => self.spawn_launcher(),
             Some(Action::Snap(direction)) => self.snap_focused_window(direction),
@@ -267,6 +304,12 @@ impl State {
             }
             Some(Action::Brightness(change)) => self.change_brightness(change),
             None => {}
+        }
+
+        // Letting go of Alt settles on the window under the switcher's cursor. The release
+        // itself goes through to the client like any other, so it never sees Alt stuck down.
+        if self.is_switching() && !keyboard.modifier_state().alt {
+            self.finish_switch();
         }
     }
 
@@ -324,6 +367,8 @@ impl State {
         let was_grabbed = pointer.is_grabbed();
 
         if state == ButtonState::Pressed && !was_grabbed {
+            // A click picks a window itself, so the switcher has nothing left to do.
+            self.cancel_switch();
             match self.under(pointer.current_location()) {
                 Some(Under::Window(window, part)) => {
                     self.focus_window(&window, serial);
@@ -495,6 +540,41 @@ mod tests {
         assert!(!quit_pending(None, start));
         assert!(quit_pending(Some(start), start + Duration::from_secs(4)));
         assert!(!quit_pending(Some(start), start + QUIT_CONFIRM_TIME));
+    }
+
+    #[test]
+    fn alt_tab_switches_windows_and_shift_goes_backwards() {
+        let alt = modifiers(false, false, false, true);
+        assert!(matches!(
+            switcher_action(false, &alt, keysyms::KEY_Tab),
+            Some(Action::SwitchWindow { backwards: false })
+        ));
+        let alt_shift = modifiers(false, false, true, true);
+        assert!(matches!(
+            switcher_action(true, &alt_shift, keysyms::KEY_ISO_Left_Tab),
+            Some(Action::SwitchWindow { backwards: true })
+        ));
+        let ctrl_alt = modifiers(false, true, false, true);
+        assert!(switcher_action(false, &ctrl_alt, keysyms::KEY_Tab).is_none());
+        assert!(switcher_action(false, &alt, keysyms::KEY_a).is_none());
+    }
+
+    #[test]
+    fn while_switching_the_keyboard_belongs_to_the_switcher() {
+        let alt = modifiers(false, false, false, true);
+        assert!(matches!(
+            switcher_action(true, &alt, keysyms::KEY_Escape),
+            Some(Action::CancelSwitch)
+        ));
+        assert!(matches!(
+            switcher_action(true, &alt, keysyms::KEY_Right),
+            Some(Action::MoveSwitchCursor(1))
+        ));
+        assert!(matches!(
+            switcher_action(true, &alt, keysyms::KEY_a),
+            Some(Action::Swallow)
+        ));
+        assert!(switcher_action(false, &alt, keysyms::KEY_Escape).is_none());
     }
 
     #[test]

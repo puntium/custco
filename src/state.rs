@@ -46,14 +46,16 @@ use smithay::{
 };
 
 use crate::{
-    backend::Backend,
+    backend::{Backend, Painters},
     brightness::{self, Backlight},
     config::{Config, Xkb},
+    fade::FadeProgram,
     handles,
     input::TitlebarPress,
     layers::Under,
     locale1,
     scroll_move::Scroll,
+    switcher::{Switcher, SwitcherPainter},
     titlebar::{self, CloseButton, TitlebarPainter, TITLEBAR_HEIGHT},
 };
 
@@ -91,7 +93,9 @@ pub struct State {
     pub config: Config,
     pub seat: Seat<Self>,
     pub cursor_status: CursorImageStatus,
-    pub titlebar_painter: TitlebarPainter,
+    pub painters: Painters,
+    /// The window switcher, while Alt+Tab has it up.
+    pub switcher: Option<Switcher>,
     pub active_resize: Option<(Window, ResizeEdge)>,
     /// The edge a click would start resizing, or that's being resized.
     pub resize_edge_in_reach: Option<ResizeEdge>,
@@ -175,6 +179,7 @@ impl State {
         seat.add_pointer();
 
         let (dmabuf_state, dmabuf_global) = init_dmabuf(&dh, backend.renderer());
+        let fade = FadeProgram::compile(backend.renderer()).expect("the fade shader compiles");
 
         Self {
             socket_name: init_wayland_listener(display, event_loop),
@@ -188,7 +193,12 @@ impl State {
             config,
             seat,
             cursor_status: CursorImageStatus::default_named(),
-            titlebar_painter: TitlebarPainter::new(),
+            painters: Painters {
+                titlebar: TitlebarPainter::new(),
+                switcher: SwitcherPainter::new(),
+                fade,
+            },
+            switcher: None,
             active_resize: None,
             resize_edge_in_reach: None,
             handles_updated: std::time::Instant::now(),

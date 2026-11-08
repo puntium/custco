@@ -87,6 +87,13 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Only the left and right edges of the screen squeeze windows, not the top and bottom.
 - A window growing taller from a squeeze doesn't grow off the top or bottom of the screen.
 - Scrolling a window can't put its bottom edge off the bottom of the screen. A window squeezed against a side near the bottom grows upwards.
+- Alt+Tab switches between windows, not between apps the way macOS does.
+- The switcher's popover is a horizontal list of the windows' icons.
+- While the switcher is up, the chosen window looks normal and every other window looks faded and desaturated.
+- The unselected windows are transparent while the switcher is up, not just faded, so the selection pops even more.
+- While the switcher is up, the currently selected window is temporarily drawn on top of all the other, transparent windows.
+- Windows transition between the faded and normal looks as the user tabs from one to the next, rather than snapping.
+- The switcher started as a prototype to test in a nested session.
 
 ### Process
 
@@ -180,3 +187,6 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for a double click on a window's title bar to maximize it, with a transition animation.
 - Asked for maximized windows to keep the same margin as Win+arrow snapping.
 - Asked for follow-up write-ups for config file reloading, custom acceleration curves per input device, Alt+Tab, saved layouts, better visuals for the resize handles, adjustable screen splits, maximize and fullscreen, and a window list.
+- Started on Alt+Tab: it switches between windows rather than apps, with a popover that's a horizontal list of the windows' icons, the chosen window looking normal and the rest faded and desaturated, with a transition between the two looks as the user tabs along. Asked for a prototype to test in a nested session.
+- After trying the prototype, asked for the unselected windows to be transparent rather than just faded, to make the selection pop more.
+- Asked for the currently selected window to be temporarily drawn on top of all the other, transparent windows while the switcher is up.

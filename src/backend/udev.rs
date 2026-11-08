@@ -576,7 +576,7 @@ impl State {
             renderer,
             &self.space,
             output,
-            &mut self.titlebar_painter,
+            &mut self.painters,
             &marks,
             scale,
         ));
