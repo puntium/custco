@@ -1,0 +1,208 @@
+//! The config file, `$XDG_CONFIG_HOME/custco/config.kdl`, which is KDL in the style of niri's.
+//!
+//! A mistake in the file never stops custco from starting. A file that doesn't parse counts as
+//! empty, and a node that custco doesn't understand is left out, with a warning in the log either
+//! way.
+
+use std::{fs, io::ErrorKind, path::PathBuf};
+
+use kdl::{KdlDocument, KdlNode};
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Config {
+    /// Commands to run once custco is up, each a program followed by its arguments.
+    pub spawn_at_startup: Vec<Vec<String>>,
+}
+
+impl Config {
+    /// Reads the config file, or gives the default config if there isn't one.
+    pub fn load() -> Self {
+        let Some(path) = path() else {
+            tracing::warn!("neither XDG_CONFIG_HOME nor HOME is set, so there's no config file");
+            return Self::default();
+        };
+        match fs::read_to_string(&path) {
+            Ok(text) => {
+                tracing::info!(path = %path.display(), "reading the config file");
+                let (config, problems) = parse(&text);
+                for problem in problems {
+                    tracing::warn!("{}:{problem}", path.display());
+                }
+                config
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                tracing::info!(path = %path.display(), "there's no config file, so using defaults");
+                Self::default()
+            }
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "couldn't read the config file");
+                Self::default()
+            }
+        }
+    }
+}
+
+fn path() -> Option<PathBuf> {
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    Some(config_home.join("custco").join("config.kdl"))
+}
+
+/// Parses a config file, along with what's wrong with it, each starting with its line number.
+fn parse(text: &str) -> (Config, Vec<String>) {
+    let mut config = Config::default();
+    let mut problems = Vec::new();
+
+    let document = match KdlDocument::parse(text) {
+        Ok(document) => document,
+        Err(error) => {
+            for diagnostic in &error.diagnostics {
+                let message = diagnostic.message.as_deref().unwrap_or("unexpected error");
+                let help = diagnostic
+                    .help
+                    .as_deref()
+                    .map(|help| format!(" ({help})"))
+                    .unwrap_or_default();
+                problems.push(format!(
+                    "{}: {message}{help}",
+                    line_of(text, diagnostic.span.offset())
+                ));
+            }
+            problems.push("1: the config file doesn't parse, so none of it is used".into());
+            return (config, problems);
+        }
+    };
+
+    for node in document.nodes() {
+        let line = line_of(text, node.span().offset());
+        let result = match node.name().value() {
+            "spawn-at-startup" => {
+                command(node).map(|command| config.spawn_at_startup.push(command))
+            }
+            name => Err(format!("custco doesn't know `{name}`, so it's left out")),
+        };
+        if let Err(problem) = result {
+            problems.push(format!("{line}: {problem}"));
+        }
+    }
+
+    (config, problems)
+}
+
+/// A node like `spawn-at-startup "qs" "-c" "bar"`, whose arguments are a program and what to
+/// pass it.
+fn command(node: &KdlNode) -> Result<Vec<String>, String> {
+    let name = node.name().value();
+    if node.children().is_some() {
+        return Err(format!("`{name}` doesn't take a block, so it's left out"));
+    }
+    let mut command = Vec::new();
+    for entry in node.entries() {
+        if let Some(property) = entry.name() {
+            return Err(format!(
+                "`{name}` doesn't take properties like `{}=`, so it's left out",
+                property.value()
+            ));
+        }
+        let Some(argument) = entry.value().as_string() else {
+            return Err(format!(
+                "`{name}` takes strings, and `{}` isn't one, so it's left out",
+                entry.value()
+            ));
+        };
+        command.push(argument.to_owned());
+    }
+    if command.is_empty() {
+        return Err(format!("`{name}` needs a program to run, so it's left out"));
+    }
+    Ok(command)
+}
+
+/// The 1-based line that `offset` is on.
+fn line_of(text: &str, offset: usize) -> usize {
+    1 + text
+        .char_indices()
+        .take_while(|(index, _)| *index < offset)
+        .filter(|(_, character)| *character == '\n')
+        .count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn startup(text: &str) -> Vec<Vec<String>> {
+        let (config, problems) = parse(text);
+        assert_eq!(problems, Vec::<String>::new());
+        config.spawn_at_startup
+    }
+
+    fn problems(text: &str) -> Vec<String> {
+        parse(text).1
+    }
+
+    #[test]
+    fn an_empty_file_is_the_default_config() {
+        assert_eq!(parse(""), (Config::default(), vec![]));
+        assert_eq!(parse("// nothing here\n"), (Config::default(), vec![]));
+    }
+
+    #[test]
+    fn spawn_at_startup_takes_a_program_and_its_arguments() {
+        assert_eq!(
+            startup(
+                r#"
+                spawn-at-startup "qs"
+                spawn-at-startup "swayidle" "-w" "timeout" "180" "lock"
+                "#
+            ),
+            vec![
+                vec!["qs".to_owned()],
+                ["swayidle", "-w", "timeout", "180", "lock"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            ]
+        );
+    }
+
+    #[test]
+    fn niri_style_kdl_v1_still_reads() {
+        // Raw strings are written differently in KDL v1, which niri configs have used.
+        assert_eq!(
+            startup(r##"spawn-at-startup "sh" "-c" r#"echo "hi""#"##),
+            vec![["sh", "-c", r#"echo "hi""#].map(str::to_owned).to_vec()]
+        );
+    }
+
+    #[test]
+    fn a_bad_node_is_left_out_and_the_rest_still_counts() {
+        let (config, problems) = parse(
+            "spawn-at-startup\n\
+             spawn-at-startup \"qs\" 3\n\
+             spawn-at-startup \"qs\" config=\"bar\"\n\
+             spawn-at-startup \"qs\" { child; }\n\
+             layout { gaps 16; }\n\
+             spawn-at-startup \"qs\"\n",
+        );
+        assert_eq!(config.spawn_at_startup, vec![vec!["qs".to_owned()]]);
+        let lines: Vec<_> = problems
+            .iter()
+            .map(|problem| problem.split(':').next().unwrap())
+            .collect();
+        assert_eq!(lines, ["1", "2", "3", "4", "5"]);
+    }
+
+    #[test]
+    fn a_file_that_doesnt_parse_counts_as_empty() {
+        let (config, problems) = parse("spawn-at-startup \"qs\"\nspawn-at-startup \"unclosed\n");
+        assert_eq!(config, Config::default());
+        assert!(!problems.is_empty());
+    }
+
+    #[test]
+    fn the_problems_say_which_line() {
+        assert!(problems("\n\nwallpaper \"x\"\n")[0].starts_with("3: "));
+    }
+}

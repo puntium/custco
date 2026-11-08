@@ -426,22 +426,28 @@ impl State {
         let mut command = Command::new("ghostty");
         command
             .arg("--gtk-single-instance=false")
-            .env("WAYLAND_DISPLAY", &self.socket_name)
             .env("GDK_BACKEND", "wayland");
+        self.spawn(command);
+    }
 
-        // These describe the session custco was started from, not the new terminal. The dev
-        // shell's SHELL in particular is a bash without readline.
+    /// Runs `command` as one of custco's clients.
+    pub fn spawn(&self, mut command: Command) {
+        command.env("WAYLAND_DISPLAY", &self.socket_name);
+
+        // These describe the session custco was started from, not custco's own. The dev shell's
+        // SHELL in particular is a bash without readline.
         for variable in HOST_ONLY_VARIABLES {
             command.env_remove(variable);
         }
 
-        let child = command.stdin(Stdio::null()).spawn();
-
-        match child {
+        match command.stdin(Stdio::null()).spawn() {
             Ok(mut child) => {
                 std::thread::spawn(move || child.wait());
             }
-            Err(error) => tracing::error!(%error, "failed to start ghostty"),
+            Err(error) => {
+                let program = command.get_program().to_string_lossy();
+                tracing::error!(%error, %program, "failed to start a program");
+            }
         }
     }
 }

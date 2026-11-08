@@ -1,4 +1,5 @@
 mod backend;
+mod config;
 mod cursor;
 mod grabs;
 mod handlers;
@@ -16,7 +17,7 @@ use std::{ffi::OsStr, process::Command};
 
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
-use crate::state::State;
+use crate::{config::Config, state::State};
 
 const USAGE: &str = "usage: custco [--session]
 
@@ -104,6 +105,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     tracing::info!(socket = ?state.socket_name, "custco is running");
+
+    let config = Config::load();
+    for argv in &config.spawn_at_startup {
+        tracing::info!(command = ?argv, "starting a spawn-at-startup program");
+        let mut command = Command::new(&argv[0]);
+        command.args(&argv[1..]);
+        state.spawn(command);
+    }
 
     // This can't wait for the next frame, since there are none while on another VT.
     event_loop.run(None, &mut state, |state| {

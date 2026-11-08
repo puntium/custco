@@ -61,6 +61,9 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - custco honours keyboard shortcut inhibition from its own clients, so a custco nested inside custco gets its shortcuts too.
 - Win+Escape is the escape switch from a client that's inhibiting custco's shortcuts.
 - Quitting custco with Ctrl+Alt+Backspace asks for confirmation when custco is the root compositor.
+- custco has a config file, similar to niri's.
+- The config file is KDL.
+- The config file can list programs to start when custco starts, with niri's `spawn-at-startup` key.
 - Experiment: a window moved against a side edge of the screen squeezes up against it. No part of it goes off that edge. The further it's pushed, the narrower it gets, and it grows taller to keep its overall pixel area.
 - Only the left and right edges of the screen squeeze windows, not the top and bottom.
 - A window growing taller from a squeeze doesn't grow off the top or bottom of the screen.
@@ -128,3 +131,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for the title bar's process name to be just the basename of the first part of the command.
 - Asked for custco to support keyboard shortcut inhibition for its own clients, so it works when custco runs inside custco, with Win+Escape as the escape switch.
 - Asked for a confirmation step before Ctrl+Alt+Backspace quits custco when it's the root compositor.
+
+### 2026-11-07
+
+- The user decided custco gets a KDL config file like niri's, starting with `spawn-at-startup`.
