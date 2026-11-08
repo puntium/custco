@@ -3,13 +3,18 @@ use std::time::{Duration, Instant};
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisRelativeDirection, AxisSource, ButtonState, Event,
-        InputBackend, InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
-        PointerMotionEvent,
+        GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent as _,
+        GestureSwipeUpdateEvent as _, InputBackend, InputEvent, KeyState, KeyboardKeyEvent,
+        PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     desktop::Window,
     input::{
         keyboard::{keysyms, FilterResult, ModifiersState},
-        pointer::{AxisFrame, ButtonEvent},
+        pointer::{
+            AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent,
+            GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
+            GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent,
+        },
     },
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
     wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
@@ -217,9 +222,85 @@ impl State {
             }
             InputEvent::PointerButton { event } => self.on_pointer_button::<I>(event),
             InputEvent::PointerAxis { event } => self.on_pointer_axis::<I>(event),
+            InputEvent::GestureSwipeBegin { event } => self.send_gesture(|pointer, state| {
+                let event = GestureSwipeBeginEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: event.time_msec(),
+                    fingers: event.fingers(),
+                };
+                pointer.gesture_swipe_begin(state, &event)
+            }),
+            InputEvent::GestureSwipeUpdate { event } => self.send_gesture(|pointer, state| {
+                let event = GestureSwipeUpdateEvent {
+                    time: event.time_msec(),
+                    delta: event.delta(),
+                };
+                pointer.gesture_swipe_update(state, &event)
+            }),
+            InputEvent::GestureSwipeEnd { event } => self.send_gesture(|pointer, state| {
+                let event = GestureSwipeEndEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: event.time_msec(),
+                    cancelled: event.cancelled(),
+                };
+                pointer.gesture_swipe_end(state, &event)
+            }),
+            InputEvent::GesturePinchBegin { event } => self.send_gesture(|pointer, state| {
+                let event = GesturePinchBeginEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: event.time_msec(),
+                    fingers: event.fingers(),
+                };
+                pointer.gesture_pinch_begin(state, &event)
+            }),
+            InputEvent::GesturePinchUpdate { event } => self.send_gesture(|pointer, state| {
+                let event = GesturePinchUpdateEvent {
+                    time: event.time_msec(),
+                    delta: event.delta(),
+                    scale: event.scale(),
+                    rotation: event.rotation(),
+                };
+                pointer.gesture_pinch_update(state, &event)
+            }),
+            InputEvent::GesturePinchEnd { event } => self.send_gesture(|pointer, state| {
+                let event = GesturePinchEndEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: event.time_msec(),
+                    cancelled: event.cancelled(),
+                };
+                pointer.gesture_pinch_end(state, &event)
+            }),
+            // Fingers resting on the touchpad. Apps take this as the cue to stop kinetic
+            // scrolling, which is how a fling gets caught by putting two fingers back down.
+            InputEvent::GestureHoldBegin { event } => self.send_gesture(|pointer, state| {
+                let event = GestureHoldBeginEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: event.time_msec(),
+                    fingers: event.fingers(),
+                };
+                pointer.gesture_hold_begin(state, &event)
+            }),
+            InputEvent::GestureHoldEnd { event } => self.send_gesture(|pointer, state| {
+                let event = GestureHoldEndEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: event.time_msec(),
+                    cancelled: event.cancelled(),
+                };
+                pointer.gesture_hold_end(state, &event)
+            }),
             _ => return,
         }
         self.idle_notifier_state.notify_activity(&self.seat);
+    }
+
+    /// Passes touchpad gestures on to the client under the pointer, through the pointer-gestures
+    /// protocol.
+    fn send_gesture(
+        &mut self,
+        send: impl FnOnce(&smithay::input::pointer::PointerHandle<Self>, &mut Self),
+    ) {
+        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        send(&pointer, self);
     }
 
     /// Whether Win is held on its own, and custco's shortcuts aren't inhibited, so Win and the

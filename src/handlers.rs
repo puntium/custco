@@ -5,7 +5,7 @@ use smithay::{
     },
     delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_idle_inhibit,
     delegate_idle_notify, delegate_kde_decoration, delegate_keyboard_shortcuts_inhibit,
-    delegate_layer_shell, delegate_output, delegate_seat, delegate_shm, delegate_xdg_decoration,
+    delegate_layer_shell, delegate_output, delegate_pointer_gestures, delegate_seat, delegate_shm, delegate_xdg_decoration,
     delegate_xdg_shell,
     desktop::{
         find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output, LayerSurface,
@@ -632,6 +632,7 @@ delegate_kde_decoration!(State);
 delegate_keyboard_shortcuts_inhibit!(State);
 delegate_layer_shell!(State);
 delegate_output!(State);
+delegate_pointer_gestures!(State);
 delegate_seat!(State);
 delegate_shm!(State);
 delegate_xdg_decoration!(State);

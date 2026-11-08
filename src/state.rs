@@ -34,6 +34,7 @@ use smithay::{
         idle_notify::IdleNotifierState,
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
+        pointer_gestures::PointerGesturesState,
         selection::data_device::DataDeviceState,
         shell::{
             kde::decoration::KdeDecorationState,
@@ -142,6 +143,7 @@ pub struct State {
     _dmabuf_global: DmabufGlobal,
     _idle_inhibit_manager_state: IdleInhibitManagerState,
     _output_manager_state: OutputManagerState,
+    _pointer_gestures_state: PointerGesturesState,
     _xdg_decoration_state: XdgDecorationState,
 }
 
@@ -242,6 +244,7 @@ impl State {
             _dmabuf_global: dmabuf_global,
             _idle_inhibit_manager_state: IdleInhibitManagerState::new::<Self>(&dh),
             _output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(&dh),
+            _pointer_gestures_state: PointerGesturesState::new::<Self>(&dh),
             _xdg_decoration_state: XdgDecorationState::new::<Self>(&dh),
         }
     }

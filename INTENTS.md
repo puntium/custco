@@ -103,6 +103,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - The config file can set a custom pointer acceleration curve, for a device picked out by name.
 - There's a way to list the device names custco can match against, and the names stay the same across restarts.
 - On the user's own laptop touchpad, the start of a movement moves the pointer less than libinput's default, so small precise movements are easier, more like macOS.
+- Putting two fingers back down on the touchpad stops an app's kinetic scrolling, such as Chrome's, the way it does in GNOME and niri.
 
 ### Process
 
@@ -209,3 +210,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for maximizing and unmaximizing with Win+arrows to glide like the double click does.
 - Started on custom acceleration curves per device: asked for a way to list the device names custco can match against, in a way that survives restarts, and a config file format for a custom curve.
 - Asked for the touchpad on their own machine to move the pointer less at the start of a movement, so small precise movements are easier, like on macOS.
+- Asked for two fingers coming back down on the touchpad to stop an app's kinetic scrolling, as GNOME and niri do, by finding out how they do it and doing the same.
