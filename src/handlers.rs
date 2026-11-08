@@ -22,11 +22,14 @@ use smithay::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
             shell::server::xdg_toplevel::ResizeEdge,
         },
+        wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration::{
+            Mode as KdeMode, OrgKdeKwinServerDecoration,
+        },
         wayland_server::{
             protocol::{
                 wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface,
             },
-            Client, Resource,
+            Client, Resource, WEnum,
         },
     },
     utils::{Logical, Point, Serial, SERIAL_COUNTER},
@@ -64,6 +67,7 @@ use smithay::{
 use crate::{
     layers,
     state::{ClientState, State},
+    titlebar,
 };
 
 impl CompositorHandler for State {
@@ -194,11 +198,13 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        surface.with_pending_state(|state| {
-            state.decoration_mode = Some(DecorationMode::ServerSide);
-        });
-
+        let pid = surface
+            .wl_surface()
+            .client()
+            .and_then(|client| client.get_credentials(&self.display_handle).ok())
+            .map(|credentials| credentials.pid);
         let window = Window::new_wayland_window(surface);
+        titlebar::remember_process(&window, pid);
         let location = self.next_window_location();
         self.space.map_element(window.clone(), location, true);
         self.focus_window(&window, SERIAL_COUNTER.next_serial());
@@ -306,34 +312,56 @@ impl XdgShellHandler for State {
     }
 }
 
-/// Every window gets a server-side title bar, whatever the client asks for.
+/// Windows get custco's title bar unless the client asks to draw its own. Clients that never
+/// ask about decorations at all draw their own too, as the protocol has it.
 impl XdgDecorationHandler for State {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
-        set_server_side(&toplevel);
+        set_decoration_mode(&toplevel, DecorationMode::ServerSide);
     }
 
-    fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: DecorationMode) {
-        set_server_side(&toplevel);
+    fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
+        set_decoration_mode(&toplevel, mode);
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
-        set_server_side(&toplevel);
+        set_decoration_mode(&toplevel, DecorationMode::ServerSide);
     }
 }
 
-fn set_server_side(toplevel: &ToplevelSurface) {
+fn set_decoration_mode(toplevel: &ToplevelSurface, mode: DecorationMode) {
     toplevel.with_pending_state(|state| {
-        state.decoration_mode = Some(DecorationMode::ServerSide);
+        state.decoration_mode = Some(mode);
     });
     if toplevel.is_initial_configure_sent() {
         toplevel.send_pending_configure();
     }
 }
 
-/// Ghostty asks for decorations through this older KDE protocol.
+/// Ghostty asks for decorations through this older KDE protocol, which starts out with the
+/// server drawing them.
 impl KdeDecorationHandler for State {
     fn kde_decoration_state(&self) -> &KdeDecorationState {
         &self.kde_decoration_state
+    }
+
+    fn new_decoration(&mut self, surface: &WlSurface, _decoration: &OrgKdeKwinServerDecoration) {
+        titlebar::set_kde_server_side(surface, true);
+    }
+
+    fn request_mode(
+        &mut self,
+        surface: &WlSurface,
+        decoration: &OrgKdeKwinServerDecoration,
+        mode: WEnum<KdeMode>,
+    ) {
+        if let WEnum::Value(mode) = mode {
+            titlebar::set_kde_server_side(surface, mode == KdeMode::Server);
+            decoration.mode(mode);
+        }
+    }
+
+    fn release(&mut self, _decoration: &OrgKdeKwinServerDecoration, surface: &WlSurface) {
+        titlebar::set_kde_server_side(surface, false);
     }
 }
 

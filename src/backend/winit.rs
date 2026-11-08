@@ -99,6 +99,7 @@ fn redraw(
         _ => CursorIcon::Default,
     };
     let scroll_movable = state.scroll_movable_window();
+    let close_button = state.close_button_look();
 
     let Backend::Nested(graphics) = &mut state.backend else {
         unreachable!("only the nested backend draws this way");
@@ -123,6 +124,7 @@ fn redraw(
             output,
             &mut state.titlebar_painter,
             scroll_movable.as_ref(),
+            close_button.as_ref(),
             output.current_scale().fractional_scale(),
         );
         if let Err(error) =

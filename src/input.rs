@@ -170,8 +170,11 @@ impl State {
             match self.under(pointer.current_location()) {
                 Some(Under::Window(window, part)) => {
                     self.focus_window(&window, serial);
-                    if button == BTN_LEFT && !matches!(part, WindowPart::Surface(_)) {
-                        frame_press = Some((window, part));
+                    match part {
+                        WindowPart::Surface(_) => {}
+                        _ if button != BTN_LEFT => {}
+                        WindowPart::CloseButton => self.close_pressed = Some(window),
+                        _ => frame_press = Some((window, part)),
                     }
                 }
                 Some(Under::Layer(layer, _)) => self.focus_pressed_layer(&layer, serial),
@@ -189,6 +192,10 @@ impl State {
             },
         );
         pointer.frame(self);
+
+        if state == ButtonState::Released && button == BTN_LEFT {
+            self.release_close_button();
+        }
 
         if let Some((window, part)) = frame_press {
             self.start_frame_drag(window, part, button, serial);

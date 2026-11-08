@@ -10,7 +10,7 @@ use smithay::{
     },
 };
 
-use crate::{state::State, titlebar::TITLEBAR_HEIGHT};
+use crate::{state::State, titlebar};
 
 /// Smallest size for windows that don't ask for one, so a title bar always has room.
 const MIN_SIZE: (i32, i32) = (96, 48);
@@ -126,7 +126,7 @@ impl State {
         // The title bar rides on the top side, and has to stay out from under panels. A window
         // that's already further up than that doesn't have to shrink.
         if touches_top(edge) {
-            let highest = self.usable_area_of(window).loc.y + TITLEBAR_HEIGHT;
+            let highest = self.usable_area_of(window).loc.y + titlebar::height(window);
             let room = location.y + initial_size.h - highest;
             max_size.h = max_size.h.min(room.max(initial_size.h).max(min_size.h));
         }

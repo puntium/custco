@@ -20,6 +20,9 @@
           wayland
         ];
 
+      # Title bar fonts, built into the binary.
+      fontsFor = pkgs: "${pkgs.jetbrains-mono}/share/fonts/opentype";
+
       # Linked against at build time.
       nativeLibsFor =
         pkgs: with pkgs; [
@@ -58,6 +61,8 @@
               pkg-config
             ];
             buildInputs = runtimeLibs ++ nativeLibsFor pkgs;
+
+            CUSTCO_FONTS = fontsFor pkgs;
 
             postInstall = ''
               install -Dm644 custco.desktop -t $out/share/wayland-sessions
@@ -132,6 +137,7 @@
 
             buildInputs = runtimeLibs ++ nativeLibsFor pkgs;
 
+            CUSTCO_FONTS = fontsFor pkgs;
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;
             RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
           };

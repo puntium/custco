@@ -5,7 +5,7 @@ use smithay::{
     utils::{Logical, Rectangle},
 };
 
-use crate::{layers::with_reachable_titlebar, state::State, titlebar::TITLEBAR_HEIGHT};
+use crate::{layers::with_reachable_titlebar, state::State, titlebar};
 
 /// The gap around snapped windows, and between them.
 const MARGIN: i32 = 10;
@@ -147,9 +147,13 @@ impl State {
             || Rectangle::new(location, window.geometry().size),
             |snapped| snapped.unsnapped,
         );
+        let titlebar = titlebar::height(&window);
         let target = match next {
-            Some(slot) => surface_area(slot.frame(area)),
-            None => Rectangle::new(with_reachable_titlebar(unsnapped.loc, area), unsnapped.size),
+            Some(slot) => surface_area(slot.frame(area), titlebar),
+            None => Rectangle::new(
+                with_reachable_titlebar(unsnapped.loc, area, titlebar),
+                unsnapped.size,
+            ),
         };
 
         *snap_of(&window).borrow_mut() = next.map(|slot| Snapped { slot, unsnapped });
@@ -173,17 +177,18 @@ impl State {
     }
 }
 
-/// The part of `frame` below the title bar, which is what a client sizes.
-fn surface_area(frame: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+/// The part of `frame` below a title bar `titlebar` high, which is what a client sizes.
+fn surface_area(frame: Rectangle<i32, Logical>, titlebar: i32) -> Rectangle<i32, Logical> {
     Rectangle::new(
-        (frame.loc.x, frame.loc.y + TITLEBAR_HEIGHT).into(),
-        (frame.size.w.max(1), (frame.size.h - TITLEBAR_HEIGHT).max(1)).into(),
+        (frame.loc.x, frame.loc.y + titlebar).into(),
+        (frame.size.w.max(1), (frame.size.h - titlebar).max(1)).into(),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::titlebar::TITLEBAR_HEIGHT;
     use Direction::*;
 
     const LEFT: Option<Slot> = Some(Slot::new(Side::Left, Span::Full));
@@ -284,7 +289,7 @@ mod tests {
     #[test]
     fn the_title_bar_comes_out_of_the_frame() {
         let frame = Rectangle::new((10, 50).into(), (485, 640).into());
-        let surface = surface_area(frame);
+        let surface = surface_area(frame, TITLEBAR_HEIGHT);
         assert_eq!(surface.loc, (10, 50 + TITLEBAR_HEIGHT).into());
         assert_eq!(surface.size, (485, 640 - TITLEBAR_HEIGHT).into());
     }

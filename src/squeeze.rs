@@ -12,7 +12,7 @@ use smithay::{
 use crate::{
     resize::{has_committed, window_size_limits},
     state::State,
-    titlebar::TITLEBAR_HEIGHT,
+    titlebar,
 };
 
 /// A move in progress, which can squeeze the window.
@@ -67,8 +67,9 @@ impl State {
         let (min, max) = window
             .toplevel()
             .map_or_else(|| ((1, 1).into(), frame.size), window_size_limits);
+        let titlebar = titlebar::height(window);
         let with_titlebar = |size: Size<i32, Logical>| -> Size<i32, Logical> {
-            (size.w, size.h.saturating_add(TITLEBAR_HEIGHT)).into()
+            (size.w, size.h.saturating_add(titlebar)).into()
         };
         Some(Squeeze {
             free_start,
@@ -94,7 +95,7 @@ impl State {
 
         let mut serial = None;
         if let Some(toplevel) = window.toplevel().filter(|toplevel| toplevel.alive()) {
-            let size = (target.size.w, target.size.h - TITLEBAR_HEIGHT).into();
+            let size = (target.size.w, target.size.h - titlebar::height(window)).into();
             toplevel.with_pending_state(|state| state.size = Some(size));
             serial = toplevel.send_pending_configure();
         }
@@ -155,8 +156,9 @@ impl State {
                 return;
             };
             let size = window.geometry().size;
-            let frame = (size.w, size.h + TITLEBAR_HEIGHT).into();
-            align(frame, placement.target, placement.area) + Point::from((0, TITLEBAR_HEIGHT))
+            let titlebar = titlebar::height(window);
+            let frame = (size.w, size.h + titlebar).into();
+            align(frame, placement.target, placement.area) + Point::from((0, titlebar))
         };
         if activate || self.space.element_location(window) != Some(location) {
             self.space.map_element(window.clone(), location, activate);

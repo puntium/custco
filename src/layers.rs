@@ -14,10 +14,7 @@ use smithay::{
     },
 };
 
-use crate::{
-    state::{State, SurfaceHit, WindowPart},
-    titlebar::TITLEBAR_HEIGHT,
-};
+use crate::state::{State, SurfaceHit, WindowPart};
 
 /// The layers drawn over windows, topmost first.
 pub const ABOVE_WINDOWS: [Layer; 2] = [Layer::Overlay, Layer::Top];
@@ -229,13 +226,15 @@ fn set_cached_anchor(surface: &WlSurface, anchor: Anchor) {
     });
 }
 
-/// Where a window at `location` has to go for its title bar to stay out from under panels,
-/// since a title bar that can't be reached can't be dragged back out.
+/// Where a window at `location`, under a title bar `titlebar` high, has to go for its title bar
+/// to stay out from under panels, since a title bar that can't be reached can't be dragged back
+/// out. A window that draws its own title bar has it at the top of the window.
 pub fn with_reachable_titlebar(
     location: Point<i32, Logical>,
     area: Rectangle<i32, Logical>,
+    titlebar: i32,
 ) -> Point<i32, Logical> {
-    let highest = area.loc.y + TITLEBAR_HEIGHT;
+    let highest = area.loc.y + titlebar;
     let lowest = highest.max(area.loc.y + area.size.h);
     (location.x, location.y.clamp(highest, lowest)).into()
 }
@@ -243,6 +242,7 @@ pub fn with_reachable_titlebar(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::titlebar::TITLEBAR_HEIGHT;
 
     /// A 1000x700 screen with a 40 pixel panel along the top.
     fn area() -> Rectangle<i32, Logical> {
@@ -250,7 +250,7 @@ mod tests {
     }
 
     fn place(x: i32, y: i32) -> (i32, i32) {
-        let location = with_reachable_titlebar((x, y).into(), area());
+        let location = with_reachable_titlebar((x, y).into(), area(), TITLEBAR_HEIGHT);
         (location.x, location.y)
     }
 
@@ -272,7 +272,7 @@ mod tests {
     #[test]
     fn panels_that_leave_no_room_dont_break_the_limits() {
         let area = Rectangle::new((0, 690).into(), (1000, 10).into());
-        let location = with_reachable_titlebar((0, 0).into(), area);
+        let location = with_reachable_titlebar((0, 0).into(), area, TITLEBAR_HEIGHT);
         assert_eq!(location.y, 690 + TITLEBAR_HEIGHT);
     }
 }

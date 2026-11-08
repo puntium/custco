@@ -48,7 +48,7 @@ use crate::{
     handles,
     layers::Under,
     scroll_move::Scroll,
-    titlebar::{TitlebarPainter, TITLEBAR_HEIGHT},
+    titlebar::{self, CloseButton, TitlebarPainter, TITLEBAR_HEIGHT},
 };
 
 /// Offset between successive new windows, so they don't stack exactly.
@@ -69,6 +69,7 @@ pub type SurfaceHit = (WlSurface, Point<f64, Logical>);
 pub enum WindowPart {
     Surface(SurfaceHit),
     Titlebar,
+    CloseButton,
     ResizeHandle(ResizeEdge),
 }
 
@@ -91,6 +92,8 @@ pub struct State {
     pub idle_inhibitors: Vec<WlSurface>,
     pub pending_popup_grab: Option<(PopupSurface, WlSeat, Serial)>,
     pub scroll: Option<Scroll>,
+    /// The window whose close button the left button went down on, until it comes back up.
+    pub close_pressed: Option<Window>,
     windows_opened: i32,
 
     pub compositor_state: CompositorState,
@@ -142,6 +145,7 @@ impl State {
             idle_inhibitors: Vec::new(),
             pending_popup_grab: None,
             scroll: None,
+            close_pressed: None,
             windows_opened: 0,
 
             compositor_state: CompositorState::new::<Self>(&dh),
@@ -173,9 +177,10 @@ impl State {
     pub fn window_frame(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         let location = self.space.element_location(window)?;
         let size = window.geometry().size;
+        let titlebar = titlebar::height(window);
         Some(Rectangle::new(
-            location - Point::from((0, TITLEBAR_HEIGHT)),
-            (size.w, size.h + TITLEBAR_HEIGHT).into(),
+            location - Point::from((0, titlebar)),
+            (size.w, size.h + titlebar).into(),
         ))
     }
 
@@ -194,14 +199,53 @@ impl State {
             }
 
             let frame = self.window_frame(window)?;
-            let titlebar = Rectangle::new(frame.loc, (frame.size.w, TITLEBAR_HEIGHT).into());
+            let titlebar =
+                Rectangle::new(frame.loc, (frame.size.w, titlebar::height(window)).into());
             if titlebar.to_f64().contains(pos) {
-                return Some((window.clone(), WindowPart::Titlebar));
+                let part = if titlebar::close_button_contains(frame, pos) {
+                    WindowPart::CloseButton
+                } else {
+                    WindowPart::Titlebar
+                };
+                return Some((window.clone(), part));
             }
 
             let edge = handles::target_at(frame, pos)?;
             Some((window.clone(), WindowPart::ResizeHandle(edge)))
         })
+    }
+
+    /// The close button the pointer is doing something to, if any, and what.
+    pub fn close_button_look(&self) -> Option<(Window, CloseButton)> {
+        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let under = match self.under(pointer.current_location()) {
+            Some(Under::Window(window, WindowPart::CloseButton)) => Some(window),
+            _ => None,
+        };
+        match &self.close_pressed {
+            // Letting go anywhere else won't close it, so it only looks pressed while it would.
+            Some(pressed) => {
+                (under.as_ref() == Some(pressed)).then(|| (pressed.clone(), CloseButton::Pressed))
+            }
+            None if pointer.is_grabbed() => None,
+            None => under.map(|window| (window, CloseButton::Hovered)),
+        }
+    }
+
+    /// Closes `window` if the button was let go over the close button it was pressed on.
+    pub fn release_close_button(&mut self) {
+        let Some(pressed) = self.close_pressed.take() else {
+            return;
+        };
+        if let Some(Under::Window(window, WindowPart::CloseButton)) =
+            self.under(self.pointer_location())
+        {
+            if window == pressed {
+                if let Some(toplevel) = window.toplevel() {
+                    toplevel.send_close();
+                }
+            }
+        }
     }
 
     pub fn focus_window(&mut self, window: &Window, serial: Serial) {

@@ -28,7 +28,7 @@ use crate::{
     handles,
     layers::{ABOVE_WINDOWS, BELOW_WINDOWS},
     state::State,
-    titlebar::{self, Look, TitlebarPainter},
+    titlebar::{self, CloseButton, Look, TitlebarPainter},
 };
 
 const BACKGROUND: [f32; 4] = [0.1, 0.1, 0.12, 1.0];
@@ -37,7 +37,7 @@ render_elements! {
     pub Element<=GlesRenderer>;
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
     Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
-    ResizeHandle=SolidColorRenderElement,
+    Solid=SolidColorRenderElement,
 }
 
 /// What custco draws on and takes input from.
@@ -121,6 +121,7 @@ pub fn scene_elements(
     output: &Output,
     painter: &mut TitlebarPainter,
     scroll_movable: Option<&Window>,
+    close_button: Option<&(Window, CloseButton)>,
     scale: f64,
 ) -> Vec<Element> {
     let mut elements = layer_elements(renderer, output, &ABOVE_WINDOWS, scale);
@@ -150,32 +151,53 @@ pub fn scene_elements(
             ),
         );
 
-        let bar_location = location - Point::from((0, titlebar::TITLEBAR_HEIGHT));
-        let look = if scroll_movable == Some(window) {
-            Look::ScrollMovable
-        } else if is_activated(window) {
-            Look::Focused
+        // Windows that draw their own title bars get none of custco's decorations, only the
+        // resize targets around them.
+        let decorated = titlebar::has_titlebar(window);
+        let bar_height = if decorated {
+            titlebar::TITLEBAR_HEIGHT
         } else {
-            Look::Unfocused
+            0
         };
-        match painter.element(
-            renderer,
-            window,
-            bar_location.to_physical_precise_round(scale),
-            look,
-            scale,
-        ) {
-            Ok(element) => elements.push(element.into()),
-            Err(error) => tracing::error!(?error, "failed to draw a title bar"),
+        let bar_location = location - Point::from((0, bar_height));
+        if decorated {
+            let look = if scroll_movable == Some(window) {
+                Look::ScrollMovable
+            } else if is_activated(window) {
+                Look::Focused
+            } else {
+                Look::Unfocused
+            };
+            let close = match close_button {
+                Some((pointed_at, close)) if pointed_at == window => *close,
+                _ => CloseButton::Idle,
+            };
+            match painter.element(
+                renderer,
+                window,
+                bar_location.to_physical_precise_round(scale),
+                look,
+                close,
+                scale,
+            ) {
+                Ok(element) => elements.push(element.into()),
+                Err(error) => tracing::error!(?error, "failed to draw a title bar"),
+            }
         }
 
         let frame = Rectangle::new(
             bar_location,
-            (geometry.size.w, geometry.size.h + titlebar::TITLEBAR_HEIGHT).into(),
+            (geometry.size.w, geometry.size.h + bar_height).into(),
         );
+        let outline = if decorated {
+            titlebar::outline_elements(window, frame, scale)
+        } else {
+            Vec::new()
+        };
         elements.extend(
             handles::elements(window, frame, scale)
                 .into_iter()
+                .chain(outline)
                 .map(Element::from),
         );
     }

@@ -12,7 +12,7 @@ use crate::{
     layers::Under,
     squeeze::Squeeze,
     state::{State, WindowPart},
-    titlebar::TITLEBAR_HEIGHT,
+    titlebar,
 };
 
 /// Scroll events this far apart belong to different scrolls. Touchpads say when the fingers
@@ -119,7 +119,9 @@ impl State {
             return None;
         }
         match self.under(pointer.current_location()) {
-            Some(Under::Window(window, WindowPart::Titlebar)) => Some(window),
+            Some(Under::Window(window, WindowPart::Titlebar | WindowPart::CloseButton)) => {
+                Some(window)
+            }
             _ => None,
         }
     }
@@ -185,7 +187,8 @@ impl State {
         let pointer = frame.loc.to_f64()
             + Point::from((
                 grab.x.clamp(0.0, f64::from(frame.size.w - 1)),
-                grab.y.clamp(0.0, f64::from(TITLEBAR_HEIGHT - 1)),
+                grab.y
+                    .clamp(0.0, f64::from((titlebar::height(&window) - 1).max(0))),
             ));
         self.scroll = Some(scroll);
         self.move_pointer(pointer, time);

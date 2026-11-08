@@ -31,6 +31,17 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - A key sequence opens a new Ghostty window. It doesn't have to be Win+Enter, because it's just for testing.
 - Windows are floating.
 - Windows have title bars.
+- Title bars should look more stylish.
+- Title bars follow the "Swatch" variant of the neo-brutalist "Slab" mockups: a black outline, a pastel bar colour per app that washes out when unfocused, an uppercase monospace title, and diagonal hatching.
+- No hard offset shadow under windows.
+- The diagonal hatching only ever draws whole slashes, never partial ones cut off at either end.
+- The process name shows in the title bar, the way the "Label" mockup has it.
+- The process name is the basename of the first part of the command, not the whole command line.
+- Windows that draw their own title bar, like Chrome, don't get custco's title bar.
+- The slashes have a slight 3D look, as if each one is cut into the material.
+- The slashes' shadows and highlights take their colour from the bar's colour, rather than being neutral grey.
+- Title bars have an X button in the corner that closes the window.
+- The close button's X has the same engraved look as the slashes, with thinner strokes than the first mockup.
 - Windows can be dragged around.
 - Two-finger scrolling that starts with the mouse over a window's title bar moves the window around the screen.
 - A window's title bar is orange while a two-finger scroll would move it, so it's clear whether scrolling again moves the same window.
@@ -106,3 +117,9 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - Asked for a nested custco to ask the outer compositor (niri) to inhibit its keyboard shortcuts.
 - Dropped the nested special case for shortcuts: window snapping uses Win, not Ctrl+Alt+Win, when nested too.
+- Asked for more stylish title bar designs, and picked the neo-brutalist "Slab" mockup as the favourite direction so far.
+- Chose the "Swatch" variant of Slab, minus the hard shadow, with whole slashes only, the process name in the bar, and slashes that look cut into the bar.
+- Asked for the slashes' shadows and highlights to be tinted from the bar's colour, and for a close button in the title bar's corner.
+- Asked for the close button's X to be engraved like the slashes and a bit thinner, and for the Swatch title bar to be built into custco.
+- Asked for windows like Chrome, which draw their own title bar, not to get custco's title bar.
+- Asked for the title bar's process name to be just the basename of the first part of the command.
