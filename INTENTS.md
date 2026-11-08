@@ -93,7 +93,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - `INTENTS.md` stores all of the user's decisions and the things they said they want, including a log of changes.
 - `CLAUDE.md` indicates this.
 - No agent-made decisions go in `INTENTS.md`.
-- `follow-ups/` holds a Markdown file per piece of future work to keep track of, starting with replacing winit in nested mode. `CLAUDE.md` describes it.
+- `follow-ups/` holds a Markdown file per piece of future work to keep track of. `CLAUDE.md` describes it.
+- Future work to keep track of in `follow-ups/`: replacing winit in nested mode, config file reloading, custom acceleration curves per input device, Alt+Tab, saved layouts, better visuals for the resize handles, adjustable screen splits, maximize and fullscreen, and a window list.
 
 ## Change log
 
@@ -178,3 +179,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for a notification when the config reloads successfully, but only when custco is the root compositor.
 - Asked for a double click on a window's title bar to maximize it, with a transition animation.
 - Asked for maximized windows to keep the same margin as Win+arrow snapping.
+- Asked for follow-up write-ups for config file reloading, custom acceleration curves per input device, Alt+Tab, saved layouts, better visuals for the resize handles, adjustable screen splits, maximize and fullscreen, and a window list.
