@@ -1,3 +1,4 @@
+mod shortcuts_inhibit;
 pub mod udev;
 pub mod winit;
 
@@ -48,10 +49,6 @@ pub enum Backend {
 }
 
 impl Backend {
-    pub fn is_nested(&self) -> bool {
-        matches!(self, Self::Nested(_))
-    }
-
     pub fn renderer(&mut self) -> &mut GlesRenderer {
         match self {
             Self::Nested(graphics) => graphics.renderer(),

@@ -10,7 +10,7 @@ use smithay::{
     utils::{Rectangle, Transform},
 };
 
-use super::{scene_elements, Backend, BACKGROUND};
+use super::{scene_elements, shortcuts_inhibit::ShortcutsInhibit, Backend, BACKGROUND};
 use crate::state::State;
 
 const REFRESH_MILLIHERTZ: i32 = 60_000;
@@ -23,6 +23,7 @@ pub fn start(
     let (graphics, winit_events) = winit::init()?;
     let size = graphics.window_size();
     let scale = graphics.scale_factor();
+    let mut shortcuts_inhibit = ShortcutsInhibit::new(graphics.window());
     let mut state = State::new(event_loop, display, Backend::Nested(Box::new(graphics)));
 
     let output = Output::new(
@@ -56,25 +57,30 @@ pub fn start(
 
     event_loop
         .handle()
-        .insert_source(winit_events, move |event, _, state| match event {
-            WinitEvent::Resized { size, scale_factor } => {
-                let mode = Mode {
-                    size,
-                    refresh: REFRESH_MILLIHERTZ,
-                };
-                output.change_current_state(
-                    Some(mode),
-                    None,
-                    Some(Scale::Fractional(scale_factor)),
-                    None,
-                );
-                output.set_preferred(mode);
-                layer_map_for_output(&output).arrange();
+        .insert_source(winit_events, move |event, _, state| {
+            if let Some(inhibit) = &mut shortcuts_inhibit {
+                inhibit.dispatch();
             }
-            WinitEvent::Input(event) => state.process_input_event(event),
-            WinitEvent::Redraw => redraw(state, &output, &mut damage_tracker, &mut host_cursor),
-            WinitEvent::CloseRequested => state.loop_signal.stop(),
-            WinitEvent::Focus(_) => {}
+            match event {
+                WinitEvent::Resized { size, scale_factor } => {
+                    let mode = Mode {
+                        size,
+                        refresh: REFRESH_MILLIHERTZ,
+                    };
+                    output.change_current_state(
+                        Some(mode),
+                        None,
+                        Some(Scale::Fractional(scale_factor)),
+                        None,
+                    );
+                    output.set_preferred(mode);
+                    layer_map_for_output(&output).arrange();
+                }
+                WinitEvent::Input(event) => state.process_input_event(event),
+                WinitEvent::Redraw => redraw(state, &output, &mut damage_tracker, &mut host_cursor),
+                WinitEvent::CloseRequested => state.loop_signal.stop(),
+                WinitEvent::Focus(_) => {}
+            }
         })?;
 
     Ok(state)

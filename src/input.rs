@@ -25,10 +25,9 @@ enum Action {
     Quit,
 }
 
-/// Whether `modifiers` are the ones that move windows. The host compositor keeps Win+arrows for
-/// itself, so a nested custco asks for more.
-fn moves_windows(modifiers: &ModifiersState, nested: bool) -> bool {
-    modifiers.logo && !modifiers.shift && modifiers.ctrl == nested && modifiers.alt == nested
+/// Whether `modifiers` are the ones that move windows.
+fn moves_windows(modifiers: &ModifiersState) -> bool {
+    modifiers.logo && !modifiers.shift && !modifiers.ctrl && !modifiers.alt
 }
 
 fn arrow_direction(keysym: u32) -> Option<Direction> {
@@ -77,7 +76,6 @@ impl State {
     fn on_key<I: InputBackend>(&mut self, event: I::KeyboardKeyEvent) {
         let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
         let key_state = event.state();
-        let nested = self.backend.is_nested();
 
         let action = keyboard.input(
             self,
@@ -96,10 +94,10 @@ impl State {
                 if modifiers.ctrl && modifiers.alt && sym == keysyms::KEY_BackSpace {
                     return FilterResult::Intercept(Action::Quit);
                 }
-                if let Some(vt) = switch_vt_target(sym).filter(|_| !nested) {
+                if let Some(vt) = switch_vt_target(sym) {
                     return FilterResult::Intercept(Action::SwitchVt(vt));
                 }
-                match arrow_direction(sym).filter(|_| moves_windows(modifiers, nested)) {
+                match arrow_direction(sym).filter(|_| moves_windows(modifiers)) {
                     Some(direction) => FilterResult::Intercept(Action::Snap(direction)),
                     None => FilterResult::Forward,
                 }
@@ -267,17 +265,11 @@ mod tests {
     }
 
     #[test]
-    fn nested_windows_move_with_ctrl_alt_win() {
-        assert!(moves_windows(&modifiers(true, true, false, true), true));
-        assert!(!moves_windows(&modifiers(true, false, false, false), true));
-        assert!(!moves_windows(&modifiers(true, true, false, false), true));
-        assert!(!moves_windows(&modifiers(false, true, false, true), true));
-        assert!(!moves_windows(&modifiers(true, true, true, true), true));
-    }
-
-    #[test]
-    fn windows_move_with_win_alone_otherwise() {
-        assert!(moves_windows(&modifiers(true, false, false, false), false));
-        assert!(!moves_windows(&modifiers(true, true, false, true), false));
+    fn windows_move_with_win_alone() {
+        assert!(moves_windows(&modifiers(true, false, false, false)));
+        assert!(!moves_windows(&modifiers(true, true, false, true)));
+        assert!(!moves_windows(&modifiers(true, true, false, false)));
+        assert!(!moves_windows(&modifiers(true, false, true, false)));
+        assert!(!moves_windows(&modifiers(false, false, false, false)));
     }
 }

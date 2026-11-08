@@ -45,7 +45,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Win+Left snaps a window to the left half of the screen and Win+Right snaps it to the right half, with 10px of margin.
 - Snapping is stateful. From the left half, Win+Up snaps to the upper left quarter. Win+Down from there returns to the whole left half, and Win+Down again snaps to the bottom left.
 - A window snapped to the left half goes back to its unsnapped position on Win+Right. Another Win+Right snaps it to the right half.
-- When custco runs nested inside another compositor, these bindings use Ctrl+Alt+Win instead of Win by itself.
+- When custco runs nested inside another compositor, it asks the outer compositor to inhibit its keyboard shortcuts, so they go to custco instead.
+- Shortcuts aren't special-cased for nested mode. They're the same nested as in a session.
 - Experiment: a window moved against a side edge of the screen squeezes up against it. No part of it goes off that edge. The further it's pushed, the narrower it gets, and it grows taller to keep its overall pixel area.
 - Only the left and right edges of the screen squeeze windows, not the top and bottom.
 - A window growing taller from a squeeze doesn't grow off the top or bottom of the screen.
@@ -100,3 +101,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Limited squeezing to the left and right edges of the screen, not the top and bottom.
 - Asked that a window growing taller from a squeeze not grow off the top or bottom of the screen.
 - Asked that scrolling a window not put its bottom edge off the bottom of the screen, so a window squeezed against a side near the bottom grows upwards.
+
+### 2026-11-07
+
+- Asked for a nested custco to ask the outer compositor (niri) to inhibit its keyboard shortcuts.
+- Dropped the nested special case for shortcuts: window snapping uses Win, not Ctrl+Alt+Win, when nested too.

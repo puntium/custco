@@ -8,6 +8,9 @@ cosmic-text = "0.12"
 smithay-drm-extras = { version = "0.1", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 xcursor = "0.3"
 
 [dependencies.smithay]
