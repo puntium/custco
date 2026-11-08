@@ -1,4 +1,4 @@
-mod shortcuts_inhibit;
+mod host;
 pub mod udev;
 pub mod winit;
 

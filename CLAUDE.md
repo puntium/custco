@@ -11,6 +11,10 @@ A custom Wayland compositor/shell in Rust, built with Smithay.
 - Only record what the user decided or said they want. Agent-made decisions never go in this file, including implementation choices, defaults, and recommendations the user hasn't explicitly adopted.
 - If it's unclear whether the user decided something, leave it out or ask.
 
+## follow-ups/
+
+`follow-ups/` holds one Markdown file per piece of future work the user has asked to keep track of: what the problem is, what a fix would involve, and when to do it. Add a file there when the user asks for something to be written up for later, and read the relevant one before starting on that work.
+
 ## Development
 
 - All dev dependencies and the toolchain come from `flake.nix`. Run commands inside the dev shell with `nix develop`, or `nix develop -c <command>` for a single command. To add a dependency, add it to the flake rather than installing it another way.

@@ -67,6 +67,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - The config file can list programs to start when custco starts, with niri's `spawn-at-startup` key.
 - Two-finger dragging always moves the window along with the fingers, whether or not the user has natural scrolling on. There is no case where it moves the opposite way.
 - Every touchpad uses libinput's clickfinger click method, hardcoded rather than configured.
+- A nested custco learns which way the host's scrolling goes from the host itself, through the standard `wl_pointer.axis_relative_direction` event, rather than a custom protocol. Root custco sends that event to its clients.
 - Experiment: a window moved against a side edge of the screen squeezes up against it. No part of it goes off that edge. The further it's pushed, the narrower it gets, and it grows taller to keep its overall pixel area.
 - Only the left and right edges of the screen squeeze windows, not the top and bottom.
 - A window growing taller from a squeeze doesn't grow off the top or bottom of the screen.
@@ -77,6 +78,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - `INTENTS.md` stores all of the user's decisions and the things they said they want, including a log of changes.
 - `CLAUDE.md` indicates this.
 - No agent-made decisions go in `INTENTS.md`.
+- `follow-ups/` holds a Markdown file per piece of future work to keep track of, starting with replacing winit in nested mode. `CLAUDE.md` describes it.
 
 ## Change log
 
@@ -143,3 +145,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked that two-finger dragging always move the window along with the fingers, natural scrolling or not, with no case where it goes the opposite way.
 - Reported that click-and-drag on the touchpad mostly fails with custco as the root compositor, while tap-and-drag works, unlike in niri.
 - Asked for clickfinger mode to be hardcoded for any touchpad custco sees.
+- Asked whether a custom protocol could tell a nested custco the host's scroll direction, and chose the standard `wl_pointer.axis_relative_direction` event instead: root custco sends it, nested custco listens for it on its own connection to the host.
+
+### 2026-11-08
+
+- Asked for a `follow-ups/` directory for future work, described in `CLAUDE.md`, with the question of replacing winit in nested mode as its first entry.

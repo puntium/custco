@@ -10,7 +10,7 @@ use smithay::{
     utils::{Rectangle, Transform},
 };
 
-use super::{scene_elements, shortcuts_inhibit::ShortcutsInhibit, Backend, BACKGROUND};
+use super::{host::Host, scene_elements, Backend, BACKGROUND};
 use crate::{config::Config, state::State};
 
 const REFRESH_MILLIHERTZ: i32 = 60_000;
@@ -24,7 +24,7 @@ pub fn start(
     let (graphics, winit_events) = winit::init()?;
     let size = graphics.window_size();
     let scale = graphics.scale_factor();
-    let mut shortcuts_inhibit = ShortcutsInhibit::new(graphics.window());
+    let mut host = Host::new(graphics.window());
     let mut state = State::new(
         event_loop,
         display,
@@ -64,8 +64,9 @@ pub fn start(
     event_loop
         .handle()
         .insert_source(winit_events, move |event, _, state| {
-            if let Some(inhibit) = &mut shortcuts_inhibit {
-                inhibit.dispatch();
+            if let Some(host) = &mut host {
+                host.dispatch();
+                state.host_scroll_direction = host.scroll_direction();
             }
             match event {
                 WinitEvent::Resized { size, scale_factor } => {

@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use smithay::{
-    backend::input::AxisSource,
+    backend::input::{AxisRelativeDirection, AxisSource},
     desktop::Window,
     utils::{Logical, Point, SERIAL_COUNTER},
 };
@@ -53,11 +53,25 @@ pub fn moves_windows(source: AxisSource) -> bool {
     matches!(source, AxisSource::Finger | AxisSource::Continuous)
 }
 
+/// A scroll amount as the fingers moved, undoing natural scrolling where it turned it around.
+fn along_fingers(amount: f64, direction: AxisRelativeDirection) -> f64 {
+    match direction {
+        AxisRelativeDirection::Identical => amount,
+        AxisRelativeDirection::Inverted => -amount,
+    }
+}
+
 impl State {
     /// Handles a touchpad scroll event, returning whether it moved a window rather than being
     /// for the client under the pointer. `amounts` are horizontal then vertical, and a scroll
-    /// ends when both are zero.
-    pub fn scroll_move(&mut self, amounts: [f64; 2], time: u32) -> bool {
+    /// ends when both are zero. `directions` say, for each axis, whether the amount goes along
+    /// with the fingers or natural scrolling has turned it around.
+    pub fn scroll_move(
+        &mut self,
+        amounts: [f64; 2],
+        directions: [AxisRelativeDirection; 2],
+        time: u32,
+    ) -> bool {
         let now = Instant::now();
         let ended = amounts == [0.0, 0.0];
         if self
@@ -76,15 +90,9 @@ impl State {
         let moved = match scroll.target {
             Target::Move(_) => {
                 // The window goes along with the fingers, whichever way the content in one
-                // would scroll. Scroll amounts follow the fingers unless natural scrolling
-                // turns them around: as the root compositor custco set that itself, and
-                // nested it takes the config to say what the host does.
-                let along_fingers = if self.config.touchpad.natural_scroll {
-                    -1.0
-                } else {
-                    1.0
-                };
-                let delta = Point::from((amounts[0] * along_fingers, amounts[1] * along_fingers));
+                // would scroll.
+                let [x, y] = [0, 1].map(|axis| along_fingers(amounts[axis], directions[axis]));
+                let delta = Point::from((x, y));
                 self.drag_by_scroll(delta, time);
                 true
             }
