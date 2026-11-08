@@ -32,7 +32,7 @@ use smithay::{
             self,
             control::{connector, crtc, ModeTypeFlags},
         },
-        input::{Device as InputDevice, DeviceCapability, Libinput},
+        input::{ClickMethod, Device as InputDevice, DeviceCapability, Libinput},
         rustix::fs::OFlags,
         wayland_server::{backend::GlobalId, Display},
     },
@@ -206,9 +206,11 @@ impl State {
     fn track_input_device(&mut self, event: &mut InputEvent<LibinputInputBackend>) {
         match event {
             InputEvent::DeviceAdded { device } => {
-                // Touchpads come with tapping turned off.
+                // Touchpads come with tapping turned off, and most default to button areas,
+                // where a click low on the pad swallows the drag that follows it.
                 if device.config_tap_finger_count() > 0 {
                     let _ = device.config_tap_set_enabled(true);
+                    let _ = device.config_click_set_method(ClickMethod::Clickfinger);
                     if device.config_scroll_has_natural_scroll() {
                         let natural = self.config.touchpad.natural_scroll;
                         let _ = device.config_scroll_set_natural_scroll_enabled(natural);

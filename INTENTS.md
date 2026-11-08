@@ -66,6 +66,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - The config file is KDL.
 - The config file can list programs to start when custco starts, with niri's `spawn-at-startup` key.
 - Two-finger dragging always moves the window along with the fingers, whether or not the user has natural scrolling on. There is no case where it moves the opposite way.
+- Every touchpad uses libinput's clickfinger click method, hardcoded rather than configured.
 - Experiment: a window moved against a side edge of the screen squeezes up against it. No part of it goes off that edge. The further it's pushed, the narrower it gets, and it grows taller to keep its overall pixel area.
 - Only the left and right edges of the screen squeeze windows, not the top and bottom.
 - A window growing taller from a squeeze doesn't grow off the top or bottom of the screen.
@@ -140,3 +141,5 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - The user decided custco gets a KDL config file like niri's, starting with `spawn-at-startup`.
 - Reported that two-finger window dragging goes backwards as the root compositor, and asked for it to be corrected to the direction it had nested.
 - Asked that two-finger dragging always move the window along with the fingers, natural scrolling or not, with no case where it goes the opposite way.
+- Reported that click-and-drag on the touchpad mostly fails with custco as the root compositor, while tap-and-drag works, unlike in niri.
+- Asked for clickfinger mode to be hardcoded for any touchpad custco sees.
