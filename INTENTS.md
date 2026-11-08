@@ -83,6 +83,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - When a reload succeeds and custco is the root compositor, custco pops up a notification saying so. Nested, it doesn't.
 - Two-finger dragging always moves the window along with the fingers, whether or not the user has natural scrolling on. There is no case where it moves the opposite way.
 - Every touchpad uses libinput's clickfinger click method, hardcoded rather than configured.
+- The config file can set a custom touchpad scroll factor per app, because apps use different scroll multipliers and that makes scrolling feel inconsistent from one app to the next.
 - A nested custco learns which way the host's scrolling goes from the host itself, through the standard `wl_pointer.axis_relative_direction` event, rather than a custom protocol. Root custco sends that event to its clients.
 - The keyboard's xkb settings come from systemd-localed, the ones `localectl set-x11-keymap` sets, the way niri does it, so the user's Caps Lock to Ctrl remap works with custco as the root compositor.
 - Experiment: a window moved against a side edge of the screen squeezes up against it. No part of it goes off that edge. The further it's pushed, the narrower it gets, and it grows taller to keep its overall pixel area.
@@ -196,3 +197,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for a convention for follow-ups that have already been implemented, and adopted the one proposed: done follow-ups move to `follow-ups/done/` with a done status, a note of what shipped and what was left out, and the original write-up kept.
 - Asked for Super plus two-finger scrolling to move a window from anywhere on it, in addition to two-finger scrolling from the title bar.
 - Asked for Super plus click-dragging to move a window from anywhere on it too.
+- Asked for custom touchpad scroll factors per app in the config file, to even out the different multipliers apps use, and asked what the most stable way to identify an app is.

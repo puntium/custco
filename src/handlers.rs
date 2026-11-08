@@ -215,6 +215,19 @@ impl XdgShellHandler for State {
         self.focus_window(&window, SERIAL_COUNTER.next_serial());
     }
 
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        // Logged so there's a way to find out what to put in `scroll-factor app-id="..."`.
+        if let Some(window) = self.window_for_surface(surface.wl_surface()) {
+            let (title, app_id) = titlebar::toplevel_names(&window);
+            tracing::info!(
+                app_id = app_id.as_deref().unwrap_or(""),
+                process = titlebar::process_name_of(&window),
+                title,
+                "a window set its app ID"
+            );
+        }
+    }
+
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let Some(window) = self.window_for_surface(surface.wl_surface()) else {
             return;
@@ -484,6 +497,28 @@ impl State {
             .elements()
             .find(|window| window.toplevel().is_some_and(|t| t.wl_surface() == surface))
             .cloned()
+    }
+
+    /// The app ID of the window that `surface` belongs to. A surface that isn't part of a
+    /// window, like a popup menu, counts as the app of its client's first window.
+    pub fn app_id_for_surface(&self, surface: &WlSurface) -> Option<String> {
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        let window = self.window_for_surface(&root).or_else(|| {
+            let client = surface.client()?;
+            self.space
+                .elements()
+                .find(|window| {
+                    window
+                        .toplevel()
+                        .and_then(|toplevel| toplevel.wl_surface().client())
+                        .is_some_and(|owner| owner == client)
+                })
+                .cloned()
+        })?;
+        titlebar::toplevel_names(&window).1
     }
 
     fn unconstrain_popup(&self, popup: &PopupSurface) {

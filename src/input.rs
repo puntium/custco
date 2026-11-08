@@ -445,6 +445,20 @@ impl State {
             }
         }
 
+        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        // Apps disagree about how far a given amount of two-finger scrolling should go, so the
+        // config can even them out per app.
+        let factor = match source {
+            AxisSource::Finger => pointer
+                .current_focus()
+                .map(|surface| {
+                    let app_id = self.app_id_for_surface(&surface);
+                    self.config.touchpad.scroll_factor(app_id.as_deref())
+                })
+                .unwrap_or(1.0),
+            _ => 1.0,
+        };
+
         let mut frame = AxisFrame::new(event.time_msec()).source(source);
 
         for (axis, direction) in [Axis::Horizontal, Axis::Vertical]
@@ -458,7 +472,7 @@ impl State {
                 .unwrap_or_else(|| discrete.unwrap_or(0.0) * 15.0 / 120.0);
 
             if amount != 0.0 {
-                frame = frame.value(axis, amount);
+                frame = frame.value(axis, amount * factor);
                 if let Some(discrete) = discrete {
                     frame = frame.v120(axis, discrete as i32);
                 }
@@ -468,7 +482,6 @@ impl State {
             }
         }
 
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
         pointer.axis(self, frame);
         pointer.frame(self);
     }

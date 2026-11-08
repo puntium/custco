@@ -16,7 +16,7 @@ use std::{
 use kdl::{KdlDocument, KdlNode};
 use smithay::input::keyboard::{xkb, XkbConfig};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     /// Commands to run once custco is up, each a program followed by its arguments. These run
     /// at startup only, not again when the config changes.
@@ -97,10 +97,34 @@ impl Xkb {
 }
 
 /// Touchpad settings, from `input { touchpad { ... } }`.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Touchpad {
     /// Whether two-finger scrolling moves content along with the fingers.
     pub natural_scroll: bool,
+    /// How much to multiply two-finger scrolling by for particular apps, from
+    /// `scroll-factor 0.5 app-id="firefox"`, since apps disagree about how far a given amount of
+    /// scrolling should go. Each app is named by the app ID its windows give, which is meant to
+    /// match the name of its `.desktop` file.
+    pub app_scroll_factors: Vec<AppScrollFactor>,
+}
+
+impl Touchpad {
+    /// How much to multiply two-finger scrolling by for the app with `app_id`.
+    pub fn scroll_factor(&self, app_id: Option<&str>) -> f64 {
+        app_id
+            .and_then(|app_id| {
+                self.app_scroll_factors
+                    .iter()
+                    .find(|factor| factor.app_id == app_id)
+            })
+            .map_or(1.0, |factor| factor.factor)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppScrollFactor {
+    pub app_id: String,
+    pub factor: f64,
 }
 
 /// Something wrong with the config file, and the line it's on when it's on one.
@@ -326,6 +350,20 @@ fn touchpad(
         let line = line_of(text, setting.span().offset());
         let result = match setting.name().value() {
             "natural-scroll" => flag(setting).map(|on| touchpad.natural_scroll = on),
+            "scroll-factor" => app_scroll_factor(setting).and_then(|factor| {
+                if touchpad
+                    .app_scroll_factors
+                    .iter()
+                    .any(|earlier| earlier.app_id == factor.app_id)
+                {
+                    return Err(format!(
+                        "`{}` already has a scroll factor further up",
+                        factor.app_id
+                    ));
+                }
+                touchpad.app_scroll_factors.push(factor);
+                Ok(())
+            }),
             name => Err(format!(
                 "custco doesn't know `input {{ touchpad {{ {name} }} }}`"
             )),
@@ -335,6 +373,52 @@ fn touchpad(
         }
     }
     Ok(())
+}
+
+/// A scroll factor for one app, like `scroll-factor 0.5 app-id="firefox"`.
+fn app_scroll_factor(node: &KdlNode) -> Result<AppScrollFactor, String> {
+    if node.children().is_some() {
+        return Err("`scroll-factor` doesn't take a block".to_owned());
+    }
+    let mut factor = None;
+    let mut app_id = None;
+    for entry in node.entries() {
+        match entry.name().map(|name| name.value()) {
+            None if factor.is_none() => {
+                let value = entry.value();
+                let number = value
+                    .as_float()
+                    .or_else(|| value.as_integer().map(|integer| integer as f64))
+                    .ok_or_else(|| {
+                        format!("`scroll-factor` takes a number, and `{value}` isn't one")
+                    })?;
+                if !(number.is_finite() && number > 0.0) {
+                    return Err(format!(
+                        "a scroll factor has to be more than 0, and {number} isn't"
+                    ));
+                }
+                factor = Some(number);
+            }
+            Some("app-id") if app_id.is_none() => {
+                let value = entry.value().as_string().ok_or_else(|| {
+                    format!("`app-id` takes a string, and `{}` isn't one", entry.value())
+                })?;
+                app_id = Some(value.to_owned());
+            }
+            _ => {
+                return Err(
+                    "`scroll-factor` takes one number and one `app-id=\"...\"`".to_owned(),
+                )
+            }
+        }
+    }
+    match (factor, app_id) {
+        (Some(factor), Some(app_id)) => Ok(AppScrollFactor { app_id, factor }),
+        (None, _) => Err("`scroll-factor` needs a number, like `scroll-factor 0.5`".to_owned()),
+        (_, None) => Err(
+            "`scroll-factor` needs the app it's for, like `app-id=\"firefox\"`".to_owned(),
+        ),
+    }
 }
 
 /// The nodes in a block like `input { ... }`, which takes nothing but the block.
@@ -536,6 +620,45 @@ mod tests {
             !ok("input { touchpad { natural-scroll #false; } }")
                 .touchpad
                 .natural_scroll
+        );
+    }
+
+    #[test]
+    fn scroll_factors_are_per_app_and_one_by_default() {
+        let touchpad = ok(r#"
+            input {
+                touchpad {
+                    scroll-factor 0.5 app-id="firefox"
+                    scroll-factor app-id="com.mitchellh.ghostty" 2
+                }
+            }
+            "#)
+        .touchpad;
+        assert_eq!(touchpad.scroll_factor(Some("firefox")), 0.5);
+        assert_eq!(touchpad.scroll_factor(Some("com.mitchellh.ghostty")), 2.0);
+        assert_eq!(touchpad.scroll_factor(Some("Firefox")), 1.0);
+        assert_eq!(touchpad.scroll_factor(None), 1.0);
+        assert_eq!(Touchpad::default().scroll_factor(Some("firefox")), 1.0);
+    }
+
+    #[test]
+    fn bad_scroll_factors_are_listed_with_their_line() {
+        assert_eq!(
+            lines(
+                "input {\n\
+                 \x20   touchpad {\n\
+                 \x20       scroll-factor 0.5\n\
+                 \x20       scroll-factor app-id=\"a\"\n\
+                 \x20       scroll-factor 0 app-id=\"b\"\n\
+                 \x20       scroll-factor -1 app-id=\"c\"\n\
+                 \x20       scroll-factor \"fast\" app-id=\"d\"\n\
+                 \x20       scroll-factor 2 app-id=\"e\" title=\"x\"\n\
+                 \x20       scroll-factor 2 app-id=\"f\"\n\
+                 \x20       scroll-factor 3 app-id=\"f\"\n\
+                 \x20   }\n\
+                 }\n",
+            ),
+            [Some(3), Some(4), Some(5), Some(6), Some(7), Some(8), Some(10)]
         );
     }
 
