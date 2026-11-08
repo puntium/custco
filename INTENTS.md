@@ -67,6 +67,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - custco catches the brightness keys, and the config file can give a single command that carries out the change, with placeholders for the monitor's identifier and the change asked for, rather than a target level. That command works out how to change the brightness for those parameters.
 - Without a brightness command in the config file, custco changes the brightness itself through logind.
 - Eventually, custco should have built-in logic for controlling the brightness of external monitors of different types. For now, basic control is enough.
+- The first external monitor that matters is the Apple Pro Display XDR, whose brightness already works in the user's other accounts through special utilities. custco needs to replicate some of what they do.
+- Built-in external-monitor brightness is written up in `follow-ups/`.
 - Quitting custco with Ctrl+Alt+Backspace asks for confirmation when custco is the root compositor.
 - custco has a config file, similar to niri's.
 - The config file is KDL.
@@ -165,3 +167,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Chose a placeholder for the change (up or down by a step) over one for the desired level, so the command reads the current brightness itself.
 - Asked for custco to fall back to changing the brightness itself through logind when the config file gives no brightness command.
 - Said that custco should eventually have built-in brightness logic for external monitors of different types, with basic control enough for now.
+- Asked for a follow-up on built-in external-monitor brightness, noting that the Pro Display XDR already works in other accounts through special utilities, and custco needs to replicate some of that.
