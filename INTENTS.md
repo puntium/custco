@@ -46,6 +46,10 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Snapping is stateful. From the left half, Win+Up snaps to the upper left quarter. Win+Down from there returns to the whole left half, and Win+Down again snaps to the bottom left.
 - A window snapped to the left half goes back to its unsnapped position on Win+Right. Another Win+Right snaps it to the right half.
 - When custco runs nested inside another compositor, these bindings use Ctrl+Alt+Win instead of Win by itself.
+- Experiment: a window moved against a side edge of the screen squeezes up against it. No part of it goes off that edge. The further it's pushed, the narrower it gets, and it grows taller to keep its overall pixel area.
+- Only the left and right edges of the screen squeeze windows, not the top and bottom.
+- A window growing taller from a squeeze doesn't grow off the top or bottom of the screen.
+- Scrolling a window can't put its bottom edge off the bottom of the screen. A window squeezed against a side near the bottom grows upwards.
 
 ### Process
 
@@ -92,3 +96,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for two-finger scrolling that starts over a window's title bar to move the window around the screen.
 - Asked for the title bar to turn orange while a two-finger scroll is moving the window.
 - Clarified the orange title bar: it shows whether a two-finger scroll would move that window right now, not only while one is moving it.
+- Asked for an experiment where windows moved against a screen edge squeeze up against it, never going off the edge, shrinking along the push and growing perpendicular to it to keep their area.
+- Limited squeezing to the left and right edges of the screen, not the top and bottom.
+- Asked that a window growing taller from a squeeze not grow off the top or bottom of the screen.
+- Asked that scrolling a window not put its bottom edge off the bottom of the screen, so a window squeezed against a side near the bottom grows upwards.

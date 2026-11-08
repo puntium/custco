@@ -8,6 +8,7 @@ mod layers;
 mod resize;
 mod scroll_move;
 mod snap;
+mod squeeze;
 mod state;
 mod titlebar;
 

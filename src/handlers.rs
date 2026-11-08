@@ -93,6 +93,7 @@ impl CompositorHandler for State {
             if let Some(window) = self.window_for_surface(&root) {
                 window.on_commit();
                 self.apply_resize_anchor(&window);
+                self.apply_squeeze(&window);
             }
         }
 

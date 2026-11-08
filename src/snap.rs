@@ -166,6 +166,7 @@ impl State {
             return;
         };
         self.drop_resize_anchor(window);
+        self.drop_squeeze(window);
         self.space.map_element(window.clone(), target.loc, false);
         toplevel.with_pending_state(|state| state.size = Some(target.size));
         toplevel.send_pending_configure();

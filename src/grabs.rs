@@ -14,8 +14,8 @@ use smithay::{
 };
 
 use crate::{
-    layers::with_reachable_titlebar,
     resize::Resize,
+    squeeze::Squeeze,
     state::{State, WindowPart},
 };
 
@@ -23,9 +23,7 @@ use crate::{
 pub const BTN_LEFT: u32 = 0x110;
 
 enum Drag {
-    Move {
-        initial_location: Point<i32, Logical>,
-    },
+    Move(Squeeze),
     Resize(Resize),
 }
 
@@ -58,14 +56,14 @@ impl State {
     }
 
     pub fn start_move(&mut self, window: Window, start_data: GrabStartData<State>, serial: Serial) {
-        let Some(initial_location) = self.space.element_location(&window) else {
+        let Some(squeeze) = self.begin_squeeze(&window) else {
             return;
         };
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let grab = WindowGrab {
             start_data,
             window,
-            drag: Drag::Move { initial_location },
+            drag: Drag::Move(squeeze),
         };
         pointer.set_grab(self, grab, serial, Focus::Clear);
     }
@@ -106,11 +104,9 @@ impl PointerGrab<State> for WindowGrab {
 
         let delta = event.location - self.start_data.location;
         match &self.drag {
-            Drag::Move { initial_location } => {
-                let location = (initial_location.to_f64() + delta).to_i32_round();
-                let location =
-                    with_reachable_titlebar(location, data.usable_area_at(event.location));
-                data.space.map_element(self.window.clone(), location, true);
+            Drag::Move(squeeze) => {
+                let area = data.usable_area_at(event.location);
+                data.squeeze_move(&self.window, squeeze, delta, area, true);
             }
             Drag::Resize(resize) => resize.update(&self.window, delta),
         }
@@ -228,8 +224,9 @@ impl PointerGrab<State> for WindowGrab {
     }
 
     fn unset(&mut self, data: &mut State) {
-        if let Drag::Resize(_) = self.drag {
-            data.finish_resize(&self.window);
+        match self.drag {
+            Drag::Resize(_) => data.finish_resize(&self.window),
+            Drag::Move(_) => data.end_squeeze(&self.window),
         }
     }
 }

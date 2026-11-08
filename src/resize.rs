@@ -6,7 +6,7 @@ use smithay::{
     utils::{Logical, Point, Serial, Size},
     wayland::{
         compositor::with_states,
-        shell::xdg::{SurfaceCachedState, XdgToplevelSurfaceData},
+        shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData},
     },
 };
 
@@ -120,12 +120,8 @@ impl State {
         }
 
         let initial_size = window.geometry().size;
-        let (client_min, client_max) = with_states(toplevel.wl_surface(), |states| {
-            let mut cached = states.cached_state.get::<SurfaceCachedState>();
-            let current = cached.current();
-            (current.min_size, current.max_size)
-        });
-        let (min_size, mut max_size) = size_limits(client_min, client_max);
+        let (min_size, mut max_size) = window_size_limits(toplevel);
+        self.drop_squeeze(window);
 
         // The title bar rides on the top side, and has to stay out from under panels. A window
         // that's already further up than that doesn't have to shrink.
@@ -208,7 +204,7 @@ impl State {
     }
 }
 
-fn has_committed(window: &Window, serial: Serial) -> bool {
+pub fn has_committed(window: &Window, serial: Serial) -> bool {
     let Some(toplevel) = window.toplevel() else {
         return true;
     };
@@ -219,6 +215,16 @@ fn has_committed(window: &Window, serial: Serial) -> bool {
             .and_then(|data| data.lock().ok()?.current_serial)
             .is_some_and(|current| current.is_no_older_than(&serial))
     })
+}
+
+/// The smallest and largest sizes a window's client will take, with custco's own minimum.
+pub fn window_size_limits(toplevel: &ToplevelSurface) -> (Size<i32, Logical>, Size<i32, Logical>) {
+    let (client_min, client_max) = with_states(toplevel.wl_surface(), |states| {
+        let mut cached = states.cached_state.get::<SurfaceCachedState>();
+        let current = cached.current();
+        (current.min_size, current.max_size)
+    });
+    size_limits(client_min, client_max)
 }
 
 /// A client's limits with its zeroes, which mean "no limit", filled in.

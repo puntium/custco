@@ -9,8 +9,10 @@ use smithay::{
 };
 
 use crate::{
-    layers::{with_reachable_titlebar, Under},
+    layers::Under,
+    squeeze::Squeeze,
     state::{State, WindowPart},
+    titlebar::TITLEBAR_HEIGHT,
 };
 
 /// Scroll events this far apart belong to different scrolls. Touchpads say when the fingers
@@ -31,8 +33,12 @@ enum Target {
 
 struct ScrollMove {
     window: Window,
-    pointer_start: Point<f64, Logical>,
-    window_start: Point<i32, Logical>,
+    squeeze: Squeeze,
+    /// How far the scroll has moved the window, short of pushing that changes nothing.
+    travel: Point<f64, Logical>,
+    /// Where the pointer is on the frame. It goes along with the window, kept on its title
+    /// bar, so that the next scroll moves the window again however it was squeezed.
+    grab: Point<f64, Logical>,
 }
 
 impl Scroll {
@@ -59,6 +65,7 @@ impl State {
             .as_ref()
             .is_none_or(|scroll| scroll.is_over(now))
         {
+            self.end_scroll();
             self.scroll = Some(self.start_scroll());
         }
         let Some(scroll) = &mut self.scroll else {
@@ -77,14 +84,20 @@ impl State {
         };
 
         if ended {
-            self.scroll = None;
+            self.end_scroll();
         }
         moved
     }
 
     /// Any other pointer input means the scroll is over.
     pub fn end_scroll(&mut self) {
-        self.scroll = None;
+        if let Some(Scroll {
+            target: Target::Move(scroll_move),
+            ..
+        }) = self.scroll.take()
+        {
+            self.end_squeeze(&scroll_move.window);
+        }
     }
 
     /// The window that scrolling right now would move: the one a scroll under way is moving,
@@ -123,48 +136,58 @@ impl State {
         let Some(window) = self.titlebar_under_pointer() else {
             return Target::Client;
         };
-        let pointer_start = self.pointer_location();
-        let Some(window_start) = self.space.element_location(&window) else {
+        let Some(frame) = self.window_frame(&window) else {
             return Target::Client;
         };
+        let Some(squeeze) = self.begin_squeeze(&window) else {
+            return Target::Client;
+        };
+        let grab = self.pointer_location() - frame.loc.to_f64();
 
         self.focus_window(&window, SERIAL_COUNTER.next_serial());
         Target::Move(ScrollMove {
             window,
-            pointer_start,
-            window_start,
+            squeeze,
+            travel: Point::default(),
+            grab,
         })
     }
 
-    /// Moves the pointer by `delta` and brings the window along, as a drag would.
+    /// Moves the window by `delta`, as a drag would, and the pointer along with it.
     fn drag_by_scroll(&mut self, delta: Point<f64, Logical>, time: u32) {
-        let Some(Scroll {
-            target: Target::Move(scroll_move),
-            ..
-        }) = &self.scroll
-        else {
+        // Squeezing needs the state mutably, so the scroll is set aside meanwhile.
+        let Some(mut scroll) = self.scroll.take() else {
             return;
         };
-        let (window, pointer_start, window_start) = (
-            scroll_move.window.clone(),
-            scroll_move.pointer_start,
-            scroll_move.window_start,
-        );
+        let Target::Move(scroll_move) = &mut scroll.target else {
+            self.scroll = Some(scroll);
+            return;
+        };
+        let window = scroll_move.window.clone();
 
         // The window may have closed since the scroll started.
         if self.space.element_location(&window).is_none() {
-            self.scroll = None;
             return;
         }
-        let current = self.pointer_location();
-        let Some(target) = self.constrain_pointer(current, current + delta) else {
-            return;
-        };
 
         self.forget_snap(&window);
-        let location = (window_start.to_f64() + (target - pointer_start)).to_i32_round();
-        let location = with_reachable_titlebar(location, self.usable_area_at(target));
-        self.space.map_element(window, location, false);
-        self.move_pointer(target, time);
+        let area = self.usable_area_at(self.pointer_location());
+        let (travel, frame) = self.squeeze_move(
+            &window,
+            &scroll_move.squeeze,
+            scroll_move.travel + delta,
+            area,
+            false,
+        );
+        scroll_move.travel = travel;
+
+        let grab = scroll_move.grab;
+        let pointer = frame.loc.to_f64()
+            + Point::from((
+                grab.x.clamp(0.0, f64::from(frame.size.w - 1)),
+                grab.y.clamp(0.0, f64::from(TITLEBAR_HEIGHT - 1)),
+            ));
+        self.scroll = Some(scroll);
+        self.move_pointer(pointer, time);
     }
 }
