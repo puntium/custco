@@ -10,7 +10,7 @@ use smithay::{
     },
 };
 
-use crate::{state::State, titlebar};
+use crate::{fullscreen, state::State, titlebar};
 
 /// Smallest size for windows that don't ask for one, so a title bar always has room.
 const MIN_SIZE: (i32, i32) = (96, 48);
@@ -115,7 +115,7 @@ impl State {
     pub fn begin_resize(&mut self, window: &Window, edge: ResizeEdge) -> Option<Resize> {
         let toplevel = window.toplevel()?;
         let location = self.space.element_location(window)?;
-        if edge == ResizeEdge::None {
+        if edge == ResizeEdge::None || fullscreen::is_fullscreen(window) {
             return None;
         }
 

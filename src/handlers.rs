@@ -70,7 +70,7 @@ use smithay::{
 };
 
 use crate::{
-    layers, snap,
+    fullscreen, layers, snap,
     state::{ClientState, State},
     titlebar,
 };
@@ -103,6 +103,7 @@ impl CompositorHandler for State {
                 window.on_commit();
                 self.apply_resize_anchor(&window);
                 self.apply_squeeze(&window);
+                self.apply_fullscreen(&window);
             }
         }
 
@@ -233,6 +234,7 @@ impl XdgShellHandler for State {
             return;
         };
         self.space.unmap_elem(&window);
+        self.forget_minimized(&window);
         self.focus_topmost_window(SERIAL_COUNTER.next_serial());
     }
 
@@ -276,7 +278,9 @@ impl XdgShellHandler for State {
         let Some(window) = self.window_for_surface(surface.wl_surface()) else {
             return;
         };
-        if snap::is_maximized(&window) {
+        // Neither fullscreen nor minimized windows have anywhere to maximize to.
+        let stays = fullscreen::is_fullscreen(&window) || self.is_minimized(&window);
+        if snap::is_maximized(&window) || stays {
             // The protocol wants a configure in answer, even when nothing changes.
             if surface.is_initial_configure_sent() {
                 surface.send_configure();
@@ -290,10 +294,50 @@ impl XdgShellHandler for State {
         let Some(window) = self.window_for_surface(surface.wl_surface()) else {
             return;
         };
-        if snap::is_maximized(&window) {
+        let stays = fullscreen::is_fullscreen(&window) || self.is_minimized(&window);
+        if snap::is_maximized(&window) && !stays {
             self.toggle_maximize(&window);
         } else if surface.is_initial_configure_sent() {
             surface.send_configure();
+        }
+    }
+
+    /// Fullscreen only ever happens at a client's asking. It goes on the output the client
+    /// names, or else the one the window is mostly on.
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, output: Option<WlOutput>) {
+        let Some(window) = self.window_for_surface(surface.wl_surface()) else {
+            return;
+        };
+        let output = output
+            .as_ref()
+            .and_then(Output::from_resource)
+            .filter(|output| self.space.output_geometry(output).is_some())
+            .or_else(|| self.output_of_window(&window).cloned())
+            .or_else(|| self.output_at(self.pointer_location()).cloned());
+        match output {
+            Some(output) => self.fullscreen(&window, output),
+            None if surface.is_initial_configure_sent() => {
+                surface.send_configure();
+            }
+            None => {}
+        }
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        let Some(window) = self.window_for_surface(surface.wl_surface()) else {
+            return;
+        };
+        if fullscreen::is_fullscreen(&window) {
+            self.unfullscreen(&window);
+        } else if surface.is_initial_configure_sent() {
+            surface.send_configure();
+        }
+    }
+
+    /// The window switcher brings minimized windows back.
+    fn minimize_request(&mut self, surface: ToplevelSurface) {
+        if let Some(window) = self.window_for_surface(surface.wl_surface()) {
+            self.minimize(&window);
         }
     }
 
@@ -492,9 +536,11 @@ impl KeyboardShortcutsInhibitHandler for State {
 }
 
 impl State {
+    /// The window, shown or minimized, whose toplevel `surface` is.
     pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
         self.space
             .elements()
+            .chain(self.minimized_windows())
             .find(|window| window.toplevel().is_some_and(|t| t.wl_surface() == surface))
             .cloned()
     }

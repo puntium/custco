@@ -28,8 +28,8 @@ use smithay::{
 use crate::{
     config::Touchpad,
     fade::{self, FadeProgram, Faded},
-    handles,
-    layers::{ABOVE_WINDOWS, BELOW_WINDOWS},
+    fullscreen, handles,
+    layers::BELOW_WINDOWS,
     reload::ConfigNotice,
     state::State,
     switcher::{SwitcherPainter, SwitcherView},
@@ -215,111 +215,136 @@ pub fn scene_elements(
             Err(error) => tracing::error!(?error, "failed to draw the window switcher"),
         }
     }
-    elements.extend(layer_elements(renderer, output, &ABOVE_WINDOWS, scale));
+    elements.extend(layer_elements(renderer, output, &[Layer::Overlay], scale));
     let origin = geometry.map_or_else(Point::default, |geometry| geometry.loc);
+    let output_size = geometry.map(|geometry| geometry.size);
     let now = Instant::now();
 
-    for window in draw_order(space, marks).into_iter().rev() {
-        let Some(location) = space.element_location(window) else {
-            continue;
-        };
-        let geometry = window.geometry();
-        if geometry.size.w <= 0 || geometry.size.h <= 0 {
-            continue;
-        }
+    let mut push_window =
+        |elements: &mut Vec<Element>, renderer: &mut GlesRenderer, window: &Window| {
+            let Some(location) = space.element_location(window) else {
+                return;
+            };
+            let geometry = window.geometry();
+            if geometry.size.w <= 0 || geometry.size.h <= 0 {
+                return;
+            }
 
-        // Mid-transition, the window is drawn where it's passing through instead, stretched
-        // to fit there.
-        let shown = transition::shown_rect(window, now).map(|rect| {
-            let rect = rect.to_i32_round::<i32>();
-            let size = (rect.size.w.max(1), rect.size.h.max(1)).into();
-            Rectangle::<i32, Logical>::new(rect.loc, size)
-        });
-        let shown = shown.unwrap_or(Rectangle::new(location, geometry.size));
-        let location = shown.loc - origin;
-        let stretch = Scale::from((
-            f64::from(shown.size.w) / f64::from(geometry.size.w),
-            f64::from(shown.size.h) / f64::from(geometry.size.h),
-        ));
+            // Mid-transition, the window is drawn where it's passing through instead, stretched
+            // to fit there.
+            let shown = transition::shown_rect(window, now).map(|rect| {
+                let rect = rect.to_i32_round::<i32>();
+                let size = (rect.size.w.max(1), rect.size.h.max(1)).into();
+                Rectangle::<i32, Logical>::new(rect.loc, size)
+            });
+            let shown = shown.unwrap_or(Rectangle::new(location, geometry.size));
+            let location = shown.loc - origin;
+            let stretch = Scale::from((
+                f64::from(shown.size.w) / f64::from(geometry.size.w),
+                f64::from(shown.size.h) / f64::from(geometry.size.h),
+            ));
 
-        // While the switcher is up, everything but the chosen window is faded, title bar
-        // included.
-        let fade = marks
-            .fades
-            .iter()
-            .find(|(faded, _)| faded == window)
-            .map_or(0.0, |(_, amount)| *amount);
-        let faded = |element: Element| {
-            if fade > 0.0 {
-                Element::Faded(Faded::new(element, fade, &painters.fade, marks.time))
+            // While the switcher is up, everything but the chosen window is faded, title bar
+            // included.
+            let fade = marks
+                .fades
+                .iter()
+                .find(|(faded, _)| faded == window)
+                .map_or(0.0, |(_, amount)| *amount);
+            let faded = |element: Element| {
+                if fade > 0.0 {
+                    Element::Faded(Faded::new(element, fade, &painters.fade, marks.time))
+                } else {
+                    element
+                }
+            };
+
+            let corner: Point<i32, _> = location.to_physical_precise_round(scale);
+            let surface_origin = corner - geometry.loc.to_physical_precise_round(scale);
+            let surfaces = AsRenderElements::<GlesRenderer>::render_elements::<
+                WaylandSurfaceRenderElement<GlesRenderer>,
+            >(window, renderer, surface_origin, scale.into(), 1.0);
+            if shown.size == geometry.size {
+                elements.extend(
+                    surfaces
+                        .into_iter()
+                        .map(|surface| faded(Element::from(surface))),
+                );
             } else {
-                element
+                elements.extend(surfaces.into_iter().map(|surface| {
+                    let stretched = RescaleRenderElement::from_element(surface, corner, stretch);
+                    faded(Element::from(stretched))
+                }));
+            }
+
+            // Windows that draw their own title bars get none of custco's decorations, only the
+            // resize targets around them.
+            let decorated = titlebar::has_titlebar(window);
+            let bar_height = if decorated {
+                titlebar::TITLEBAR_HEIGHT
+            } else {
+                0
+            };
+            let bar_location = location - Point::from((0, bar_height));
+            if decorated {
+                let look = if marks.scroll_movable.as_ref() == Some(window) {
+                    Look::ScrollMovable
+                } else if is_activated(window) {
+                    Look::Focused
+                } else {
+                    Look::Unfocused
+                };
+                let close = match &marks.close_button {
+                    Some((pointed_at, close)) if pointed_at == window => *close,
+                    _ => CloseButton::Idle,
+                };
+                match painters.titlebar.element(
+                    renderer,
+                    window,
+                    Rectangle::new(bar_location, (shown.size.w, bar_height).into()),
+                    look,
+                    close,
+                    scale,
+                ) {
+                    Ok(element) => elements.push(faded(element.into())),
+                    Err(error) => tracing::error!(?error, "failed to draw a title bar"),
+                }
+            }
+
+            let frame = Rectangle::new(
+                bar_location,
+                (shown.size.w, shown.size.h + bar_height).into(),
+            );
+            let outline = if decorated {
+                titlebar::outline_elements(window, frame, scale, fade::outline_alpha(fade))
+            } else {
+                Vec::new()
+            };
+            elements.extend(
+                handles::elements(window, frame, scale)
+                    .into_iter()
+                    .chain(outline)
+                    .map(Element::from),
+            );
+
+            // Behind a fullscreen window, the whole output is black.
+            if let Some(backdrop) = output_size.and_then(|size| {
+                fullscreen::backdrop_element(window, output, size, scale, fade::outline_alpha(fade))
+            }) {
+                elements.push(backdrop.into());
             }
         };
 
-        let corner: Point<i32, _> = location.to_physical_precise_round(scale);
-        let surface_origin = corner - geometry.loc.to_physical_precise_round(scale);
-        let surfaces = AsRenderElements::<GlesRenderer>::render_elements::<
-            WaylandSurfaceRenderElement<GlesRenderer>,
-        >(window, renderer, surface_origin, scale.into(), 1.0);
-        if shown.size == geometry.size {
-            elements.extend(surfaces.into_iter().map(|surface| faded(Element::from(surface))));
-        } else {
-            elements.extend(surfaces.into_iter().map(|surface| {
-                let stretched = RescaleRenderElement::from_element(surface, corner, stretch);
-                faded(Element::from(stretched))
-            }));
-        }
-
-        // Windows that draw their own title bars get none of custco's decorations, only the
-        // resize targets around them.
-        let decorated = titlebar::has_titlebar(window);
-        let bar_height = if decorated {
-            titlebar::TITLEBAR_HEIGHT
-        } else {
-            0
-        };
-        let bar_location = location - Point::from((0, bar_height));
-        if decorated {
-            let look = if marks.scroll_movable.as_ref() == Some(window) {
-                Look::ScrollMovable
-            } else if is_activated(window) {
-                Look::Focused
-            } else {
-                Look::Unfocused
-            };
-            let close = match &marks.close_button {
-                Some((pointed_at, close)) if pointed_at == window => *close,
-                _ => CloseButton::Idle,
-            };
-            match painters.titlebar.element(
-                renderer,
-                window,
-                Rectangle::new(bar_location, (shown.size.w, bar_height).into()),
-                look,
-                close,
-                scale,
-            ) {
-                Ok(element) => elements.push(faded(element.into())),
-                Err(error) => tracing::error!(?error, "failed to draw a title bar"),
-            }
-        }
-
-        let frame = Rectangle::new(
-            bar_location,
-            (shown.size.w, shown.size.h + bar_height).into(),
-        );
-        let outline = if decorated {
-            titlebar::outline_elements(window, frame, scale, fade::outline_alpha(fade))
-        } else {
-            Vec::new()
-        };
-        elements.extend(
-            handles::elements(window, frame, scale)
-                .into_iter()
-                .chain(outline)
-                .map(Element::from),
-        );
+    // A fullscreen window, and whatever is stacked above it, goes over the top layer.
+    let order = draw_order(space, marks);
+    let cover = fullscreen::cover_start(order.iter().copied(), output).unwrap_or(order.len());
+    let (under_panels, over_panels) = order.split_at(cover);
+    for window in over_panels.iter().rev() {
+        push_window(&mut elements, renderer, window);
+    }
+    elements.extend(layer_elements(renderer, output, &[Layer::Top], scale));
+    for window in under_panels.iter().rev() {
+        push_window(&mut elements, renderer, window);
     }
 
     elements.extend(layer_elements(renderer, output, &BELOW_WINDOWS, scale));

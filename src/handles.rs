@@ -12,6 +12,7 @@ use smithay::{
 };
 
 use crate::{
+    fullscreen,
     layers::{is_above_windows, Under},
     resize::{touches_bottom, touches_left, touches_right, touches_top},
     state::{State, WindowPart},
@@ -320,6 +321,17 @@ impl State {
         // one of them is always at least as close, and ties go to the window on top.
         let mut best: Option<(Window, ResizeEdge, f64)> = None;
         for window in self.space.elements().rev() {
+            // A fullscreen window has no targets, and covers whatever's under it.
+            if let Some(output) = fullscreen::output_of(window) {
+                let covers = self
+                    .space
+                    .output_geometry(&output)
+                    .is_some_and(|geometry| geometry.to_f64().contains(pos));
+                if covers {
+                    break;
+                }
+                continue;
+            }
             let Some(frame) = self.window_frame(window) else {
                 continue;
             };

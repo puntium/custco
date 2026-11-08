@@ -1,8 +1,44 @@
 # Maximize and fullscreen
 
-Status: idea, not started. Asked for 2026-11-08.
+Status: done 2026-11-08. Asked for 2026-11-08.
 
-## The problem
+## What shipped
+
+Maximize had mostly landed already, before this was written up, in c8ba0b7: double-clicking
+a title bar maximizes with a glide, keeping the 10px snap margin and the title bar, and
+clients' maximize and unmaximize requests work. This work added the rest.
+
+- **Win+Up** maximizes an unsnapped window, and Win+Down puts it back (`next_place` in
+  `src/snap.rs`). Going into or out of maximized from the keyboard glides like the double
+  click does.
+- **Fullscreen**, only ever at a client's asking, with no custco shortcut. It lives in
+  `src/fullscreen.rs`. The window covers the output the client names (or the one it's
+  mostly on) with no title bar, resize targets, dragging or scroll-moving, over a black
+  backdrop, centred when it doesn't fill the output. It's drawn and hit-tested above the top
+  layer and below the overlay, along with anything stacked above it (`scene_elements` in
+  `src/backend/mod.rs`, `State::under` in `src/layers.rs`). Entering sets the snap aside and
+  leaving restores it, so a maximized or snapped window goes back to that (`set_snap_aside`
+  and `restore_set_aside` in `src/snap.rs`). Both ways glide. Fullscreen windows refit when
+  their output changes size and leave fullscreen when it goes away.
+- **Minimize** hides the window by taking it out of the space (`src/minimize.rs`). The
+  Alt+Tab switcher lists minimized windows after the rest, and choosing one brings it back
+  where it was, focused.
+- custco advertises fullscreen, maximize and minimize as its `wm_capabilities`, and no
+  longer the window menu, which it doesn't have (`State::new` in `src/state.rs`).
+- Maximize and unmaximize requests from a fullscreen or minimized window are answered with a
+  configure and otherwise ignored.
+
+## Left out
+
+- Dragging a maximized window still behaves as before: it stops being maximized but keeps
+  its size, rather than going back to its old size first.
+- While the switcher's cursor is on a minimized window, there's no window to show, only its
+  icon in the strip.
+- mpv couldn't be tested, since it needs `wp_viewporter`. That's `follow-ups/viewporter.md`.
+
+## The write-up before the work
+
+### The problem
 
 custco doesn't handle maximize or fullscreen at all. `XdgShellHandler` in
 `src/handlers.rs` leaves Smithay's defaults in place: `maximize_request` and
@@ -22,7 +58,7 @@ Pieces that help:
   fullscreen window has to go over the top layer but under overlay, which needs a change
   there.
 
-## What a fix would involve
+### What a fix would involve
 
 - Implement the five requests. Set `Maximized` or `Fullscreen` in the toplevel's pending
   state, set the size, remember the previous frame, send the configure. On un-requests,
@@ -44,7 +80,7 @@ Pieces that help:
 Things for the user to decide: the keybindings, whether maximize keeps the title bar and
 margin, and whether to do minimize now.
 
-## When
+### When
 
 Soon. It's the only item here that's a correctness gap rather than a new feature:
 clients ask for these today and get nothing.

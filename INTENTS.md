@@ -47,6 +47,9 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Windows can be dragged around.
 - Double-clicking a window's title bar maximizes it, with a transition animation.
 - Maximized windows keep the same 10px margin from the screen edges as snapped windows.
+- Win+Up maximizes an unsnapped window, with the same transition animation as double-clicking the title bar.
+- Fullscreen is only ever app-driven, with no custco shortcut for it.
+- An app asking to minimize itself hides the window, and Alt+Tab brings it back.
 - Two-finger scrolling that starts with the mouse over a window's title bar moves the window around the screen.
 - Holding Super while two-finger scrolling moves the window under the mouse from anywhere on it, in addition to scrolling from the title bar.
 - Holding Super while click-dragging moves the window under the mouse from anywhere on it.
@@ -104,7 +107,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - `CLAUDE.md` indicates this.
 - No agent-made decisions go in `INTENTS.md`.
 - `follow-ups/` holds a Markdown file per piece of future work to keep track of. `CLAUDE.md` describes it.
-- Future work to keep track of in `follow-ups/`: replacing winit in nested mode, custom acceleration curves per input device, saved layouts, better visuals for the resize handles, adjustable screen splits, maximize and fullscreen, a window list, and built-in brightness for external monitors. Alt+Tab and config file reloading were there too, and are done.
+- Future work to keep track of in `follow-ups/`: replacing winit in nested mode, custom acceleration curves per input device, saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, built-in brightness for external monitors, and support for the wp_viewporter protocol. Alt+Tab, config file reloading, and maximize and fullscreen were there too, and are done.
 - When a follow-up has been implemented, its file moves to `follow-ups/done/`, its status line says when and in which commit, it gets a "What shipped" and a "Left out" section with the original write-up kept below, and anything left out that's still wanted gets its own follow-up. `CLAUDE.md` describes this.
 
 ## Change log
@@ -198,3 +201,6 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for Super plus two-finger scrolling to move a window from anywhere on it, in addition to two-finger scrolling from the title bar.
 - Asked for Super plus click-dragging to move a window from anywhere on it too.
 - Asked for custom touchpad scroll factors per app in the config file, to even out the different multipliers apps use, and asked what the most stable way to identify an app is.
+- Started on maximize and fullscreen. Chose Win+Up to maximize an unsnapped window, no shortcut for fullscreen so that it's only app-driven, and for minimize requests to hide the window with Alt+Tab bringing it back.
+- Asked for a follow-up on supporting the wp_viewporter protocol, which mpv needs to open a window.
+- Asked for maximizing and unmaximizing with Win+arrows to glide like the double click does.

@@ -42,13 +42,17 @@ pub fn is_above_windows(layer: &LayerSurface) -> bool {
 }
 
 impl State {
-    /// Finds what's at `pos`, in the order the scene is drawn.
+    /// Finds what's at `pos`, in the order the scene is drawn. A fullscreen window, and what's
+    /// stacked above it, comes over the top layer but under the overlay.
     pub fn under(&self, pos: Point<f64, Logical>) -> Option<Under> {
-        self.layer_under(&ABOVE_WINDOWS, pos)
-            .or_else(|| {
-                self.window_under(pos)
-                    .map(|(window, part)| Under::Window(window, part))
-            })
+        let window_under = |over_panels| {
+            self.window_under(pos, over_panels)
+                .map(|(window, part)| Under::Window(window, part))
+        };
+        self.layer_under(&[Layer::Overlay], pos)
+            .or_else(|| window_under(true))
+            .or_else(|| self.layer_under(&[Layer::Top], pos))
+            .or_else(|| window_under(false))
             .or_else(|| self.layer_under(&BELOW_WINDOWS, pos))
     }
 

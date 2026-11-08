@@ -18,7 +18,7 @@ use smithay::{
     output::Output,
     reexports::{
         calloop::{channel, generic::Generic, EventLoop, Interest, LoopSignal, Mode, PostAction},
-        wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
+        wayland_protocols::xdg::shell::server::xdg_toplevel::{self, ResizeEdge},
         wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode as KdeDecorationMode,
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
@@ -50,10 +50,11 @@ use crate::{
     brightness::{self, Backlight},
     config::{Config, Xkb},
     fade::FadeProgram,
-    handles,
+    fullscreen, handles,
     input::TitlebarPress,
     layers::Under,
     locale1,
+    minimize::Minimized,
     scroll_move::Scroll,
     switcher::{Switcher, SwitcherPainter},
     titlebar::{self, CloseButton, TitlebarPainter, TITLEBAR_HEIGHT},
@@ -79,6 +80,8 @@ pub enum WindowPart {
     Titlebar,
     CloseButton,
     ResizeHandle(ResizeEdge),
+    /// The black around a fullscreen window that doesn't fill its output.
+    Backdrop,
 }
 
 pub struct State {
@@ -96,6 +99,8 @@ pub struct State {
     pub painters: Painters,
     /// The window switcher, while Alt+Tab has it up.
     pub switcher: Option<Switcher>,
+    /// Windows that are minimized, the most recently minimized last.
+    pub minimized: Vec<Minimized>,
     pub active_resize: Option<(Window, ResizeEdge)>,
     /// The edge a click would start resizing, or that's being resized.
     pub resize_edge_in_reach: Option<ResizeEdge>,
@@ -199,6 +204,7 @@ impl State {
                 fade,
             },
             switcher: None,
+            minimized: Vec::new(),
             active_resize: None,
             resize_edge_in_reach: None,
             handles_updated: std::time::Instant::now(),
@@ -216,7 +222,15 @@ impl State {
             windows_opened: 0,
 
             compositor_state: CompositorState::new::<Self>(&dh),
-            xdg_shell_state: XdgShellState::new::<Self>(&dh),
+            // No window menu, which Smithay's default would offer.
+            xdg_shell_state: XdgShellState::new_with_capabilities::<Self>(
+                &dh,
+                [
+                    xdg_toplevel::WmCapabilities::Fullscreen,
+                    xdg_toplevel::WmCapabilities::Maximize,
+                    xdg_toplevel::WmCapabilities::Minimize,
+                ],
+            ),
             shm_state: ShmState::new::<Self>(&dh, vec![]),
             seat_state,
             data_device_state: DataDeviceState::new::<Self>(&dh),
@@ -282,9 +296,25 @@ impl State {
         ))
     }
 
-    /// Finds the topmost window at `pos`, and which part of it is there.
-    pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(Window, WindowPart)> {
-        self.space.elements().rev().find_map(|window| {
+    /// Finds the topmost window at `pos`, and which part of it is there, among the windows
+    /// drawn over panels at `pos` or those drawn under them. Over panels are a fullscreen window
+    /// and anything stacked above it, on its output.
+    pub fn window_under(
+        &self,
+        pos: Point<f64, Logical>,
+        over_panels: bool,
+    ) -> Option<(Window, WindowPart)> {
+        let cover = self
+            .output_at(pos)
+            .and_then(|output| fullscreen::cover_start(self.space.elements(), output));
+        let range = match (cover, over_panels) {
+            (Some(start), true) => start..self.space.elements().len(),
+            (None, true) => 0..0,
+            (cover, false) => 0..cover.unwrap_or(self.space.elements().len()),
+        };
+        let windows = self.space.elements().enumerate().rev();
+        let mut windows = windows.filter(|(index, _)| range.contains(index));
+        windows.find_map(|(_, window)| {
             let location = self.space.element_location(window)?;
             let surface_origin = location - window.geometry().loc;
 
@@ -294,6 +324,15 @@ impl State {
                 let surface_loc = (surface_loc + surface_origin).to_f64();
                 let hit = WindowPart::Surface((surface, surface_loc));
                 return Some((window.clone(), hit));
+            }
+
+            // A fullscreen window has nothing around it but its backdrop.
+            if let Some(output) = fullscreen::output_of(window) {
+                let geometry = self.space.output_geometry(&output)?;
+                return geometry
+                    .to_f64()
+                    .contains(pos)
+                    .then(|| (window.clone(), WindowPart::Backdrop));
             }
 
             let frame = self.window_frame(window)?;
@@ -437,23 +476,27 @@ impl State {
         // With no outputs at all there's nowhere to rescue anything to, until one comes back.
         if self.space.outputs().next().is_some() {
             self.rescue_pointer();
+            self.refit_fullscreen_windows();
             self.rescue_windows();
         }
     }
 
     /// Brings windows left behind by an output that's gone back to where they can be reached.
     fn rescue_windows(&mut self) {
-        let stranded: Vec<Window> = self
-            .space
-            .elements()
-            .filter(|window| !self.is_on_an_output(window))
-            .cloned()
-            .collect();
+        let stranded: Vec<Window> = self.space.elements().cloned().collect();
         for window in stranded {
-            self.forget_snap(&window);
-            let location = self.next_window_location();
-            self.space.map_element(window, location, false);
+            self.rescue_window(&window);
         }
+    }
+
+    /// Brings `window` back to where it can be reached, if it's off every output.
+    pub fn rescue_window(&mut self, window: &Window) {
+        if self.is_on_an_output(window) {
+            return;
+        }
+        self.forget_snap(window);
+        let location = self.next_window_location();
+        self.space.map_element(window.clone(), location, false);
     }
 
     fn is_on_an_output(&self, window: &Window) -> bool {

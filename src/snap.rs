@@ -3,10 +3,10 @@ use std::cell::RefCell;
 use smithay::{
     desktop::Window,
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
-    utils::{Logical, Point, Rectangle, Serial},
+    utils::{Logical, Rectangle, Serial},
 };
 
-use crate::{layers::with_reachable_titlebar, state::State, titlebar};
+use crate::{fullscreen, layers::with_reachable_titlebar, state::State, titlebar};
 
 /// The gap around snapped windows, and between them.
 const MARGIN: i32 = 10;
@@ -102,8 +102,9 @@ enum Place {
     Maximized,
 }
 
-/// Where a window goes from `place`, with `None` being its unsnapped place. A maximized window
-/// snaps to a half as an unsnapped one would, and Down puts it back.
+/// Where a window goes from `place`, with `None` being its unsnapped place. Up maximizes an
+/// unsnapped window, and Down puts it back. A maximized window snaps to a half as an unsnapped
+/// one would.
 fn next_place(place: Option<Place>, direction: Direction) -> Option<Place> {
     match place {
         Some(Place::Slot(slot)) => next_slot(Some(slot), direction).map(Place::Slot),
@@ -112,6 +113,7 @@ fn next_place(place: Option<Place>, direction: Direction) -> Option<Place> {
             Direction::Down => None,
             Direction::Left | Direction::Right => next_slot(None, direction).map(Place::Slot),
         },
+        None if direction == Direction::Up => Some(Place::Maximized),
         None => next_slot(None, direction).map(Place::Slot),
     }
 }
@@ -124,6 +126,9 @@ struct Snapped {
 }
 
 type WindowSnap = RefCell<Option<Snapped>>;
+
+/// A window's snap, set aside while it's fullscreen, to go back to afterwards.
+pub struct SetAside(Option<Snapped>);
 
 fn snap_of(window: &Window) -> &WindowSnap {
     window.user_data().insert_if_missing(WindowSnap::default);
@@ -150,6 +155,9 @@ impl State {
         let Some(location) = self.space.element_location(&window) else {
             return;
         };
+        if fullscreen::is_fullscreen(&window) {
+            return;
+        }
         // Clients can't be configured until they've had their first configure.
         if !window
             .toplevel()
@@ -160,8 +168,16 @@ impl State {
 
         let place = snap_of(&window).borrow().map(|snapped| snapped.place);
         let next = next_place(place, direction);
-        if next != place {
-            self.move_to_place(&window, location, next);
+        if next == place {
+            return;
+        }
+        let from = self.current_rect(&window);
+        let here = Rectangle::new(location, window.geometry().size);
+        let (target, serial) = self.move_to_place(&window, here, next);
+        // Maximizing and unmaximizing glide, as they do from a double click.
+        let maximizing = place == Some(Place::Maximized) || next == Some(Place::Maximized);
+        if let Some(from) = from.filter(|_| maximizing && !target.size.is_empty()) {
+            self.start_transition(&window, from, target, serial);
         }
     }
 
@@ -181,7 +197,8 @@ impl State {
         } else {
             Some(Place::Maximized)
         };
-        let (target, serial) = self.move_to_place(window, location, next);
+        let here = Rectangle::new(location, window.geometry().size);
+        let (target, serial) = self.move_to_place(window, here, next);
         // Going back to a size the client never had, because it started out maximized, leaves
         // the size to the client, which there's no knowing ahead.
         if let Some(from) = from.filter(|_| shown && !target.size.is_empty()) {
@@ -189,20 +206,17 @@ impl State {
         }
     }
 
-    /// Puts `window`, which is at `location`, in `place`, and returns where it went and the
-    /// configure asking for its new size.
+    /// Puts `window` in `place`, and returns where it went and the configure asking for its
+    /// new size. `here` is where the window is unsnapped, if it isn't snapped now.
     fn move_to_place(
         &mut self,
         window: &Window,
-        location: Point<i32, Logical>,
+        here: Rectangle<i32, Logical>,
         place: Option<Place>,
     ) -> (Rectangle<i32, Logical>, Option<Serial>) {
         let snapped = *snap_of(window).borrow();
         let area = self.usable_area_of(window);
-        let unsnapped = snapped.map_or_else(
-            || Rectangle::new(location, window.geometry().size),
-            |snapped| snapped.unsnapped,
-        );
+        let unsnapped = snapped.map_or(here, |snapped| snapped.unsnapped);
         let titlebar = titlebar::height(window);
         let target = match place {
             Some(Place::Slot(slot)) => surface_area(slot.frame(area), titlebar),
@@ -216,6 +230,24 @@ impl State {
         *snap_of(window).borrow_mut() = place.map(|place| Snapped { place, unsnapped });
         let maximized = place == Some(Place::Maximized);
         (target, self.place_window(window, target, maximized))
+    }
+
+    /// Takes `window`'s snap away, without telling the client, for it to go fullscreen.
+    pub fn set_snap_aside(&mut self, window: &Window) -> SetAside {
+        SetAside(snap_of(window).borrow_mut().take())
+    }
+
+    /// Puts `window` back in the place it had before its snap was set aside, which was `here`
+    /// if it wasn't snapped, and returns where it went and the configure asking for its size.
+    pub fn restore_set_aside(
+        &mut self,
+        window: &Window,
+        set_aside: SetAside,
+        here: Rectangle<i32, Logical>,
+    ) -> (Rectangle<i32, Logical>, Option<Serial>) {
+        let place = set_aside.0.map(|snapped| snapped.place);
+        *snap_of(window).borrow_mut() = set_aside.0;
+        self.move_to_place(window, here, place)
     }
 
     /// Makes a snapped or maximized window's current place its unsnapped one.
@@ -340,6 +372,19 @@ mod tests {
         assert_eq!(next_slot(BOTTOM_LEFT, Down), BOTTOM_LEFT);
         assert_eq!(next_slot(LEFT, Left), LEFT);
         assert_eq!(next_slot(RIGHT, Right), RIGHT);
+    }
+
+    #[test]
+    fn up_maximizes_unsnapped_windows_and_down_puts_them_back() {
+        assert_eq!(next_place(None, Up), Some(Place::Maximized));
+        assert_eq!(next_place(Some(Place::Maximized), Down), None);
+        assert_eq!(next_place(None, Down), None);
+    }
+
+    #[test]
+    fn up_still_steps_through_a_side() {
+        let left = LEFT.map(Place::Slot);
+        assert_eq!(next_place(left, Up), TOP_LEFT.map(Place::Slot));
     }
 
     #[test]

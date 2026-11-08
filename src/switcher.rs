@@ -1,6 +1,7 @@
 //! The window switcher. Alt+Tab steps through the windows from the most recently used, with
 //! a strip of their icons across the screen and every window but the chosen one faded, and
-//! letting go of Alt lands on the chosen one.
+//! letting go of Alt lands on the chosen one. Minimized windows come after the rest, and
+//! landing on one brings it back.
 
 use std::{collections::HashMap, time::Instant};
 
@@ -70,7 +71,13 @@ impl State {
     pub fn switch_window(&mut self, backwards: bool) {
         if self.switcher.is_none() {
             // Focusing a window raises it, so top to bottom is most recently used first.
-            let windows: Vec<Window> = self.space.elements().rev().cloned().collect();
+            let windows: Vec<Window> = self
+                .space
+                .elements()
+                .rev()
+                .chain(self.minimized_windows())
+                .cloned()
+                .collect();
             if windows.is_empty() {
                 return;
             }
@@ -97,7 +104,11 @@ impl State {
         self.prune_switcher();
         if let Some(switcher) = self.switcher.take() {
             let window = switcher.windows[switcher.cursor].clone();
-            self.focus_window(&window, SERIAL_COUNTER.next_serial());
+            if self.is_minimized(&window) {
+                self.unminimize(&window);
+            } else {
+                self.focus_window(&window, SERIAL_COUNTER.next_serial());
+            }
         }
     }
 
@@ -113,9 +124,11 @@ impl State {
         };
         let chosen = switcher.windows[switcher.cursor].clone();
         let space = &self.space;
-        switcher
-            .windows
-            .retain(|window| space.elements().any(|element| element == window));
+        let minimized = &self.minimized;
+        switcher.windows.retain(|window| {
+            space.elements().any(|element| element == window)
+                || minimized.iter().any(|m| m.window == *window)
+        });
         if switcher.windows.is_empty() {
             self.switcher = None;
             return;

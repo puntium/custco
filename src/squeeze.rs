@@ -10,6 +10,7 @@ use smithay::{
 };
 
 use crate::{
+    fullscreen,
     resize::{has_committed, window_size_limits},
     state::State,
     titlebar,
@@ -53,6 +54,10 @@ fn placement_of(window: &Window) -> &WindowPlacement {
 impl State {
     /// Sets up a move of `window`, which can then squeeze it.
     pub fn begin_squeeze(&mut self, window: &Window) -> Option<Squeeze> {
+        // A fullscreen window stays put.
+        if fullscreen::is_fullscreen(window) {
+            return None;
+        }
         let frame = self.window_frame(window)?;
         self.drop_resize_anchor(window);
 
