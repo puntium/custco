@@ -113,7 +113,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - `INTENTS.md` stores all of the user's decisions and the things they said they want, including a log of changes, and no agent-made decisions. `CLAUDE.md` indicates this.
 - `follow-ups/` holds a Markdown file per piece of future work to keep track of. When one has been implemented, its file moves to `follow-ups/done/`, its status line says when and in which commit, it gets a "What shipped" and a "Left out" section with the original write-up kept below, and anything left out that's still wanted gets its own follow-up. `CLAUDE.md` describes all this.
-- Open follow-ups: replacing winit in nested mode, saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, and built-in brightness for external monitors.
+- Open follow-ups: replacing winit in nested mode, saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, built-in brightness for external monitors, and screen capture.
 - Done follow-ups: Alt+Tab, config file reloading, maximize and fullscreen, custom acceleration curves per input device, and support for the wp_viewporter protocol.
 
 ## Change log
@@ -213,3 +213,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for moving a window, both squeezing it against a side and moving it to the bottom edge, to keep the same margin as snapping and maximizing, and for that margin to be set in the config file.
 - Asked for the wp_viewporter follow-up to be implemented.
 - Asked for a consolidation pass on `INTENTS.md`: Current intents regrouped by topic with overlapping entries merged, and the change log's repeated 2026-11-07 headings merged into one, with nothing the user asked for dropped.
+- Asked for a follow-up on supporting a screen capture protocol.
