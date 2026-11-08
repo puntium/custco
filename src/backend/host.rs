@@ -5,6 +5,8 @@
 //! Winit speaks neither, so this opens a second wayland-client connection on winit's own
 //! display, with its own event queue, and names winit's surface where a request needs one.
 
+use std::mem::ManuallyDrop;
+
 use smithay::{
     backend::input::AxisRelativeDirection,
     reexports::winit::{
@@ -33,9 +35,13 @@ use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
 const SCROLL_DIRECTION_SEAT_VERSION: u32 = 9;
 
 /// The connection to the host.
+///
+/// It's never dropped. Its objects live on winit's display, and when custco exits, winit's
+/// side is torn down before this, so destroying them then would touch a freed display. The
+/// connection lasts as long as custco does anyway, so the operating system cleans it up.
 pub struct Host {
-    queue: EventQueue<Listener>,
-    listener: Listener,
+    queue: ManuallyDrop<EventQueue<Listener>>,
+    listener: ManuallyDrop<Listener>,
 }
 
 /// What the host has said.
@@ -71,8 +77,8 @@ impl Host {
             _ => return Err("the window has no Wayland surface".into()),
         };
 
-        // SAFETY: winit owns the display and keeps it connected for as long as the window
-        // exists, and custco's window lives until custco exits.
+        // SAFETY: winit owns the display and keeps it connected while custco runs. Teardown at
+        // exit is the exception, which is why a `Host` is never dropped.
         let backend = unsafe { Backend::from_foreign_display(display.as_ptr().cast()) };
         let connection = Connection::from_backend(backend);
         let (globals, mut queue) =
@@ -105,7 +111,10 @@ impl Host {
         queue
             .roundtrip(&mut listener)
             .map_err(|error| error.to_string())?;
-        Ok(Self { queue, listener })
+        Ok(Self {
+            queue: ManuallyDrop::new(queue),
+            listener: ManuallyDrop::new(listener),
+        })
     }
 
     /// Handles what the host has sent. Winit reads it off the socket along with its own events,
