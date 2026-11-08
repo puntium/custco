@@ -17,7 +17,7 @@ use smithay::{
     },
     output::Output,
     reexports::{
-        calloop::{generic::Generic, EventLoop, Interest, LoopSignal, Mode, PostAction},
+        calloop::{channel, generic::Generic, EventLoop, Interest, LoopSignal, Mode, PostAction},
         wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
         wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode as KdeDecorationMode,
         wayland_server::{
@@ -47,9 +47,10 @@ use smithay::{
 
 use crate::{
     backend::Backend,
-    config::Config,
+    config::{Config, Xkb},
     handles,
     layers::Under,
+    locale1,
     scroll_move::Scroll,
     titlebar::{self, CloseButton, TitlebarPainter, TITLEBAR_HEIGHT},
 };
@@ -104,6 +105,8 @@ pub struct State {
     /// When Ctrl+Alt+Backspace was last pressed as the root compositor, which asks to press it
     /// again to quit.
     pub quit_requested: Option<std::time::Instant>,
+    /// What systemd-localed last said the keymap is, when the config file leaves it to localed.
+    xkb_from_locale1: Option<Xkb>,
     windows_opened: i32,
 
     pub compositor_state: CompositorState,
@@ -133,8 +136,28 @@ impl State {
 
         let mut seat_state = SeatState::new();
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");
-        seat.add_keyboard(Default::default(), 200, 25)
-            .expect("default keymap should compile");
+        let xkb = &config.keyboard.xkb;
+        if seat.add_keyboard(xkb.to_xkb_config(), 200, 25).is_err() {
+            tracing::warn!(
+                ?xkb,
+                "the config file's xkb settings don't make a keymap, so ignoring them"
+            );
+            seat.add_keyboard(Default::default(), 200, 25)
+                .expect("default keymap should compile");
+        }
+        if *xkb == Xkb::default() {
+            // Nothing in the config file, so follow systemd-localed, as niri does.
+            let (sender, receiver) = channel::channel();
+            event_loop
+                .handle()
+                .insert_source(receiver, |event, _, state: &mut Self| {
+                    if let channel::Event::Msg(xkb) = event {
+                        state.on_locale1_xkb(xkb);
+                    }
+                })
+                .expect("the event loop takes a channel");
+            locale1::watch(sender);
+        }
         seat.add_pointer();
 
         let (dmabuf_state, dmabuf_global) = init_dmabuf(&dh, backend.renderer());
@@ -161,6 +184,7 @@ impl State {
             host_scroll_direction: None,
             close_pressed: None,
             quit_requested: None,
+            xkb_from_locale1: None,
             windows_opened: 0,
 
             compositor_state: CompositorState::new::<Self>(&dh),
@@ -178,6 +202,26 @@ impl State {
             _output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(&dh),
             _xdg_decoration_state: XdgDecorationState::new::<Self>(&dh),
         }
+    }
+
+    /// Switches to the keymap systemd-localed has, which is only called when the config file
+    /// doesn't choose one.
+    fn on_locale1_xkb(&mut self, xkb: Xkb) {
+        // The keyboard starts out on the default keymap, so the first word from localed counts
+        // as a change only if it differs from that.
+        let before = self.xkb_from_locale1.take().unwrap_or_default();
+        if xkb != before {
+            let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+            match keyboard.set_xkb_config(self, xkb.to_xkb_config()) {
+                Ok(()) => tracing::info!(?xkb, "now using the keymap from systemd-localed"),
+                Err(error) => tracing::warn!(
+                    ?error,
+                    ?xkb,
+                    "systemd-localed's settings don't make a keymap, so the keymap is unchanged"
+                ),
+            }
+        }
+        self.xkb_from_locale1 = Some(xkb);
     }
 
     /// The cursor to show, which says so when a click would start a resize, whatever the

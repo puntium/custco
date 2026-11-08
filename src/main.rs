@@ -6,6 +6,7 @@ mod handlers;
 mod handles;
 mod input;
 mod layers;
+mod locale1;
 mod resize;
 mod scroll_move;
 mod snap;

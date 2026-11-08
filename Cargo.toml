@@ -13,6 +13,7 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 xcursor = "0.3"
+zbus = "5"
 
 [dependencies.smithay]
 version = "0.7"

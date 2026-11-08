@@ -7,12 +7,44 @@
 use std::{fs, io::ErrorKind, path::PathBuf};
 
 use kdl::{KdlDocument, KdlNode};
+use smithay::input::keyboard::XkbConfig;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Config {
     /// Commands to run once custco is up, each a program followed by its arguments.
     pub spawn_at_startup: Vec<Vec<String>>,
+    pub keyboard: Keyboard,
     pub touchpad: Touchpad,
+}
+
+/// Keyboard settings, from `input { keyboard { ... } }`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Keyboard {
+    pub xkb: Xkb,
+}
+
+/// The keymap, as xkeyboard-config(7) names, from `input { keyboard { xkb { ... } } }`. Left
+/// empty, as niri's is, the settings come from systemd-localed instead, which is what
+/// `localectl set-x11-keymap` sets.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Xkb {
+    pub rules: String,
+    pub model: String,
+    pub layout: String,
+    pub variant: String,
+    pub options: Option<String>,
+}
+
+impl Xkb {
+    pub fn to_xkb_config(&self) -> XkbConfig<'_> {
+        XkbConfig {
+            rules: &self.rules,
+            model: &self.model,
+            layout: &self.layout,
+            variant: &self.variant,
+            options: self.options.clone(),
+        }
+    }
 }
 
 /// Touchpad settings, from `input { touchpad { ... } }`.
@@ -110,9 +142,57 @@ fn input(
     for section in children(node)? {
         let line = line_of(text, section.span().offset());
         let result = match section.name().value() {
+            "keyboard" => keyboard(section, text, &mut config.keyboard, problems),
             "touchpad" => touchpad(section, text, &mut config.touchpad, problems),
             name => Err(format!(
                 "custco doesn't know `input {{ {name} }}`, so it's left out"
+            )),
+        };
+        if let Err(problem) = result {
+            problems.push(format!("{line}: {problem}"));
+        }
+    }
+    Ok(())
+}
+
+fn keyboard(
+    node: &KdlNode,
+    text: &str,
+    keyboard: &mut Keyboard,
+    problems: &mut Vec<String>,
+) -> Result<(), String> {
+    for setting in children(node)? {
+        let line = line_of(text, setting.span().offset());
+        let result = match setting.name().value() {
+            "xkb" => xkb(setting, text, &mut keyboard.xkb, problems),
+            name => Err(format!(
+                "custco doesn't know `input {{ keyboard {{ {name} }} }}`, so it's left out"
+            )),
+        };
+        if let Err(problem) = result {
+            problems.push(format!("{line}: {problem}"));
+        }
+    }
+    Ok(())
+}
+
+fn xkb(
+    node: &KdlNode,
+    text: &str,
+    xkb: &mut Xkb,
+    problems: &mut Vec<String>,
+) -> Result<(), String> {
+    for setting in children(node)? {
+        let line = line_of(text, setting.span().offset());
+        let result = match setting.name().value() {
+            "rules" => string(setting).map(|value| xkb.rules = value),
+            "model" => string(setting).map(|value| xkb.model = value),
+            "layout" => string(setting).map(|value| xkb.layout = value),
+            "variant" => string(setting).map(|value| xkb.variant = value),
+            "options" => string(setting).map(|value| xkb.options = Some(value)),
+            name => Err(format!(
+                "custco doesn't know `input {{ keyboard {{ xkb {{ {name} }} }} }}`, so it's \
+                 left out"
             )),
         };
         if let Err(problem) = result {
@@ -172,6 +252,27 @@ fn flag(node: &KdlNode) -> Result<bool, String> {
         }),
         _ => Err(format!(
             "`{name}` takes at most one of true or false, so it's left out"
+        )),
+    }
+}
+
+/// A setting that takes one string, like `layout "us"`.
+fn string(node: &KdlNode) -> Result<String, String> {
+    let name = node.name().value();
+    if node.children().is_some() {
+        return Err(format!("`{name}` doesn't take a block, so it's left out"));
+    }
+    match node.entries() {
+        [entry] if entry.name().is_none() => {
+            entry.value().as_string().map(str::to_owned).ok_or_else(|| {
+                format!(
+                    "`{name}` takes a string, and `{}` isn't one, so it's left out",
+                    entry.value()
+                )
+            })
+        }
+        _ => Err(format!(
+            "`{name}` takes exactly one string, so it's left out"
         )),
     }
 }
@@ -326,6 +427,66 @@ mod tests {
             .map(|problem| problem.split(':').next().unwrap())
             .collect();
         assert_eq!(lines, ["3", "4", "7", "9"]);
+    }
+
+    #[test]
+    fn xkb_settings_read_as_niri_has_them() {
+        let (config, problems) = parse(
+            r#"
+            input {
+                keyboard {
+                    xkb {
+                        layout "us,ru"
+                        model "pc104"
+                        options "grp:win_space_toggle,ctrl:nocaps"
+                    }
+                }
+            }
+            "#,
+        );
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(
+            config.keyboard.xkb,
+            Xkb {
+                rules: String::new(),
+                model: "pc104".to_owned(),
+                layout: "us,ru".to_owned(),
+                variant: String::new(),
+                options: Some("grp:win_space_toggle,ctrl:nocaps".to_owned()),
+            }
+        );
+    }
+
+    #[test]
+    fn an_empty_xkb_block_is_the_default_so_localed_is_asked() {
+        let (config, problems) = parse("input { keyboard { xkb { } } }");
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(config.keyboard.xkb, Xkb::default());
+    }
+
+    #[test]
+    fn bad_xkb_settings_are_left_out_with_their_line() {
+        let (config, problems) = parse(
+            "input {\n\
+             \x20   keyboard {\n\
+             \x20       xkb {\n\
+             \x20           layout 3\n\
+             \x20           options \"a\" \"b\"\n\
+             \x20           file \"x.xkb\"\n\
+             \x20           variant \"intl\"\n\
+             \x20       }\n\
+             \x20       numlock\n\
+             \x20   }\n\
+             }\n",
+        );
+        assert_eq!(config.keyboard.xkb.variant, "intl");
+        assert_eq!(config.keyboard.xkb.layout, "");
+        assert_eq!(config.keyboard.xkb.options, None);
+        let lines: Vec<_> = problems
+            .iter()
+            .map(|problem| problem.split(':').next().unwrap())
+            .collect();
+        assert_eq!(lines, ["4", "5", "6", "9"]);
     }
 
     #[test]

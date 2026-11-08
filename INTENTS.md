@@ -68,6 +68,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Two-finger dragging always moves the window along with the fingers, whether or not the user has natural scrolling on. There is no case where it moves the opposite way.
 - Every touchpad uses libinput's clickfinger click method, hardcoded rather than configured.
 - A nested custco learns which way the host's scrolling goes from the host itself, through the standard `wl_pointer.axis_relative_direction` event, rather than a custom protocol. Root custco sends that event to its clients.
+- The keyboard's xkb settings come from systemd-localed, the ones `localectl set-x11-keymap` sets, the way niri does it, so the user's Caps Lock to Ctrl remap works with custco as the root compositor.
 - Experiment: a window moved against a side edge of the screen squeezes up against it. No part of it goes off that edge. The further it's pushed, the narrower it gets, and it grows taller to keep its overall pixel area.
 - Only the left and right edges of the screen squeeze windows, not the top and bottom.
 - A window growing taller from a squeeze doesn't grow off the top or bottom of the screen.
@@ -150,3 +151,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### 2026-11-08
 
 - Asked for a `follow-ups/` directory for future work, described in `CLAUDE.md`, with the question of replacing winit in nested mode as its first entry.
+- Reported that the Caps Lock to Ctrl remap stopped working with custco as the root compositor, and asked for custco to pick the keymap up the way niri does.
