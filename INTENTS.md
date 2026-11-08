@@ -29,7 +29,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 ### Behavior
 
-- A key sequence opens a new Ghostty window. It doesn't have to be Win+Enter, because it's just for testing.
+- Win+Enter opens a new terminal window. The terminal command is set in the config file with a `terminal` option, and defaults to Ghostty.
+- Win+Space opens the system launcher. The launcher command is set in the config file with a `launcher` option, and defaults to fuzzel.
 - Windows are floating.
 - Windows have title bars.
 - Title bars should look more stylish.
@@ -152,3 +153,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - Asked for a `follow-ups/` directory for future work, described in `CLAUDE.md`, with the question of replacing winit in nested mode as its first entry.
 - Reported that the Caps Lock to Ctrl remap stopped working with custco as the root compositor, and asked for custco to pick the keymap up the way niri does.
+- Asked for a config option for the terminal command, for the terminal binding to move from Alt+Enter to Win+Enter, and for a Win+Space binding that opens a launcher set by a new config option, defaulting to fuzzel.

@@ -473,13 +473,21 @@ impl State {
         pointer.frame(self);
     }
 
+    /// Opens the config file's terminal.
     pub fn spawn_terminal(&self) {
-        // A plain `ghostty` can hand off to a running single-instance daemon, which opens the
-        // window in the host session instead of here.
-        let mut command = Command::new("ghostty");
-        command
-            .arg("--gtk-single-instance=false")
-            .env("GDK_BACKEND", "wayland");
+        self.spawn_argv(&self.config.terminal);
+    }
+
+    /// Opens the config file's launcher.
+    pub fn spawn_launcher(&self) {
+        self.spawn_argv(&self.config.launcher);
+    }
+
+    /// Runs a program and its arguments, as the config file lists them, as one of custco's
+    /// clients.
+    pub fn spawn_argv(&self, argv: &[String]) {
+        let mut command = Command::new(&argv[0]);
+        command.args(&argv[1..]);
         self.spawn(command);
     }
 

@@ -9,12 +9,32 @@ use std::{fs, io::ErrorKind, path::PathBuf};
 use kdl::{KdlDocument, KdlNode};
 use smithay::input::keyboard::XkbConfig;
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Config {
     /// Commands to run once custco is up, each a program followed by its arguments.
     pub spawn_at_startup: Vec<Vec<String>>,
+    /// The terminal that Win+Enter opens, a program followed by its arguments.
+    pub terminal: Vec<String>,
+    /// The launcher that Win+Space opens, a program followed by its arguments.
+    pub launcher: Vec<String>,
     pub keyboard: Keyboard,
     pub touchpad: Touchpad,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            spawn_at_startup: Vec::new(),
+            // A plain `ghostty` can hand off to a running single-instance daemon, which opens
+            // the window in the host session instead of here.
+            terminal: ["ghostty", "--gtk-single-instance=false"]
+                .map(str::to_owned)
+                .to_vec(),
+            launcher: vec!["fuzzel".to_owned()],
+            keyboard: Keyboard::default(),
+            touchpad: Touchpad::default(),
+        }
+    }
 }
 
 /// Keyboard settings, from `input { keyboard { ... } }`.
@@ -121,6 +141,8 @@ fn parse(text: &str) -> (Config, Vec<String>) {
             "spawn-at-startup" => {
                 command(node).map(|command| config.spawn_at_startup.push(command))
             }
+            "terminal" => command(node).map(|command| config.terminal = command),
+            "launcher" => command(node).map(|command| config.launcher = command),
             "input" => input(node, text, &mut config, &mut problems),
             name => Err(format!("custco doesn't know `{name}`, so it's left out")),
         };
@@ -351,6 +373,35 @@ mod tests {
                     .to_vec(),
             ]
         );
+    }
+
+    #[test]
+    fn the_terminal_and_launcher_are_ghostty_and_fuzzel_unless_set() {
+        let config = Config::default();
+        assert_eq!(config.terminal, ["ghostty", "--gtk-single-instance=false"]);
+        assert_eq!(config.launcher, ["fuzzel"]);
+
+        let (config, problems) = parse(
+            r#"
+            terminal "foot" "-e" "tmux"
+            launcher "wofi" "--show" "drun"
+            "#,
+        );
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(config.terminal, ["foot", "-e", "tmux"]);
+        assert_eq!(config.launcher, ["wofi", "--show", "drun"]);
+    }
+
+    #[test]
+    fn a_bad_terminal_or_launcher_leaves_the_default() {
+        let (config, problems) = parse("terminal\nlauncher 3\n");
+        assert_eq!(config.terminal, Config::default().terminal);
+        assert_eq!(config.launcher, Config::default().launcher);
+        let lines: Vec<_> = problems
+            .iter()
+            .map(|problem| problem.split(':').next().unwrap())
+            .collect();
+        assert_eq!(lines, ["1", "2"]);
     }
 
     #[test]

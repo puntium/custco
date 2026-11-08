@@ -110,9 +110,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     for argv in &state.config.spawn_at_startup {
         tracing::info!(command = ?argv, "starting a spawn-at-startup program");
-        let mut command = Command::new(&argv[0]);
-        command.args(&argv[1..]);
-        state.spawn(command);
+        state.spawn_argv(argv);
     }
 
     // This can't wait for the next frame, since there are none while on another VT.

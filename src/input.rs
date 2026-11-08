@@ -25,14 +25,20 @@ use crate::{
 enum Action {
     ToggleShortcutsInhibitor,
     OpenTerminal,
+    OpenLauncher,
     Snap(Direction),
     SwitchVt(i32),
     Quit,
 }
 
+/// Whether `modifiers` are Win on its own, the modifier for custco's own shortcuts.
+fn win_alone(modifiers: &ModifiersState) -> bool {
+    modifiers.logo && !modifiers.shift && !modifiers.ctrl && !modifiers.alt
+}
+
 /// Whether `modifiers` are the ones that move windows.
 fn moves_windows(modifiers: &ModifiersState) -> bool {
-    modifiers.logo && !modifiers.shift && !modifiers.ctrl && !modifiers.alt
+    win_alone(modifiers)
 }
 
 /// Whether this is Win+Escape, which turns the focused client's shortcuts inhibitor off and on.
@@ -138,8 +144,11 @@ impl State {
                 if inhibited {
                     return FilterResult::Forward;
                 }
-                if modifiers.alt && sym == keysyms::KEY_Return {
+                if win_alone(modifiers) && sym == keysyms::KEY_Return {
                     return FilterResult::Intercept(Action::OpenTerminal);
+                }
+                if win_alone(modifiers) && sym == keysyms::KEY_space {
+                    return FilterResult::Intercept(Action::OpenLauncher);
                 }
                 if modifiers.ctrl && modifiers.alt && sym == keysyms::KEY_BackSpace {
                     return FilterResult::Intercept(Action::Quit);
@@ -165,6 +174,7 @@ impl State {
                 }
             }
             Some(Action::OpenTerminal) => self.spawn_terminal(),
+            Some(Action::OpenLauncher) => self.spawn_launcher(),
             Some(Action::Snap(direction)) => self.snap_focused_window(direction),
             Some(Action::SwitchVt(vt)) => self.backend.change_vt(vt),
             Some(Action::Quit) => self.request_quit(),

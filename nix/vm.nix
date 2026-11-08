@@ -144,6 +144,7 @@ in
   environment.systemPackages = with pkgs; [
     adwaita-icon-theme
     foot
+    fuzzel
     ghostty
     kbd
     quickshell

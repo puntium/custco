@@ -76,6 +76,7 @@
                 --suffix PATH : ${
                   pkgs.lib.makeBinPath [
                     pkgs.dbus
+                    pkgs.fuzzel
                     pkgs.ghostty
                   ]
                 }
@@ -122,6 +123,7 @@
 
               # Test clients for the nested session
               foot
+              fuzzel
               ghostty
               quickshell
               wayland-utils
