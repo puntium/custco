@@ -1,6 +1,6 @@
 # Maximize and fullscreen
 
-Status: done 2026-11-08. Asked for 2026-11-08.
+Status: done 2026-11-08, in commit 738250d. Asked for 2026-11-08.
 
 ## What shipped
 
