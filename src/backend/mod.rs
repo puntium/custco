@@ -90,7 +90,7 @@ impl Backend {
     }
 
     /// Applies new touchpad and pointer settings to the devices there are now. Nested, the
-    /// host owns the devices, so all that's left is to say the acceleration settings do nothing.
+    /// host owns the devices, so all that's left is to say which settings do nothing.
     pub fn apply_pointer_settings(&mut self, config: &Config) {
         match self {
             Self::Session(udev) => udev.apply_pointer_settings(config),
@@ -99,6 +99,13 @@ impl Backend {
                     tracing::warn!(
                         "the config file sets pointer acceleration, which only works with \
                          custco as the root compositor. Nested, the host's settings apply"
+                    );
+                }
+                if config.sets_device_scroll_factor() {
+                    tracing::warn!(
+                        "the config file sets scroll factors for devices, which only work with \
+                         custco as the root compositor. Nested, custco can't tell the host's \
+                         devices apart"
                     );
                 }
             }

@@ -56,18 +56,42 @@ impl Default for Config {
 }
 
 impl Config {
-    /// The acceleration settings for the device called `name`: the touchpad block's, if it's a
-    /// touchpad, with those of each `device` block that names it laid over them in turn.
-    pub fn accel_for(&self, name: &str, touchpad: bool) -> Accel {
+    /// The acceleration settings for the device called `name`, with the vendor and product
+    /// `id`: the touchpad block's, if it's a touchpad, with those of each `device` block that
+    /// matches it laid over them in turn.
+    pub fn accel_for(&self, name: &str, id: Option<DeviceId>, touchpad: bool) -> Accel {
         let mut accel = if touchpad {
             self.touchpad.accel.clone().resolved()
         } else {
             Accel::default()
         };
-        for device in self.devices.iter().filter(|device| device.name == name) {
+        for device in self
+            .devices
+            .iter()
+            .filter(|device| device.matches(name, id))
+        {
             accel = accel.overlaid(&device.accel);
         }
         accel
+    }
+
+    /// How much to multiply scrolling from the device called `name`, with the vendor and
+    /// product `id`, by: the factor from the last `device` block that matches it and gives one,
+    /// or 1.
+    pub fn device_scroll_factor(&self, name: &str, id: Option<DeviceId>) -> f64 {
+        self.devices
+            .iter()
+            .rev()
+            .filter(|device| device.matches(name, id))
+            .find_map(|device| device.scroll_factor)
+            .unwrap_or(1.0)
+    }
+
+    /// Whether any `device` block sets a scroll factor.
+    pub fn sets_device_scroll_factor(&self) -> bool {
+        self.devices
+            .iter()
+            .any(|device| device.scroll_factor.is_some())
     }
 
     /// Whether anything in the config sets pointer acceleration.
@@ -157,12 +181,54 @@ pub struct AppScrollFactor {
     pub factor: f64,
 }
 
-/// Settings for one device, from `input { device "name" { ... } }`.
+/// Settings for one device, from `input { device "name" { ... } }`, or from
+/// `input { device "name" id="093a:0274" { ... } }` to tell apart devices with the same name.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Device {
     /// The name libinput and the kernel give the device, which `custco --list-devices` lists.
     pub name: String,
+    /// The vendor and product, when the block gives them. Without them, the name is enough.
+    pub id: Option<DeviceId>,
     pub accel: Accel,
+    /// How much to multiply all of the device's scrolling by, from `scroll-factor 1.5`, on top
+    /// of any factor for the app being scrolled.
+    pub scroll_factor: Option<f64>,
+}
+
+impl Device {
+    /// Whether this block is for the device called `name`, with the vendor and product `id`.
+    pub fn matches(&self, name: &str, id: Option<DeviceId>) -> bool {
+        self.name == name && self.id.is_none_or(|wanted| Some(wanted) == id)
+    }
+}
+
+/// A device's vendor and product, the USB-style IDs the kernel gives every input device,
+/// written like `093a:0274` as `custco --list-devices` lists them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceId {
+    pub vendor: u32,
+    pub product: u32,
+}
+
+impl DeviceId {
+    fn parse(text: &str) -> Option<Self> {
+        let (vendor, product) = text.split_once(':')?;
+        let hex = |part: &str| {
+            (!part.is_empty() && part.len() <= 4 && part.chars().all(|c| c.is_ascii_hexdigit()))
+                .then(|| u32::from_str_radix(part, 16).ok())
+                .flatten()
+        };
+        Some(Self {
+            vendor: hex(vendor)?,
+            product: hex(product)?,
+        })
+    }
+}
+
+impl fmt::Display for DeviceId {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{:04x}:{:04x}", self.vendor, self.product)
+    }
 }
 
 /// Pointer acceleration settings, as libinput has them. Anything left unset is libinput's
@@ -533,12 +599,7 @@ fn app_scroll_factor(node: &KdlNode) -> Result<AppScrollFactor, String> {
                     .ok_or_else(|| {
                         format!("`scroll-factor` takes a number, and `{value}` isn't one")
                     })?;
-                if !(number.is_finite() && number > 0.0) {
-                    return Err(format!(
-                        "a scroll factor has to be more than 0, and {number} isn't"
-                    ));
-                }
-                factor = Some(number);
+                factor = Some(positive_scroll_factor(number)?);
             }
             Some("app-id") if app_id.is_none() => {
                 let value = entry.value().as_string().ok_or_else(|| {
@@ -558,6 +619,16 @@ fn app_scroll_factor(node: &KdlNode) -> Result<AppScrollFactor, String> {
     }
 }
 
+fn positive_scroll_factor(factor: f64) -> Result<f64, String> {
+    if factor.is_finite() && factor > 0.0 {
+        Ok(factor)
+    } else {
+        Err(format!(
+            "a scroll factor has to be more than 0, and {factor} isn't"
+        ))
+    }
+}
+
 /// A `device "name" { ... }` block, for one device picked out by the name libinput gives it.
 fn device(
     node: &KdlNode,
@@ -565,26 +636,49 @@ fn device(
     parsed: &mut Parsed,
     problems: &mut Vec<Problem>,
 ) -> Result<(), String> {
-    let name = match node.entries() {
-        [entry] if entry.name().is_none() => entry.value().as_string().ok_or_else(|| {
-            format!(
-                "`device` takes the device's name as a string, and `{}` isn't one",
-                entry.value()
-            )
-        })?,
-        _ => {
-            return Err(
-                "`device` takes the device's name, as `custco --list-devices` lists it, and \
-                        then a block"
-                    .to_owned(),
-            )
+    let usage = "`device` takes the device's name, as `custco --list-devices` lists it, maybe \
+                 an `id=\"vendor:product\"` after it, and then a block";
+    let mut name = None;
+    let mut id = None;
+    for entry in node.entries() {
+        let value = entry.value();
+        match entry.name().map(|property| property.value()) {
+            None if name.is_none() => {
+                name = Some(value.as_string().ok_or_else(|| {
+                    format!("`device` takes the device's name as a string, and `{value}` isn't one")
+                })?);
+            }
+            Some("id") if id.is_none() => {
+                id = Some(value.as_string().and_then(DeviceId::parse).ok_or_else(|| {
+                    format!(
+                        "`id` is the vendor and product in hex, like `id=\"093a:0274\"`, and \
+                         `{value}` isn't"
+                    )
+                })?);
+            }
+            _ => return Err(usage.to_owned()),
         }
-    };
+    }
+    let name = name.ok_or(usage)?;
     let mut accel = Accel::default();
     let mut block = AccelBlock::default();
+    let mut scroll_factor = None;
     for setting in node.children().map_or(&[][..], |block| block.nodes()) {
         let line = line_of(text, setting.span().offset());
         let result = match setting.name().value() {
+            "scroll-factor" => {
+                if setting.entries().iter().any(|entry| entry.name().is_some()) {
+                    Err(
+                        "a device's `scroll-factor` takes just a number, for all its \
+                         scrolling. Factors for apps go in the `touchpad` block"
+                            .to_owned(),
+                    )
+                } else {
+                    number_setting(setting)
+                        .and_then(positive_scroll_factor)
+                        .map(|factor| scroll_factor = Some(factor))
+                }
+            }
             setting_name if setting_name.starts_with("accel-") => {
                 accel_setting(setting, line, &mut accel, &mut block, parsed)
             }
@@ -599,7 +693,9 @@ fn device(
     problems.extend(block.problem(&accel));
     parsed.config.devices.push(Device {
         name: name.to_owned(),
+        id,
         accel,
+        scroll_factor,
     });
     Ok(())
 }
@@ -1081,7 +1177,7 @@ mod tests {
     fn acceleration_is_libinputs_default_unless_set() {
         let config = ok("input { touchpad { natural-scroll; } }");
         assert_eq!(config.touchpad.accel, Accel::default());
-        assert_eq!(config.accel_for("anything", true), Accel::default());
+        assert_eq!(config.accel_for("anything", None, true), Accel::default());
         assert!(!config.sets_accel());
     }
 
@@ -1095,13 +1191,16 @@ mod tests {
                 }
             }
             "#);
-        let accel = config.accel_for("PIXA3854:00 093A:0274 Touchpad", true);
+        let accel = config.accel_for("PIXA3854:00 093A:0274 Touchpad", None, true);
         assert_eq!(accel.profile, Some(Profile::Custom));
         assert_eq!(accel.motion, curve(0.25, &[0.0, 0.05, 0.15, 0.4]));
         assert_eq!(accel.scroll, curve(1.0, &[0.0, 0.9]));
         assert_eq!(accel.fallback, None);
         // The touchpad block isn't for mice.
-        assert_eq!(config.accel_for("Some Mouse", false), Accel::default());
+        assert_eq!(
+            config.accel_for("Some Mouse", None, false),
+            Accel::default()
+        );
         assert!(config.sets_accel());
     }
 
@@ -1116,7 +1215,7 @@ mod tests {
                 }
             }
             "#);
-        let accel = config.accel_for("pad", true);
+        let accel = config.accel_for("pad", None, true);
         assert_eq!(accel.profile, Some(Profile::Adaptive));
         assert_eq!(accel.speed, Some(-0.3));
     }
@@ -1140,16 +1239,16 @@ mod tests {
                 }
             }
             "#);
-        let pad = config.accel_for("PIXA3854:00 093A:0274 Touchpad", true);
+        let pad = config.accel_for("PIXA3854:00 093A:0274 Touchpad", None, true);
         assert_eq!(pad.profile, Some(Profile::Custom));
         assert_eq!(pad.speed, Some(0.5));
         assert_eq!(pad.motion, curve(0.5, &[0.0, 0.2, 0.8]));
 
-        let other_pad = config.accel_for("Another Touchpad", true);
+        let other_pad = config.accel_for("Another Touchpad", None, true);
         assert_eq!(other_pad.profile, Some(Profile::Flat));
         assert_eq!(other_pad.motion, None);
 
-        let mouse = config.accel_for("Logitech Mouse", false);
+        let mouse = config.accel_for("Logitech Mouse", None, false);
         assert_eq!(mouse.profile, Some(Profile::Flat));
         assert_eq!(mouse.speed, Some(0.2));
     }
@@ -1167,9 +1266,119 @@ mod tests {
                 }
             }
             "#);
-        let accel = config.accel_for("pad", true);
+        let accel = config.accel_for("pad", None, true);
         assert_eq!(accel.motion, curve(0.5, &[0.0, 0.2, 0.8]));
         assert_eq!(accel.scroll, None);
+    }
+
+    #[test]
+    fn a_device_block_sets_a_scroll_factor_for_that_device() {
+        let config = ok(r#"
+            input {
+                device "Logitech Mouse" {
+                    scroll-factor 0.5
+                }
+                device "Logitech Mouse" {
+                    accel-speed 0.2
+                }
+                device "pad" {
+                    scroll-factor 2
+                    accel-profile "flat"
+                }
+                device "pad" {
+                    scroll-factor 1.5
+                }
+            }
+            "#);
+        assert_eq!(config.device_scroll_factor("Logitech Mouse", None), 0.5);
+        assert_eq!(config.device_scroll_factor("pad", None), 1.5);
+        assert_eq!(config.device_scroll_factor("Another Mouse", None), 1.0);
+        assert_eq!(
+            config.accel_for("pad", None, true).profile,
+            Some(Profile::Flat)
+        );
+        assert!(config.sets_device_scroll_factor());
+        assert!(!Config::default().sets_device_scroll_factor());
+    }
+
+    #[test]
+    fn an_id_narrows_a_device_block_to_the_device_with_that_vendor_and_product() {
+        let config = ok(r#"
+            input {
+                device "USB Optical Mouse" {
+                    scroll-factor 2
+                }
+                device "USB Optical Mouse" id="046D:c077" {
+                    scroll-factor 0.5
+                    accel-profile "flat"
+                }
+            }
+            "#);
+        let logitech = Some(DeviceId {
+            vendor: 0x046d,
+            product: 0xc077,
+        });
+        let other = Some(DeviceId {
+            vendor: 0x1bcf,
+            product: 0x0005,
+        });
+        let name = "USB Optical Mouse";
+        assert_eq!(config.device_scroll_factor(name, logitech), 0.5);
+        assert_eq!(config.device_scroll_factor(name, other), 2.0);
+        assert_eq!(config.device_scroll_factor(name, None), 2.0);
+        assert_eq!(config.device_scroll_factor("Other Mouse", logitech), 1.0);
+        assert_eq!(
+            config.accel_for(name, logitech, false).profile,
+            Some(Profile::Flat)
+        );
+        assert_eq!(config.accel_for(name, other, false).profile, None);
+    }
+
+    #[test]
+    fn bad_device_ids_are_listed_with_their_line() {
+        assert_eq!(
+            lines(
+                "input {\n\
+                 \x20   device \"a\" id=\"046d\" { scroll-factor 2; }\n\
+                 \x20   device \"a\" id=\"046d:c07g\" { scroll-factor 2; }\n\
+                 \x20   device \"a\" id=\"046d:c0777\" { scroll-factor 2; }\n\
+                 \x20   device \"a\" id=1 { scroll-factor 2; }\n\
+                 \x20   device \"a\" id=\"046d:c077\" id=\"046d:c077\" { scroll-factor 2; }\n\
+                 \x20   device \"a\" vendor=\"046d\" { scroll-factor 2; }\n\
+                 \x20   device id=\"046d:c077\" { scroll-factor 2; }\n\
+                 \x20   device \"a\" id=\"046d:c077\" { scroll-factor 2; }\n\
+                 }\n",
+            ),
+            [
+                Some(2),
+                Some(3),
+                Some(4),
+                Some(5),
+                Some(6),
+                Some(7),
+                Some(8)
+            ]
+        );
+    }
+
+    #[test]
+    fn bad_device_scroll_factors_are_listed_with_their_line() {
+        assert_eq!(
+            lines(
+                "input {\n\
+                 \x20   device \"pad\" {\n\
+                 \x20       scroll-factor 0\n\
+                 \x20       scroll-factor -1\n\
+                 \x20       scroll-factor \"fast\"\n\
+                 \x20       scroll-factor\n\
+                 \x20       scroll-factor 1 2\n\
+                 \x20       scroll-factor 2 app-id=\"firefox\"\n\
+                 \x20       scroll-factor 2\n\
+                 \x20   }\n\
+                 }\n",
+            ),
+            [Some(3), Some(4), Some(5), Some(6), Some(7), Some(8)]
+        );
     }
 
     #[test]

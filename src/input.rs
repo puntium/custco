@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisRelativeDirection, AxisSource, ButtonState, Event,
+        AbsolutePositionEvent, Axis, AxisRelativeDirection, AxisSource, ButtonState, Device, Event,
         GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent as _,
         GestureSwipeUpdateEvent as _, InputBackend, InputEvent, KeyState, KeyboardKeyEvent,
         PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
@@ -22,6 +22,7 @@ use smithay::{
 
 use crate::{
     brightness,
+    config::DeviceId,
     grabs::BTN_LEFT,
     layers::Under,
     scroll_move,
@@ -527,9 +528,21 @@ impl State {
         }
 
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        // A device can have a factor of its own. Nested, every event comes from winit's one
+        // stand-in device, so there's no telling the host's devices apart.
+        let device_factor = if self.backend.is_session() {
+            let device = event.device();
+            // Smithay gives the product first.
+            let id = device
+                .usb_id()
+                .map(|(product, vendor)| DeviceId { vendor, product });
+            self.config.device_scroll_factor(&device.name(), id)
+        } else {
+            1.0
+        };
         // Apps disagree about how far a given amount of two-finger scrolling should go, so the
         // config can even them out per app.
-        let factor = match source {
+        let app_factor = match source {
             AxisSource::Finger => pointer
                 .current_focus()
                 .map(|surface| {
@@ -539,6 +552,7 @@ impl State {
                 .unwrap_or(1.0),
             _ => 1.0,
         };
+        let factor = device_factor * app_factor;
 
         let mut frame = AxisFrame::new(event.time_msec()).source(source);
 
@@ -554,8 +568,10 @@ impl State {
 
             if amount != 0.0 {
                 frame = frame.value(axis, amount * factor);
+                // Clients that go by a wheel's clicks read v120 rather than the amount, so it
+                // takes the factor too.
                 if let Some(discrete) = discrete {
-                    frame = frame.v120(axis, discrete as i32);
+                    frame = frame.v120(axis, (discrete * device_factor).round() as i32);
                 }
             }
             if source == AxisSource::Finger && event.amount(axis) == Some(0.0) {

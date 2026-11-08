@@ -41,7 +41,12 @@ use smithay::{
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 
 use super::{scene_elements, Backend, Element, BACKGROUND};
-use crate::{accel, config::Config, cursor::Cursor, state::State};
+use crate::{
+    accel,
+    config::{Config, DeviceId},
+    cursor::Cursor,
+    state::State,
+};
 
 type Allocator = GbmAllocator<DrmDeviceFd>;
 type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
@@ -116,15 +121,23 @@ impl Udev {
             if !self
                 .pointers
                 .iter()
-                .any(|device| device.name() == named.name)
+                .any(|device| named.matches(device.name(), Some(device_id(device))))
             {
                 tracing::info!(
                     device = named.name,
+                    id = named.id.map(|id| id.to_string()),
                     "the config file has settings for a device that isn't here, so they wait \
                      until it is (`custco --list-devices` lists the names)"
                 );
             }
         }
+    }
+}
+
+fn device_id(device: &InputDevice) -> DeviceId {
+    DeviceId {
+        vendor: device.id_vendor(),
+        product: device.id_product(),
     }
 }
 
@@ -140,7 +153,7 @@ fn configure_pointer(device: &mut InputDevice, config: &Config) {
     if touchpad && device.config_scroll_has_natural_scroll() {
         let _ = device.config_scroll_set_natural_scroll_enabled(config.touchpad.natural_scroll);
     }
-    let accel = config.accel_for(device.name(), touchpad);
+    let accel = config.accel_for(device.name(), Some(device_id(device)), touchpad);
     accel::configure(device, &accel);
 }
 

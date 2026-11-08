@@ -102,6 +102,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Windows transition between the faded and normal looks as the user tabs from one to the next, rather than snapping.
 - The switcher started as a prototype to test in a nested session.
 - The config file can set a custom pointer acceleration curve, for a device picked out by name.
+- The config file can set a scroll factor per input device.
+- A device block in the config file can give the device's vendor:product ID with `id=` alongside its name, to pick it out more precisely.
 - There's a way to list the device names custco can match against, and the names stay the same across restarts.
 - On the user's own laptop touchpad, the start of a movement moves the pointer less than libinput's default, so small precise movements are easier, more like macOS.
 - Putting two fingers back down on the touchpad stops an app's kinetic scrolling, such as Chrome's, the way it does in GNOME and niri.
@@ -213,3 +215,5 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for the touchpad on their own machine to move the pointer less at the start of a movement, so small precise movements are easier, like on macOS.
 - Asked for two fingers coming back down on the touchpad to stop an app's kinetic scrolling, as GNOME and niri do, by finding out how they do it and doing the same.
 - Reported that dragging a corner grab target anywhere but the very corner gave a side resize, and asked for a drag from anywhere on the corner target to resize from the corner.
+- Asked for a scroll factor per input device in the config file.
+- Asked whether devices can be identified more precisely than by name, and chose adding the vendor:product ID as `id=` next to the name in device blocks.

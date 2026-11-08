@@ -88,7 +88,9 @@ fn property(device: &udev::Device, name: &str) -> String {
         .to_owned()
 }
 
-/// The list as it's printed, with each device as the start of a `device` block to paste.
+/// The list as it's printed, with each device as the start of a `device` block to paste. A
+/// device whose name another one shares gets its `id=` too, since the name alone would match
+/// both.
 pub fn describe(devices: &[Listed]) -> String {
     if devices.is_empty() {
         return "udev doesn't list any pointer devices.\n".to_owned();
@@ -97,24 +99,37 @@ pub fn describe(devices: &[Listed]) -> String {
         "Pointer devices, as an `input { device \"name\" { ... } }` block in the config file names \
          them:\n\n",
     );
-    let width = devices
+    let selectors: Vec<String> = devices
         .iter()
-        .map(|device| quoted(&device.name).chars().count())
+        .map(|device| {
+            let shared = devices
+                .iter()
+                .filter(|other| other.name == device.name)
+                .count()
+                > 1;
+            if shared {
+                format!("{} id={}", quoted(&device.name), quoted(&device.id))
+            } else {
+                quoted(&device.name)
+            }
+        })
+        .collect();
+    let width = selectors
+        .iter()
+        .map(|selector| selector.chars().count())
         .max()
         .unwrap_or(0);
-    for device in devices {
+    for (device, selector) in devices.iter().zip(&selectors) {
         let _ = writeln!(
             text,
-            "    device {:width$}  // {}, {}, now {}",
-            quoted(&device.name),
-            device.kind,
-            device.id,
-            device.node,
+            "    device {selector:width$}  // {}, {}, now {}",
+            device.kind, device.id, device.node,
         );
     }
     text.push_str(
         "\nThe names come from the hardware, so they're the same after a restart. The eventN \
-         nodes can change.\n",
+         nodes can change. A block can add `id=\"vendor:product\"` after the name to match only \
+         the device with those IDs.\n",
     );
     text
 }
@@ -149,6 +164,35 @@ mod tests {
         ));
         assert!(text.contains(
             "    device \"Mouse\"                           // mouse, 0002:0006, now event7\n"
+        ));
+    }
+
+    #[test]
+    fn devices_that_share_a_name_are_listed_with_their_ids() {
+        let mouse = |id: &str, node: &str| Listed {
+            name: "USB Optical Mouse".to_owned(),
+            kind: "mouse",
+            id: id.to_owned(),
+            node: node.to_owned(),
+        };
+        let text = describe(&[
+            mouse("046d:c077", "event5"),
+            mouse("1bcf:0005", "event9"),
+            Listed {
+                name: "Pad".to_owned(),
+                kind: "touchpad",
+                id: "093a:0274".to_owned(),
+                node: "event6".to_owned(),
+            },
+        ]);
+        assert!(text.contains(
+            "    device \"USB Optical Mouse\" id=\"046d:c077\"  // mouse, 046d:c077, now event5\n"
+        ));
+        assert!(text.contains(
+            "    device \"USB Optical Mouse\" id=\"1bcf:0005\"  // mouse, 1bcf:0005, now event9\n"
+        ));
+        assert!(text.contains(
+            "    device \"Pad\"                               // touchpad, 093a:0274, now event6\n"
         ));
     }
 
