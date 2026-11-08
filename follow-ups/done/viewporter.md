@@ -1,7 +1,33 @@
 # Support wp_viewporter
 
-Status: idea, not started. Raised 2026-11-08 while testing fullscreen, when mpv wouldn't
-open a window at all.
+Status: done 2026-11-08, in commit 53e0329. Raised 2026-11-08 while testing fullscreen, when
+mpv wouldn't open a window at all.
+
+## What shipped
+
+- custco offers `wp_viewporter`: a `ViewporterState` in `State` (`src/state.rs`) and
+  `delegate_viewporter!(State)` in `src/handlers.rs`. Nothing else needed changing.
+  `on_commit_buffer_handler` already validates each surface's viewport on commit, and the
+  render path takes surface sizes from Smithay's surface state, so the viewport's crop and
+  destination size apply to plain windows, `window.geometry()` and the stretched elements
+  used by transitions alike.
+- mpv is in the dev shell's test clients in `flake.nix`.
+- Tried nested, under headless sway on the GPU, with `mpv 'av://lavfi:testsrc=size=640x200'`:
+  `--vo=gpu` and `--vo=dmabuf-wayland` both open a window and play, windowed and with `--fs`.
+  With dmabuf-wayland custco does the scaling, and the 640x200 video comes out at 900x281
+  in a 900x500 window and at 1280x400 fullscreen, centred over black.
+
+Worth knowing: `--vo=dmabuf-wayland` also needs `zwp_linux_dmabuf_v1` version 4, which custco
+only offers when its EGL display has a render node. Under a host that renders without the GPU
+(sway's pixman renderer, say), custco falls back to version 3 and dmabuf-wayland won't start,
+though `--vo=gpu` still does.
+
+## Left out
+
+- Not tried as the root compositor or in the test VM, only nested.
+- Not tried with a real video file, only mpv's generated test source.
+
+## The write-up before the work
 
 ## The problem
 

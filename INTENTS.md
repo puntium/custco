@@ -117,7 +117,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - `CLAUDE.md` indicates this.
 - No agent-made decisions go in `INTENTS.md`.
 - `follow-ups/` holds a Markdown file per piece of future work to keep track of. `CLAUDE.md` describes it.
-- Future work to keep track of in `follow-ups/`: replacing winit in nested mode, saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, built-in brightness for external monitors, and support for the wp_viewporter protocol. Alt+Tab, config file reloading, maximize and fullscreen, and custom acceleration curves per input device were there too, and are done.
+- Future work to keep track of in `follow-ups/`: replacing winit in nested mode, saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, and built-in brightness for external monitors. Alt+Tab, config file reloading, maximize and fullscreen, custom acceleration curves per input device, and support for the wp_viewporter protocol were there too, and are done.
 - When a follow-up has been implemented, its file moves to `follow-ups/done/`, its status line says when and in which commit, it gets a "What shipped" and a "Left out" section with the original write-up kept below, and anything left out that's still wanted gets its own follow-up. `CLAUDE.md` describes this.
 
 ## Change log
