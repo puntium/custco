@@ -73,6 +73,10 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - custco has a config file, similar to niri's.
 - The config file is KDL.
 - The config file can list programs to start when custco starts, with niri's `spawn-at-startup` key.
+- custco notices when the config file changes and reloads it while running.
+- What the config file controls is kept relatively small, and everything it controls can be changed on the fly by a reload.
+- A changed config file is parsed and validated first, and is applied only if parsing and validation both succeed fully. Problems are reported through an appropriate error channel.
+- When a reload succeeds and custco is the root compositor, custco pops up a notification saying so. Nested, it doesn't.
 - Two-finger dragging always moves the window along with the fingers, whether or not the user has natural scrolling on. There is no case where it moves the opposite way.
 - Every touchpad uses libinput's clickfinger click method, hardcoded rather than configured.
 - A nested custco learns which way the host's scrolling goes from the host itself, through the standard `wl_pointer.axis_relative_direction` event, rather than a custom protocol. Root custco sends that event to its clients.
@@ -168,3 +172,5 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for custco to fall back to changing the brightness itself through logind when the config file gives no brightness command.
 - Said that custco should eventually have built-in brightness logic for external monitors of different types, with basic control enough for now.
 - Asked for a follow-up on built-in external-monitor brightness, noting that the Pro Display XDR already works in other accounts through special utilities, and custco needs to replicate some of that.
+- Asked for the config file to be reloaded automatically whenever it changes, with config-controlled things kept relatively small and built to be reconfigured on the fly, and a parse and validation step with an error channel before anything is applied, applying the new config only when both succeed fully.
+- Asked for a notification when the config reloads successfully, but only when custco is the root compositor.

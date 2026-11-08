@@ -26,8 +26,8 @@ pub fn watch(sender: Sender<Xkb>) {
             if let Err(error) = follow(&sender) {
                 tracing::warn!(
                     %error,
-                    "couldn't follow the keyboard settings in systemd-localed, so the keymap is \
-                     xkb's default"
+                    "couldn't follow the keyboard settings in systemd-localed, so unless the \
+                     config file sets a keymap, it's xkb's default"
                 );
             }
         })

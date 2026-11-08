@@ -34,6 +34,8 @@ use smithay::{
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 
+use crate::reload::ConfigNotice;
+
 /// Height of a title bar, in logical pixels, including the rule along its bottom.
 pub const TITLEBAR_HEIGHT: i32 = 30;
 /// Thickness of the outline around a window, and of the rules inside its title bar.
@@ -100,9 +102,13 @@ const PRESSED_SHADOW: f32 = 2.0;
 
 /// What the prompt to confirm quitting says.
 const QUIT_PROMPT: &str = "PRESS CTRL+ALT+BACKSPACE AGAIN TO QUIT";
-const QUIT_PROMPT_SIZE: f32 = 14.0;
-const QUIT_PROMPT_HEIGHT: i32 = 44;
-const QUIT_PROMPT_PADDING: f32 = 20.0;
+const SLAB_TEXT_SIZE: f32 = 14.0;
+const SLAB_HEIGHT: i32 = 44;
+const SLAB_PADDING: f32 = 20.0;
+/// Space between the config notice and the top and sides of the screen, or of any panel there.
+const NOTICE_MARGIN: i32 = 16;
+/// The config file was turned down.
+const CONFIG_PROBLEMS: Rgb = rgb(0xff8f8f);
 
 /// What a title bar shows about its window.
 #[derive(Clone, Copy, PartialEq)]
@@ -209,8 +215,34 @@ pub struct TitlebarPainter {
     shaped: HashMap<ShapeKey, Text>,
     /// One slash per bar colour and scale, drawn once and stamped all along each bar.
     slashes: HashMap<([u32; 3], i32), Stamp>,
-    /// The quit prompt, with the buffer scale it was painted at and its logical size.
-    quit_prompt: Option<(i32, Size<i32, Logical>, MemoryRenderBuffer)>,
+    /// The quit prompt, as last painted.
+    quit_prompt: Option<Slab>,
+    /// The notice about the config file, as last painted.
+    config_notice: Option<Slab>,
+}
+
+/// A line of text on a slab of colour outlined in black, like the quit prompt.
+struct Slab {
+    look: SlabLook,
+    size: Size<i32, Logical>,
+    buffer: MemoryRenderBuffer,
+}
+
+/// Everything a slab is painted from, to tell when it needs painting again.
+#[derive(Clone, PartialEq)]
+struct SlabLook {
+    text: String,
+    color: [u32; 3],
+    buffer_scale: i32,
+    /// The widest it can be, in logical pixels. Text that doesn't fit is cut short.
+    max_width: i32,
+}
+
+/// Which slab is meant.
+#[derive(Clone, Copy)]
+enum SlabSlot {
+    QuitPrompt,
+    ConfigNotice,
 }
 
 /// Text, weight, size and tracking.
@@ -228,6 +260,7 @@ impl TitlebarPainter {
             shaped: HashMap::new(),
             slashes: HashMap::new(),
             quit_prompt: None,
+            config_notice: None,
         }
     }
 
@@ -289,50 +322,89 @@ impl TitlebarPainter {
         size: Size<i32, Logical>,
         scale: f64,
     ) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
-        let buffer_scale = scale.ceil() as i32;
-        if self.quit_prompt.as_ref().map(|(s, ..)| *s) != Some(buffer_scale) {
-            let (prompt_size, buffer) = self.paint_quit_prompt(buffer_scale);
-            self.quit_prompt = Some((buffer_scale, prompt_size, buffer));
-        }
-        let (_, prompt_size, buffer) = self.quit_prompt.as_ref().expect("just painted");
-
+        let look = SlabLook {
+            text: QUIT_PROMPT.to_owned(),
+            color: SCROLL_MOVABLE.map(f32::to_bits),
+            buffer_scale: scale.ceil() as i32,
+            max_width: size.w,
+        };
+        let (prompt_size, buffer) = self.slab(SlabSlot::QuitPrompt, look);
         let location = Point::<i32, Logical>::from((
             (size.w - prompt_size.w) / 2,
             (size.h - prompt_size.h) / 2,
         ));
-        MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            location.to_physical_precise_round::<_, i32>(scale).to_f64(),
-            buffer,
-            None,
-            None,
-            None,
-            Kind::Unspecified,
-        )
+        slab_element(renderer, location, &buffer, scale)
     }
 
-    /// An orange slab outlined in black, saying to press the quit keys again.
-    fn paint_quit_prompt(&mut self, scale: i32) -> (Size<i32, Logical>, MemoryRenderBuffer) {
+    /// The notice that the config file was turned down, at the top middle of `area`, which is
+    /// the part of the output that panels leave free.
+    pub fn config_notice_element(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        notice: &ConfigNotice,
+        area: Rectangle<i32, Logical>,
+        scale: f64,
+    ) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
+        let look = SlabLook {
+            text: notice.text(),
+            color: CONFIG_PROBLEMS.map(f32::to_bits),
+            buffer_scale: scale.ceil() as i32,
+            max_width: area.size.w - 2 * NOTICE_MARGIN,
+        };
+        let (notice_size, buffer) = self.slab(SlabSlot::ConfigNotice, look);
+        let location = area.loc
+            + Point::<i32, Logical>::from(((area.size.w - notice_size.w) / 2, NOTICE_MARGIN));
+        slab_element(renderer, location, &buffer, scale)
+    }
+
+    /// The slab in `slot`, painted again only if it has to look different.
+    fn slab(&mut self, slot: SlabSlot, look: SlabLook) -> (Size<i32, Logical>, MemoryRenderBuffer) {
+        let cached = match slot {
+            SlabSlot::QuitPrompt => &self.quit_prompt,
+            SlabSlot::ConfigNotice => &self.config_notice,
+        };
+        if let Some(slab) = cached.as_ref().filter(|slab| slab.look == look) {
+            return (slab.size, slab.buffer.clone());
+        }
+        let (size, buffer) = self.paint_slab(&look);
+        let cached = match slot {
+            SlabSlot::QuitPrompt => &mut self.quit_prompt,
+            SlabSlot::ConfigNotice => &mut self.config_notice,
+        };
+        *cached = Some(Slab {
+            look,
+            size,
+            buffer: buffer.clone(),
+        });
+        (size, buffer)
+    }
+
+    /// One line of text on a slab of colour outlined in black.
+    fn paint_slab(&mut self, look: &SlabLook) -> (Size<i32, Logical>, MemoryRenderBuffer) {
+        let scale = look.buffer_scale;
         let s = scale as f32;
-        let text = self.shape(
-            QUIT_PROMPT,
-            Weight::EXTRA_BOLD,
-            QUIT_PROMPT_SIZE * s,
-            TITLE_TRACKING,
-        );
-        let padding = QUIT_PROMPT_PADDING * s;
+        let padding = SLAB_PADDING * s;
+        let ellipsis = self.shape("…", Weight::EXTRA_BOLD, SLAB_TEXT_SIZE * s, TITLE_TRACKING);
+        let text = self
+            .shape(
+                &look.text,
+                Weight::EXTRA_BOLD,
+                SLAB_TEXT_SIZE * s,
+                TITLE_TRACKING,
+            )
+            .fit(look.max_width as f32 * s - 2.0 * padding, &ellipsis);
         // Whole logical pixels wide, so the buffer's scale divides it.
         let logical_width = ((text.width() + 2.0 * padding) / s).ceil() as i32;
-        let (width, height) = (logical_width * scale, QUIT_PROMPT_HEIGHT * scale);
+        let (width, height) = (logical_width * scale, SLAB_HEIGHT * scale);
 
-        let mut canvas = Canvas::new(width, height, SCROLL_MOVABLE);
+        let mut canvas = Canvas::new(width, height, look.color.map(f32::from_bits));
         let line = OUTLINE * scale;
         canvas.fill(0, 0, width, line, INK);
         canvas.fill(0, height - line, width, height, INK);
         canvas.fill(0, 0, line, height, INK);
         canvas.fill(width - line, 0, width, height, INK);
         let left = (width as f32 - text.width()) / 2.0;
-        let baseline = (height as f32 + CAP_HEIGHT * QUIT_PROMPT_SIZE * s) / 2.0;
+        let baseline = (height as f32 + CAP_HEIGHT * SLAB_TEXT_SIZE * s) / 2.0;
         self.draw_text(&mut canvas, &text, left, baseline, 1.0);
 
         let buffer = MemoryRenderBuffer::from_slice(
@@ -343,7 +415,7 @@ impl TitlebarPainter {
             Transform::Normal,
             None,
         );
-        ((logical_width, QUIT_PROMPT_HEIGHT).into(), buffer)
+        ((logical_width, SLAB_HEIGHT).into(), buffer)
     }
 
     fn paint(&mut self, appearance: &Appearance) -> MemoryRenderBuffer {
@@ -518,6 +590,23 @@ impl TitlebarPainter {
             );
         }
     }
+}
+
+fn slab_element(
+    renderer: &mut GlesRenderer,
+    location: Point<i32, Logical>,
+    buffer: &MemoryRenderBuffer,
+    scale: f64,
+) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
+    MemoryRenderBufferRenderElement::from_buffer(
+        renderer,
+        location.to_physical_precise_round::<_, i32>(scale).to_f64(),
+        buffer,
+        None,
+        None,
+        None,
+        Kind::Unspecified,
+    )
 }
 
 /// A line of laid out glyphs, spread apart by `tracking` pixels.

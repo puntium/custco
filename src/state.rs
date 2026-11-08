@@ -108,8 +108,13 @@ pub struct State {
     pub quit_requested: Option<std::time::Instant>,
     /// Sets the backlight when the config file gives no brightness command.
     pub backlight: Backlight,
-    /// What systemd-localed last said the keymap is, when the config file leaves it to localed.
+    /// What systemd-localed last said the keymap is. It's followed whenever the config file
+    /// leaves the keymap to localed.
     xkb_from_locale1: Option<Xkb>,
+    /// The settings of the keymap the keyboard has now.
+    keymap: Xkb,
+    /// What to show about the config file, and since when.
+    pub config_notice: Option<(crate::reload::ConfigNotice, std::time::Instant)>,
     windows_opened: i32,
 
     pub compositor_state: CompositorState,
@@ -139,28 +144,31 @@ impl State {
 
         let mut seat_state = SeatState::new();
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "seat0");
-        let xkb = &config.keyboard.xkb;
-        if seat.add_keyboard(xkb.to_xkb_config(), 200, 25).is_err() {
+        // The config was validated, so its keymap compiles. Until localed has been heard from,
+        // a config that leaves the keymap to it gets xkb's default.
+        let mut keymap = config.keyboard.xkb.clone();
+        if seat.add_keyboard(keymap.to_xkb_config(), 200, 25).is_err() {
             tracing::warn!(
-                ?xkb,
-                "the config file's xkb settings don't make a keymap, so ignoring them"
+                ?keymap,
+                "the xkb settings don't make a keymap, so ignoring them"
             );
-            seat.add_keyboard(Default::default(), 200, 25)
+            keymap = Xkb::default();
+            seat.add_keyboard(keymap.to_xkb_config(), 200, 25)
                 .expect("default keymap should compile");
         }
-        if *xkb == Xkb::default() {
-            // Nothing in the config file, so follow systemd-localed, as niri does.
-            let (sender, receiver) = channel::channel();
-            event_loop
-                .handle()
-                .insert_source(receiver, |event, _, state: &mut Self| {
-                    if let channel::Event::Msg(xkb) = event {
-                        state.on_locale1_xkb(xkb);
-                    }
-                })
-                .expect("the event loop takes a channel");
-            locale1::watch(sender);
-        }
+        // Followed even while the config file sets the keymap, in case a new version of the
+        // file leaves it to localed again.
+        let (sender, receiver) = channel::channel();
+        event_loop
+            .handle()
+            .insert_source(receiver, |event, _, state: &mut Self| {
+                if let channel::Event::Msg(xkb) = event {
+                    state.xkb_from_locale1 = Some(xkb);
+                    state.refresh_keymap();
+                }
+            })
+            .expect("the event loop takes a channel");
+        locale1::watch(sender);
         seat.add_pointer();
 
         let (dmabuf_state, dmabuf_global) = init_dmabuf(&dh, backend.renderer());
@@ -189,6 +197,8 @@ impl State {
             quit_requested: None,
             backlight: Backlight::default(),
             xkb_from_locale1: None,
+            keymap,
+            config_notice: None,
             windows_opened: 0,
 
             compositor_state: CompositorState::new::<Self>(&dh),
@@ -208,24 +218,34 @@ impl State {
         }
     }
 
-    /// Switches to the keymap systemd-localed has, which is only called when the config file
-    /// doesn't choose one.
-    fn on_locale1_xkb(&mut self, xkb: Xkb) {
-        // The keyboard starts out on the default keymap, so the first word from localed counts
-        // as a change only if it differs from that.
-        let before = self.xkb_from_locale1.take().unwrap_or_default();
-        if xkb != before {
-            let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
-            match keyboard.set_xkb_config(self, xkb.to_xkb_config()) {
-                Ok(()) => tracing::info!(?xkb, "now using the keymap from systemd-localed"),
-                Err(error) => tracing::warn!(
-                    ?error,
-                    ?xkb,
-                    "systemd-localed's settings don't make a keymap, so the keymap is unchanged"
-                ),
-            }
+    /// The keymap custco should have: the config file's, or systemd-localed's when the config
+    /// file leaves it to localed, as niri does.
+    fn wanted_keymap(&self) -> Xkb {
+        let configured = &self.config.keyboard.xkb;
+        if *configured != Xkb::default() {
+            return configured.clone();
         }
-        self.xkb_from_locale1 = Some(xkb);
+        self.xkb_from_locale1.clone().unwrap_or_default()
+    }
+
+    /// Switches the keyboard to the keymap it should have, if it doesn't have it already.
+    pub fn refresh_keymap(&mut self) {
+        let wanted = self.wanted_keymap();
+        if wanted == self.keymap {
+            return;
+        }
+        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        match keyboard.set_xkb_config(self, wanted.to_xkb_config()) {
+            Ok(()) => {
+                tracing::info!(xkb = ?wanted, "switched the keymap");
+                self.keymap = wanted;
+            }
+            Err(error) => tracing::warn!(
+                ?error,
+                xkb = ?wanted,
+                "these settings don't make a keymap, so the keymap is unchanged"
+            ),
+        }
     }
 
     /// The cursor to show, which says so when a click would start a resize, whatever the

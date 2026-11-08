@@ -25,8 +25,10 @@ use smithay::{
 };
 
 use crate::{
+    config::Touchpad,
     handles,
     layers::{ABOVE_WINDOWS, BELOW_WINDOWS},
+    reload::ConfigNotice,
     state::State,
     titlebar::{self, CloseButton, Look, TitlebarPainter},
 };
@@ -72,6 +74,14 @@ impl Backend {
             udev.update_leds(leds);
         }
     }
+
+    /// Applies new touchpad settings to the touchpads there are now. Nested, the host owns the
+    /// touchpad, so there's nothing to do here.
+    pub fn apply_touchpad(&mut self, touchpad: &Touchpad) {
+        if let Self::Session(udev) = self {
+            udev.apply_touchpad(touchpad);
+        }
+    }
 }
 
 /// What custco shows about what's going on, besides the windows themselves.
@@ -82,6 +92,8 @@ pub struct Marks {
     close_button: Option<(Window, CloseButton)>,
     /// Whether to show the prompt to press Ctrl+Alt+Backspace again to quit.
     quit_prompt: bool,
+    /// What to say about the config file.
+    config_notice: Option<ConfigNotice>,
 }
 
 impl State {
@@ -91,6 +103,7 @@ impl State {
             scroll_movable: self.scroll_movable_window(),
             close_button: self.close_button_look(),
             quit_prompt: self.quit_prompt_showing(),
+            config_notice: self.config_notice_showing(),
         }
     }
 
@@ -153,6 +166,13 @@ pub fn scene_elements(
         match painter.quit_prompt_element(renderer, geometry.size, scale) {
             Ok(element) => elements.push(element.into()),
             Err(error) => tracing::error!(?error, "failed to draw the quit prompt"),
+        }
+    }
+    if let Some(notice) = &marks.config_notice {
+        let area = layer_map_for_output(output).non_exclusive_zone();
+        match painter.config_notice_element(renderer, notice, area, scale) {
+            Ok(element) => elements.push(element.into()),
+            Err(error) => tracing::error!(?error, "failed to draw the config notice"),
         }
     }
     elements.extend(layer_elements(renderer, output, &ABOVE_WINDOWS, scale));

@@ -8,6 +8,8 @@ mod handles;
 mod input;
 mod layers;
 mod locale1;
+mod notify;
+mod reload;
 mod resize;
 mod scroll_move;
 mod snap;
@@ -19,7 +21,7 @@ use std::{ffi::OsStr, process::Command};
 
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
-use crate::{config::Config, state::State};
+use crate::state::State;
 
 const USAGE: &str = "usage: custco [--session]
 
@@ -97,7 +99,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut event_loop: EventLoop<State> = EventLoop::try_new()?;
     let display: Display<State> = Display::new()?;
 
-    let config = Config::load();
+    let mut startup = reload::startup();
+    let config = std::mem::take(&mut startup.config);
     let mut state = match mode {
         Mode::Nested => backend::winit::start(&mut event_loop, display, config)?,
         Mode::Session => {
@@ -113,6 +116,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!(command = ?argv, "starting a spawn-at-startup program");
         state.spawn_argv(argv);
     }
+    state.watch_config(&event_loop.handle(), startup);
 
     // This can't wait for the next frame, since there are none while on another VT.
     event_loop.run(None, &mut state, |state| {

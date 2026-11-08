@@ -1,17 +1,25 @@
 //! The config file, `$XDG_CONFIG_HOME/custco/config.kdl`, which is KDL in the style of niri's.
 //!
-//! A mistake in the file never stops custco from starting. A file that doesn't parse counts as
-//! empty, and a node that custco doesn't understand is left out, with a warning in the log either
-//! way.
+//! A config file counts only as a whole. Reading it goes through two steps, parsing and then
+//! validation, and any problem in either one turns the whole file down, so nothing from a
+//! half-right file is ever used. A file turned down at startup leaves custco on the defaults,
+//! and one turned down later leaves custco on the config it already has. Either way custco
+//! carries on, and the problems go to the log and the screen. `crate::reload` watches the file
+//! and applies each new version that comes through both steps.
 
-use std::{fs, io::ErrorKind, path::PathBuf};
+use std::{
+    fmt, fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 use kdl::{KdlDocument, KdlNode};
-use smithay::input::keyboard::XkbConfig;
+use smithay::input::keyboard::{xkb, XkbConfig};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
-    /// Commands to run once custco is up, each a program followed by its arguments.
+    /// Commands to run once custco is up, each a program followed by its arguments. These run
+    /// at startup only, not again when the config changes.
     pub spawn_at_startup: Vec<Vec<String>>,
     /// The terminal that Win+Enter opens, a program followed by its arguments.
     pub terminal: Vec<String>,
@@ -44,7 +52,7 @@ impl Default for Config {
 }
 
 /// Keyboard settings, from `input { keyboard { ... } }`.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Keyboard {
     pub xkb: Xkb,
 }
@@ -71,44 +79,64 @@ impl Xkb {
             options: self.options.clone(),
         }
     }
+
+    /// Whether xkbcommon can make a keymap out of these settings.
+    pub fn compiles(&self) -> bool {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        xkb::Keymap::new_from_names(
+            &context,
+            &self.rules,
+            &self.model,
+            &self.layout,
+            &self.variant,
+            self.options.clone(),
+            xkb::KEYMAP_COMPILE_NO_FLAGS,
+        )
+        .is_some()
+    }
 }
 
 /// Touchpad settings, from `input { touchpad { ... } }`.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Touchpad {
     /// Whether two-finger scrolling moves content along with the fingers.
     pub natural_scroll: bool,
 }
 
-impl Config {
-    /// Reads the config file, or gives the default config if there isn't one.
-    pub fn load() -> Self {
-        let Some(path) = path() else {
-            tracing::warn!("neither XDG_CONFIG_HOME nor HOME is set, so there's no config file");
-            return Self::default();
-        };
-        match fs::read_to_string(&path) {
-            Ok(text) => {
-                tracing::info!(path = %path.display(), "reading the config file");
-                let (config, problems) = parse(&text);
-                for problem in problems {
-                    tracing::warn!("{}:{problem}", path.display());
-                }
-                config
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                tracing::info!(path = %path.display(), "there's no config file, so using defaults");
-                Self::default()
-            }
-            Err(error) => {
-                tracing::warn!(path = %path.display(), %error, "couldn't read the config file");
-                Self::default()
-            }
+/// Something wrong with the config file, and the line it's on when it's on one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub line: Option<usize>,
+    pub message: String,
+}
+
+impl Problem {
+    fn at(line: usize, message: impl Into<String>) -> Self {
+        Self {
+            line: Some(line),
+            message: message.into(),
+        }
+    }
+
+    fn whole_file(message: impl Into<String>) -> Self {
+        Self {
+            line: None,
+            message: message.into(),
         }
     }
 }
 
-fn path() -> Option<PathBuf> {
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self.line {
+            Some(line) => write!(f, "line {line}: {}", self.message),
+            None => f.write_str(&self.message),
+        }
+    }
+}
+
+/// Where the config file is, or nothing when there's no home directory to find it in.
+pub fn path() -> Option<PathBuf> {
     let config_home = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
@@ -116,71 +144,124 @@ fn path() -> Option<PathBuf> {
     Some(config_home.join("custco").join("config.kdl"))
 }
 
-/// Parses a config file, along with what's wrong with it, each starting with its line number.
-fn parse(text: &str) -> (Config, Vec<String>) {
-    let mut config = Config::default();
+/// Reads, parses and validates the config file at `path`. No file at all is the default config.
+pub fn read(path: &Path) -> Result<Config, Vec<Problem>> {
+    match fs::read_to_string(path) {
+        Ok(text) => parse(&text),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Config::default()),
+        Err(error) => Err(vec![Problem::whole_file(format!(
+            "custco couldn't read the file: {error}"
+        ))]),
+    }
+}
+
+/// Parses and validates a config file. Only a file without a single problem makes a config.
+pub fn parse(text: &str) -> Result<Config, Vec<Problem>> {
+    let (parsed, mut problems) = parse_document(text)?;
+    problems.extend(validate(&parsed));
+    if problems.is_empty() {
+        Ok(parsed.config)
+    } else {
+        Err(problems)
+    }
+}
+
+/// A config as parsed, before validation, with where some of it came from.
+struct Parsed {
+    config: Config,
+    /// The line of the first `xkb` block.
+    xkb_line: Option<usize>,
+}
+
+/// Checks what parsing alone can't, which is whether the settings work once they're handed to
+/// the libraries that use them.
+fn validate(parsed: &Parsed) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let xkb = &parsed.config.keyboard.xkb;
+    if *xkb != Xkb::default() && !xkb.compiles() {
+        let message = format!(
+            "the xkb settings don't make a keymap (layout {:?}, variant {:?}, model {:?}, rules \
+             {:?}, options {:?})",
+            xkb.layout,
+            xkb.variant,
+            xkb.model,
+            xkb.rules,
+            xkb.options.as_deref().unwrap_or("")
+        );
+        problems.push(match parsed.xkb_line {
+            Some(line) => Problem::at(line, message),
+            None => Problem::whole_file(message),
+        });
+    }
+    problems
+}
+
+/// Turns the KDL into a config, along with each node in it that's wrong. A file that isn't KDL
+/// at all gets no config.
+fn parse_document(text: &str) -> Result<(Parsed, Vec<Problem>), Vec<Problem>> {
+    let mut parsed = Parsed {
+        config: Config::default(),
+        xkb_line: None,
+    };
     let mut problems = Vec::new();
 
-    let document = match KdlDocument::parse(text) {
-        Ok(document) => document,
-        Err(error) => {
-            for diagnostic in &error.diagnostics {
+    let document = KdlDocument::parse(text).map_err(|error| {
+        error
+            .diagnostics
+            .iter()
+            .map(|diagnostic| {
                 let message = diagnostic.message.as_deref().unwrap_or("unexpected error");
                 let help = diagnostic
                     .help
                     .as_deref()
                     .map(|help| format!(" ({help})"))
                     .unwrap_or_default();
-                problems.push(format!(
-                    "{}: {message}{help}",
-                    line_of(text, diagnostic.span.offset())
-                ));
-            }
-            problems.push("1: the config file doesn't parse, so none of it is used".into());
-            return (config, problems);
-        }
-    };
+                Problem::at(
+                    line_of(text, diagnostic.span.offset()),
+                    format!("{message}{help}"),
+                )
+            })
+            .collect::<Vec<_>>()
+    })?;
 
     for node in document.nodes() {
         let line = line_of(text, node.span().offset());
         let result = match node.name().value() {
             "spawn-at-startup" => {
-                command(node).map(|command| config.spawn_at_startup.push(command))
+                command(node).map(|command| parsed.config.spawn_at_startup.push(command))
             }
-            "terminal" => command(node).map(|command| config.terminal = command),
-            "launcher" => command(node).map(|command| config.launcher = command),
+            "terminal" => command(node).map(|command| parsed.config.terminal = command),
+            "launcher" => command(node).map(|command| parsed.config.launcher = command),
             "brightness-command" => {
-                command(node).map(|command| config.brightness_command = Some(command))
+                command(node).map(|command| parsed.config.brightness_command = Some(command))
             }
-            "input" => input(node, text, &mut config, &mut problems),
-            name => Err(format!("custco doesn't know `{name}`, so it's left out")),
+            "input" => input(node, text, &mut parsed, &mut problems),
+            name => Err(format!("custco doesn't know `{name}`")),
         };
-        if let Err(problem) = result {
-            problems.push(format!("{line}: {problem}"));
+        if let Err(message) = result {
+            problems.push(Problem::at(line, message));
         }
     }
 
-    (config, problems)
+    Ok((parsed, problems))
 }
 
 /// The `input` block, whose `touchpad` block holds libinput settings as niri's does.
 fn input(
     node: &KdlNode,
     text: &str,
-    config: &mut Config,
-    problems: &mut Vec<String>,
+    parsed: &mut Parsed,
+    problems: &mut Vec<Problem>,
 ) -> Result<(), String> {
     for section in children(node)? {
         let line = line_of(text, section.span().offset());
         let result = match section.name().value() {
-            "keyboard" => keyboard(section, text, &mut config.keyboard, problems),
-            "touchpad" => touchpad(section, text, &mut config.touchpad, problems),
-            name => Err(format!(
-                "custco doesn't know `input {{ {name} }}`, so it's left out"
-            )),
+            "keyboard" => keyboard(section, text, parsed, problems),
+            "touchpad" => touchpad(section, text, &mut parsed.config.touchpad, problems),
+            name => Err(format!("custco doesn't know `input {{ {name} }}`")),
         };
-        if let Err(problem) = result {
-            problems.push(format!("{line}: {problem}"));
+        if let Err(message) = result {
+            problems.push(Problem::at(line, message));
         }
     }
     Ok(())
@@ -189,19 +270,22 @@ fn input(
 fn keyboard(
     node: &KdlNode,
     text: &str,
-    keyboard: &mut Keyboard,
-    problems: &mut Vec<String>,
+    parsed: &mut Parsed,
+    problems: &mut Vec<Problem>,
 ) -> Result<(), String> {
     for setting in children(node)? {
         let line = line_of(text, setting.span().offset());
         let result = match setting.name().value() {
-            "xkb" => xkb(setting, text, &mut keyboard.xkb, problems),
+            "xkb" => {
+                parsed.xkb_line.get_or_insert(line);
+                xkb(setting, text, &mut parsed.config.keyboard.xkb, problems)
+            }
             name => Err(format!(
-                "custco doesn't know `input {{ keyboard {{ {name} }} }}`, so it's left out"
+                "custco doesn't know `input {{ keyboard {{ {name} }} }}`"
             )),
         };
-        if let Err(problem) = result {
-            problems.push(format!("{line}: {problem}"));
+        if let Err(message) = result {
+            problems.push(Problem::at(line, message));
         }
     }
     Ok(())
@@ -211,7 +295,7 @@ fn xkb(
     node: &KdlNode,
     text: &str,
     xkb: &mut Xkb,
-    problems: &mut Vec<String>,
+    problems: &mut Vec<Problem>,
 ) -> Result<(), String> {
     for setting in children(node)? {
         let line = line_of(text, setting.span().offset());
@@ -222,12 +306,11 @@ fn xkb(
             "variant" => string(setting).map(|value| xkb.variant = value),
             "options" => string(setting).map(|value| xkb.options = Some(value)),
             name => Err(format!(
-                "custco doesn't know `input {{ keyboard {{ xkb {{ {name} }} }} }}`, so it's \
-                 left out"
+                "custco doesn't know `input {{ keyboard {{ xkb {{ {name} }} }} }}`"
             )),
         };
-        if let Err(problem) = result {
-            problems.push(format!("{line}: {problem}"));
+        if let Err(message) = result {
+            problems.push(Problem::at(line, message));
         }
     }
     Ok(())
@@ -237,18 +320,18 @@ fn touchpad(
     node: &KdlNode,
     text: &str,
     touchpad: &mut Touchpad,
-    problems: &mut Vec<String>,
+    problems: &mut Vec<Problem>,
 ) -> Result<(), String> {
     for setting in children(node)? {
         let line = line_of(text, setting.span().offset());
         let result = match setting.name().value() {
             "natural-scroll" => flag(setting).map(|on| touchpad.natural_scroll = on),
             name => Err(format!(
-                "custco doesn't know `input {{ touchpad {{ {name} }} }}`, so it's left out"
+                "custco doesn't know `input {{ touchpad {{ {name} }} }}`"
             )),
         };
-        if let Err(problem) = result {
-            problems.push(format!("{line}: {problem}"));
+        if let Err(message) = result {
+            problems.push(Problem::at(line, message));
         }
     }
     Ok(())
@@ -258,9 +341,7 @@ fn touchpad(
 fn children(node: &KdlNode) -> Result<&[KdlNode], String> {
     let name = node.name().value();
     if !node.entries().is_empty() {
-        return Err(format!(
-            "`{name}` takes a block and nothing else, so it's left out"
-        ));
+        return Err(format!("`{name}` takes a block and nothing else"));
     }
     Ok(node.children().map_or(&[], |block| block.nodes()))
 }
@@ -270,20 +351,17 @@ fn children(node: &KdlNode) -> Result<&[KdlNode], String> {
 fn flag(node: &KdlNode) -> Result<bool, String> {
     let name = node.name().value();
     if node.children().is_some() {
-        return Err(format!("`{name}` doesn't take a block, so it's left out"));
+        return Err(format!("`{name}` doesn't take a block"));
     }
     match node.entries() {
         [] => Ok(true),
         [entry] if entry.name().is_none() => entry.value().as_bool().ok_or_else(|| {
             format!(
-                "`{name}` is on by itself or takes true or false, and `{}` is neither, so it's \
-                 left out",
+                "`{name}` is on by itself or takes true or false, and `{}` is neither",
                 entry.value()
             )
         }),
-        _ => Err(format!(
-            "`{name}` takes at most one of true or false, so it's left out"
-        )),
+        _ => Err(format!("`{name}` takes at most one of true or false")),
     }
 }
 
@@ -291,20 +369,15 @@ fn flag(node: &KdlNode) -> Result<bool, String> {
 fn string(node: &KdlNode) -> Result<String, String> {
     let name = node.name().value();
     if node.children().is_some() {
-        return Err(format!("`{name}` doesn't take a block, so it's left out"));
+        return Err(format!("`{name}` doesn't take a block"));
     }
     match node.entries() {
         [entry] if entry.name().is_none() => {
             entry.value().as_string().map(str::to_owned).ok_or_else(|| {
-                format!(
-                    "`{name}` takes a string, and `{}` isn't one, so it's left out",
-                    entry.value()
-                )
+                format!("`{name}` takes a string, and `{}` isn't one", entry.value())
             })
         }
-        _ => Err(format!(
-            "`{name}` takes exactly one string, so it's left out"
-        )),
+        _ => Err(format!("`{name}` takes exactly one string")),
     }
 }
 
@@ -313,26 +386,26 @@ fn string(node: &KdlNode) -> Result<String, String> {
 fn command(node: &KdlNode) -> Result<Vec<String>, String> {
     let name = node.name().value();
     if node.children().is_some() {
-        return Err(format!("`{name}` doesn't take a block, so it's left out"));
+        return Err(format!("`{name}` doesn't take a block"));
     }
     let mut command = Vec::new();
     for entry in node.entries() {
         if let Some(property) = entry.name() {
             return Err(format!(
-                "`{name}` doesn't take properties like `{}=`, so it's left out",
+                "`{name}` doesn't take properties like `{}=`",
                 property.value()
             ));
         }
         let Some(argument) = entry.value().as_string() else {
             return Err(format!(
-                "`{name}` takes strings, and `{}` isn't one, so it's left out",
+                "`{name}` takes strings, and `{}` isn't one",
                 entry.value()
             ));
         };
         command.push(argument.to_owned());
     }
     if command.is_empty() {
-        return Err(format!("`{name}` needs a program to run, so it's left out"));
+        return Err(format!("`{name}` needs a program to run"));
     }
     Ok(command)
 }
@@ -350,31 +423,39 @@ fn line_of(text: &str, offset: usize) -> usize {
 mod tests {
     use super::*;
 
-    fn startup(text: &str) -> Vec<Vec<String>> {
-        let (config, problems) = parse(text);
-        assert_eq!(problems, Vec::<String>::new());
-        config.spawn_at_startup
+    fn ok(text: &str) -> Config {
+        parse(text).unwrap_or_else(|problems| panic!("{problems:?}"))
     }
 
-    fn problems(text: &str) -> Vec<String> {
-        parse(text).1
+    /// The lines of the problems that turn `text` down.
+    fn lines(text: &str) -> Vec<Option<usize>> {
+        parse(text)
+            .expect_err("the file should be turned down")
+            .iter()
+            .map(|problem| problem.line)
+            .collect()
     }
 
     #[test]
     fn an_empty_file_is_the_default_config() {
-        assert_eq!(parse(""), (Config::default(), vec![]));
-        assert_eq!(parse("// nothing here\n"), (Config::default(), vec![]));
+        assert_eq!(parse(""), Ok(Config::default()));
+        assert_eq!(parse("// nothing here\n"), Ok(Config::default()));
+    }
+
+    #[test]
+    fn no_file_is_the_default_config() {
+        let missing = Path::new("/nonexistent/custco/config.kdl");
+        assert_eq!(read(missing), Ok(Config::default()));
     }
 
     #[test]
     fn spawn_at_startup_takes_a_program_and_its_arguments() {
         assert_eq!(
-            startup(
-                r#"
+            ok(r#"
                 spawn-at-startup "qs"
                 spawn-at-startup "swayidle" "-w" "timeout" "180" "lock"
-                "#
-            ),
+                "#)
+            .spawn_at_startup,
             vec![
                 vec!["qs".to_owned()],
                 ["swayidle", "-w", "timeout", "180", "lock"]
@@ -390,35 +471,23 @@ mod tests {
         assert_eq!(config.terminal, ["ghostty", "--gtk-single-instance=false"]);
         assert_eq!(config.launcher, ["fuzzel"]);
 
-        let (config, problems) = parse(
-            r#"
+        let config = ok(r#"
             terminal "foot" "-e" "tmux"
             launcher "wofi" "--show" "drun"
-            "#,
-        );
-        assert_eq!(problems, Vec::<String>::new());
+            "#);
         assert_eq!(config.terminal, ["foot", "-e", "tmux"]);
         assert_eq!(config.launcher, ["wofi", "--show", "drun"]);
     }
 
     #[test]
-    fn a_bad_terminal_or_launcher_leaves_the_default() {
-        let (config, problems) = parse("terminal\nlauncher 3\n");
-        assert_eq!(config.terminal, Config::default().terminal);
-        assert_eq!(config.launcher, Config::default().launcher);
-        let lines: Vec<_> = problems
-            .iter()
-            .map(|problem| problem.split(':').next().unwrap())
-            .collect();
-        assert_eq!(lines, ["1", "2"]);
+    fn a_bad_terminal_or_launcher_turns_the_file_down() {
+        assert_eq!(lines("terminal\nlauncher 3\n"), [Some(1), Some(2)]);
     }
 
     #[test]
     fn the_brightness_command_is_unset_unless_given() {
         assert_eq!(Config::default().brightness_command, None);
-        let (config, problems) =
-            parse(r#"brightness-command "ddc-brightness" "{output}" "{change}""#);
-        assert_eq!(problems, Vec::<String>::new());
+        let config = ok(r#"brightness-command "ddc-brightness" "{output}" "{change}""#);
         assert_eq!(
             config.brightness_command.unwrap(),
             ["ddc-brightness", "{output}", "{change}"]
@@ -429,82 +498,68 @@ mod tests {
     fn niri_style_kdl_v1_still_reads() {
         // Raw strings are written differently in KDL v1, which niri configs have used.
         assert_eq!(
-            startup(r##"spawn-at-startup "sh" "-c" r#"echo "hi""#"##),
+            ok(r##"spawn-at-startup "sh" "-c" r#"echo "hi""#"##).spawn_at_startup,
             vec![["sh", "-c", r#"echo "hi""#].map(str::to_owned).to_vec()]
         );
     }
 
     #[test]
-    fn a_bad_node_is_left_out_and_the_rest_still_counts() {
-        let (config, problems) = parse(
-            "spawn-at-startup\n\
-             spawn-at-startup \"qs\" 3\n\
-             spawn-at-startup \"qs\" config=\"bar\"\n\
-             spawn-at-startup \"qs\" { child; }\n\
-             layout { gaps 16; }\n\
-             spawn-at-startup \"qs\"\n",
+    fn one_bad_node_turns_the_whole_file_down_and_every_problem_is_listed() {
+        assert_eq!(
+            lines(
+                "spawn-at-startup\n\
+                 spawn-at-startup \"qs\" 3\n\
+                 spawn-at-startup \"qs\" config=\"bar\"\n\
+                 spawn-at-startup \"qs\" { child; }\n\
+                 layout { gaps 16; }\n\
+                 spawn-at-startup \"qs\"\n",
+            ),
+            [Some(1), Some(2), Some(3), Some(4), Some(5)]
         );
-        assert_eq!(config.spawn_at_startup, vec![vec!["qs".to_owned()]]);
-        let lines: Vec<_> = problems
-            .iter()
-            .map(|problem| problem.split(':').next().unwrap())
-            .collect();
-        assert_eq!(lines, ["1", "2", "3", "4", "5"]);
     }
 
     #[test]
     fn natural_scroll_is_off_unless_the_touchpad_block_turns_it_on() {
-        assert!(!parse("").0.touchpad.natural_scroll);
-        assert!(!parse("input { touchpad { } }").0.touchpad.natural_scroll);
+        assert!(!ok("").touchpad.natural_scroll);
+        assert!(!ok("input { touchpad { } }").touchpad.natural_scroll);
         assert!(
-            parse("input { touchpad { natural-scroll; } }")
-                .0
+            ok("input { touchpad { natural-scroll; } }")
                 .touchpad
                 .natural_scroll
         );
         assert!(
-            parse("input { touchpad { natural-scroll #true; } }")
-                .0
+            ok("input { touchpad { natural-scroll #true; } }")
                 .touchpad
                 .natural_scroll
         );
         assert!(
-            !parse("input { touchpad { natural-scroll #false; } }")
-                .0
+            !ok("input { touchpad { natural-scroll #false; } }")
                 .touchpad
                 .natural_scroll
-        );
-        assert_eq!(
-            problems("input { touchpad { natural-scroll; } }"),
-            Vec::<String>::new()
         );
     }
 
     #[test]
-    fn unknown_input_settings_are_left_out_with_their_line() {
-        let (config, problems) = parse(
-            "input {\n\
-             \x20   touchpad {\n\
-             \x20       tap\n\
-             \x20       natural-scroll \"yes\"\n\
-             \x20       natural-scroll\n\
-             \x20   }\n\
-             \x20   mouse { natural-scroll; }\n\
-             }\n\
-             input \"x\" { }\n",
+    fn unknown_input_settings_are_listed_with_their_line() {
+        assert_eq!(
+            lines(
+                "input {\n\
+                 \x20   touchpad {\n\
+                 \x20       tap\n\
+                 \x20       natural-scroll \"yes\"\n\
+                 \x20       natural-scroll\n\
+                 \x20   }\n\
+                 \x20   mouse { natural-scroll; }\n\
+                 }\n\
+                 input \"x\" { }\n",
+            ),
+            [Some(3), Some(4), Some(7), Some(9)]
         );
-        assert!(config.touchpad.natural_scroll);
-        let lines: Vec<_> = problems
-            .iter()
-            .map(|problem| problem.split(':').next().unwrap())
-            .collect();
-        assert_eq!(lines, ["3", "4", "7", "9"]);
     }
 
     #[test]
     fn xkb_settings_read_as_niri_has_them() {
-        let (config, problems) = parse(
-            r#"
+        let config = ok(r#"
             input {
                 keyboard {
                     xkb {
@@ -514,9 +569,7 @@ mod tests {
                     }
                 }
             }
-            "#,
-        );
-        assert_eq!(problems, Vec::<String>::new());
+            "#);
         assert_eq!(
             config.keyboard.xkb,
             Xkb {
@@ -531,45 +584,55 @@ mod tests {
 
     #[test]
     fn an_empty_xkb_block_is_the_default_so_localed_is_asked() {
-        let (config, problems) = parse("input { keyboard { xkb { } } }");
-        assert_eq!(problems, Vec::<String>::new());
-        assert_eq!(config.keyboard.xkb, Xkb::default());
-    }
-
-    #[test]
-    fn bad_xkb_settings_are_left_out_with_their_line() {
-        let (config, problems) = parse(
-            "input {\n\
-             \x20   keyboard {\n\
-             \x20       xkb {\n\
-             \x20           layout 3\n\
-             \x20           options \"a\" \"b\"\n\
-             \x20           file \"x.xkb\"\n\
-             \x20           variant \"intl\"\n\
-             \x20       }\n\
-             \x20       numlock\n\
-             \x20   }\n\
-             }\n",
+        assert_eq!(
+            ok("input { keyboard { xkb { } } }").keyboard.xkb,
+            Xkb::default()
         );
-        assert_eq!(config.keyboard.xkb.variant, "intl");
-        assert_eq!(config.keyboard.xkb.layout, "");
-        assert_eq!(config.keyboard.xkb.options, None);
-        let lines: Vec<_> = problems
-            .iter()
-            .map(|problem| problem.split(':').next().unwrap())
-            .collect();
-        assert_eq!(lines, ["4", "5", "6", "9"]);
     }
 
     #[test]
-    fn a_file_that_doesnt_parse_counts_as_empty() {
-        let (config, problems) = parse("spawn-at-startup \"qs\"\nspawn-at-startup \"unclosed\n");
-        assert_eq!(config, Config::default());
+    fn bad_xkb_settings_are_listed_with_their_line() {
+        assert_eq!(
+            lines(
+                "input {\n\
+                 \x20   keyboard {\n\
+                 \x20       xkb {\n\
+                 \x20           layout 3\n\
+                 \x20           options \"a\" \"b\"\n\
+                 \x20           file \"x.xkb\"\n\
+                 \x20           variant \"intl\"\n\
+                 \x20       }\n\
+                 \x20       numlock\n\
+                 \x20   }\n\
+                 }\n",
+            ),
+            [Some(4), Some(5), Some(6), Some(9)]
+        );
+    }
+
+    #[test]
+    fn validation_turns_down_a_keymap_xkb_cant_make() {
+        assert_eq!(
+            lines(
+                "input {\n    keyboard {\n        xkb { layout \"no-such-layout\"; }\n    }\n}\n"
+            ),
+            [Some(3)]
+        );
+    }
+
+    #[test]
+    fn a_file_that_doesnt_parse_is_turned_down() {
+        let problems = parse("spawn-at-startup \"qs\"\nspawn-at-startup \"unclosed\n")
+            .expect_err("the file doesn't parse");
         assert!(!problems.is_empty());
     }
 
     #[test]
     fn the_problems_say_which_line() {
-        assert!(problems("\n\nwallpaper \"x\"\n")[0].starts_with("3: "));
+        let problems = parse("\n\nwallpaper \"x\"\n").expect_err("there's no wallpaper option");
+        assert_eq!(
+            problems[0].to_string(),
+            "line 3: custco doesn't know `wallpaper`"
+        );
     }
 }
