@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
@@ -54,6 +56,14 @@ fn switch_vt_target(keysym: u32) -> Option<i32> {
         .then(|| (keysym - keysyms::KEY_XF86Switch_VT_1 + 1) as i32)
 }
 
+/// How long the quit prompt waits for Ctrl+Alt+Backspace to be pressed again.
+const QUIT_CONFIRM_TIME: Duration = Duration::from_secs(5);
+
+/// Whether a quit asked for at `requested` is still waiting to be confirmed at `now`.
+fn quit_pending(requested: Option<Instant>, now: Instant) -> bool {
+    requested.is_some_and(|requested| now.saturating_duration_since(requested) < QUIT_CONFIRM_TIME)
+}
+
 /// Keeps `pos` inside the rectangle, which is exclusive at its far edges.
 fn clamp_to(pos: Point<f64, Logical>, area: Rectangle<i32, Logical>) -> Point<f64, Logical> {
     let min = area.loc.to_f64();
@@ -66,6 +76,27 @@ fn clamp_to(pos: Point<f64, Logical>, area: Rectangle<i32, Logical>) -> Point<f6
 }
 
 impl State {
+    /// Quits straight away when nested. As the root compositor, quitting ends the session, so
+    /// the first press only shows a prompt, and a second one while it shows quits.
+    fn request_quit(&mut self) {
+        let now = Instant::now();
+        if !self.backend.is_session() || quit_pending(self.quit_requested, now) {
+            self.loop_signal.stop();
+        } else {
+            tracing::info!("asking to press Ctrl+Alt+Backspace again to quit");
+            self.quit_requested = Some(now);
+        }
+    }
+
+    /// Whether the prompt to confirm quitting is up.
+    pub fn quit_prompt_showing(&mut self) -> bool {
+        let showing = quit_pending(self.quit_requested, Instant::now());
+        if !showing {
+            self.quit_requested = None;
+        }
+        showing
+    }
+
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         match event {
             InputEvent::Keyboard { event } => self.on_key::<I>(event),
@@ -135,7 +166,7 @@ impl State {
             Some(Action::OpenTerminal) => self.spawn_terminal(),
             Some(Action::Snap(direction)) => self.snap_focused_window(direction),
             Some(Action::SwitchVt(vt)) => self.backend.change_vt(vt),
-            Some(Action::Quit) => self.loop_signal.stop(),
+            Some(Action::Quit) => self.request_quit(),
             None => {}
         }
     }
@@ -305,6 +336,14 @@ mod tests {
         assert!(!moves_windows(&modifiers(true, true, false, false)));
         assert!(!moves_windows(&modifiers(true, false, true, false)));
         assert!(!moves_windows(&modifiers(false, false, false, false)));
+    }
+
+    #[test]
+    fn quitting_waits_for_a_second_press_within_the_time() {
+        let start = Instant::now();
+        assert!(!quit_pending(None, start));
+        assert!(quit_pending(Some(start), start + Duration::from_secs(4)));
+        assert!(!quit_pending(Some(start), start + QUIT_CONFIRM_TIME));
     }
 
     #[test]

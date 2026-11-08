@@ -56,6 +56,11 @@ impl Backend {
         }
     }
 
+    /// Whether custco is the root compositor of a session, rather than nested in another one.
+    pub fn is_session(&self) -> bool {
+        matches!(self, Self::Session(_))
+    }
+
     pub fn change_vt(&mut self, vt: i32) {
         if let Self::Session(udev) = self {
             udev.change_vt(vt);
@@ -69,7 +74,26 @@ impl Backend {
     }
 }
 
+/// What custco shows about what's going on, besides the windows themselves.
+pub struct Marks {
+    /// The window that scrolling would move right now.
+    scroll_movable: Option<Window>,
+    /// The close button the pointer is doing something to, and its window.
+    close_button: Option<(Window, CloseButton)>,
+    /// Whether to show the prompt to press Ctrl+Alt+Backspace again to quit.
+    quit_prompt: bool,
+}
+
 impl State {
+    /// What to show in the frame about to be drawn.
+    fn marks(&mut self) -> Marks {
+        Marks {
+            scroll_movable: self.scroll_movable_window(),
+            close_button: self.close_button_look(),
+            quit_prompt: self.quit_prompt_showing(),
+        }
+    }
+
     /// Call before drawing any output.
     fn before_frame(&mut self) {
         self.refresh_layer_focus();
@@ -120,14 +144,19 @@ pub fn scene_elements(
     space: &Space<Window>,
     output: &Output,
     painter: &mut TitlebarPainter,
-    scroll_movable: Option<&Window>,
-    close_button: Option<&(Window, CloseButton)>,
+    marks: &Marks,
     scale: f64,
 ) -> Vec<Element> {
-    let mut elements = layer_elements(renderer, output, &ABOVE_WINDOWS, scale);
-    let origin = space
-        .output_geometry(output)
-        .map_or_else(Point::default, |geometry| geometry.loc);
+    let mut elements = Vec::new();
+    let geometry = space.output_geometry(output);
+    if let Some(geometry) = geometry.filter(|_| marks.quit_prompt) {
+        match painter.quit_prompt_element(renderer, geometry.size, scale) {
+            Ok(element) => elements.push(element.into()),
+            Err(error) => tracing::error!(?error, "failed to draw the quit prompt"),
+        }
+    }
+    elements.extend(layer_elements(renderer, output, &ABOVE_WINDOWS, scale));
+    let origin = geometry.map_or_else(Point::default, |geometry| geometry.loc);
 
     for window in space.elements().rev() {
         let Some(location) = space.element_location(window) else {
@@ -161,14 +190,14 @@ pub fn scene_elements(
         };
         let bar_location = location - Point::from((0, bar_height));
         if decorated {
-            let look = if scroll_movable == Some(window) {
+            let look = if marks.scroll_movable.as_ref() == Some(window) {
                 Look::ScrollMovable
             } else if is_activated(window) {
                 Look::Focused
             } else {
                 Look::Unfocused
             };
-            let close = match close_button {
+            let close = match &marks.close_button {
                 Some((pointed_at, close)) if pointed_at == window => *close,
                 _ => CloseButton::Idle,
             };

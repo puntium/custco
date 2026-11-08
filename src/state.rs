@@ -95,6 +95,9 @@ pub struct State {
     pub scroll: Option<Scroll>,
     /// The window whose close button the left button went down on, until it comes back up.
     pub close_pressed: Option<Window>,
+    /// When Ctrl+Alt+Backspace was last pressed as the root compositor, which asks to press it
+    /// again to quit.
+    pub quit_requested: Option<std::time::Instant>,
     windows_opened: i32,
 
     pub compositor_state: CompositorState,
@@ -148,6 +151,7 @@ impl State {
             pending_popup_grab: None,
             scroll: None,
             close_pressed: None,
+            quit_requested: None,
             windows_opened: 0,
 
             compositor_state: CompositorState::new::<Self>(&dh),

@@ -30,7 +30,7 @@ use smithay::{
         wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{Logical, Physical, Point, Rectangle, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Size, Transform},
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 
@@ -97,6 +97,12 @@ const GROOVE_WALL: f32 = 1.0;
 /// How far the close button's X reaches from its centre, horizontally and vertically.
 const CROSS_REACH: f32 = 5.0;
 const PRESSED_SHADOW: f32 = 2.0;
+
+/// What the prompt to confirm quitting says.
+const QUIT_PROMPT: &str = "PRESS CTRL+ALT+BACKSPACE AGAIN TO QUIT";
+const QUIT_PROMPT_SIZE: f32 = 14.0;
+const QUIT_PROMPT_HEIGHT: i32 = 44;
+const QUIT_PROMPT_PADDING: f32 = 20.0;
 
 /// What a title bar shows about its window.
 #[derive(Clone, Copy, PartialEq)]
@@ -203,6 +209,8 @@ pub struct TitlebarPainter {
     shaped: HashMap<ShapeKey, Text>,
     /// One slash per bar colour and scale, drawn once and stamped all along each bar.
     slashes: HashMap<([u32; 3], i32), Stamp>,
+    /// The quit prompt, with the buffer scale it was painted at and its logical size.
+    quit_prompt: Option<(i32, Size<i32, Logical>, MemoryRenderBuffer)>,
 }
 
 /// Text, weight, size and tracking.
@@ -219,6 +227,7 @@ impl TitlebarPainter {
             swash_cache: SwashCache::new(),
             shaped: HashMap::new(),
             slashes: HashMap::new(),
+            quit_prompt: None,
         }
     }
 
@@ -271,6 +280,70 @@ impl TitlebarPainter {
             None,
             Kind::Unspecified,
         )
+    }
+
+    /// The prompt to confirm quitting, in the middle of an output `size` big.
+    pub fn quit_prompt_element(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        size: Size<i32, Logical>,
+        scale: f64,
+    ) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
+        let buffer_scale = scale.ceil() as i32;
+        if self.quit_prompt.as_ref().map(|(s, ..)| *s) != Some(buffer_scale) {
+            let (prompt_size, buffer) = self.paint_quit_prompt(buffer_scale);
+            self.quit_prompt = Some((buffer_scale, prompt_size, buffer));
+        }
+        let (_, prompt_size, buffer) = self.quit_prompt.as_ref().expect("just painted");
+
+        let location = Point::<i32, Logical>::from((
+            (size.w - prompt_size.w) / 2,
+            (size.h - prompt_size.h) / 2,
+        ));
+        MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            location.to_physical_precise_round::<_, i32>(scale).to_f64(),
+            buffer,
+            None,
+            None,
+            None,
+            Kind::Unspecified,
+        )
+    }
+
+    /// An orange slab outlined in black, saying to press the quit keys again.
+    fn paint_quit_prompt(&mut self, scale: i32) -> (Size<i32, Logical>, MemoryRenderBuffer) {
+        let s = scale as f32;
+        let text = self.shape(
+            QUIT_PROMPT,
+            Weight::EXTRA_BOLD,
+            QUIT_PROMPT_SIZE * s,
+            TITLE_TRACKING,
+        );
+        let padding = QUIT_PROMPT_PADDING * s;
+        // Whole logical pixels wide, so the buffer's scale divides it.
+        let logical_width = ((text.width() + 2.0 * padding) / s).ceil() as i32;
+        let (width, height) = (logical_width * scale, QUIT_PROMPT_HEIGHT * scale);
+
+        let mut canvas = Canvas::new(width, height, SCROLL_MOVABLE);
+        let line = OUTLINE * scale;
+        canvas.fill(0, 0, width, line, INK);
+        canvas.fill(0, height - line, width, height, INK);
+        canvas.fill(0, 0, line, height, INK);
+        canvas.fill(width - line, 0, width, height, INK);
+        let left = (width as f32 - text.width()) / 2.0;
+        let baseline = (height as f32 + CAP_HEIGHT * QUIT_PROMPT_SIZE * s) / 2.0;
+        self.draw_text(&mut canvas, &text, left, baseline, 1.0);
+
+        let buffer = MemoryRenderBuffer::from_slice(
+            &canvas.into_argb(),
+            Fourcc::Argb8888,
+            (width, height),
+            scale,
+            Transform::Normal,
+            None,
+        );
+        ((logical_width, QUIT_PROMPT_HEIGHT).into(), buffer)
     }
 
     fn paint(&mut self, appearance: &Appearance) -> MemoryRenderBuffer {
