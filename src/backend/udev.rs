@@ -163,6 +163,12 @@ fn configure_pointer(device: &mut InputDevice, config: &Config) {
     if touchpad && device.config_scroll_has_natural_scroll() {
         let _ = device.config_scroll_set_natural_scroll_enabled(config.touchpad.natural_scroll);
     }
+    if touchpad {
+        // Turning tapping off covers taps with any number of fingers. Tap-and-drag only
+        // happens with tapping on, but it's set to match so nothing tap-related is left on.
+        let _ = device.config_tap_set_enabled(config.touchpad.tap);
+        let _ = device.config_tap_set_drag_enabled(config.touchpad.tap);
+    }
     let accel = config.accel_for(device.name(), Some(device_id(device)), touchpad);
     accel::configure(device, &accel);
 }
@@ -268,10 +274,9 @@ impl State {
     fn track_input_device(&mut self, event: &mut InputEvent<LibinputInputBackend>) {
         match event {
             InputEvent::DeviceAdded { device } => {
-                // Touchpads come with tapping turned off, and most default to button areas,
-                // where a click low on the pad swallows the drag that follows it.
+                // Most touchpads default to button areas, where a click low on the pad
+                // swallows the drag that follows it.
                 if is_touchpad(device) {
-                    let _ = device.config_tap_set_enabled(true);
                     let _ = device.config_click_set_method(ClickMethod::Clickfinger);
                 }
                 if device.config_accel_is_available() || is_touchpad(device) {

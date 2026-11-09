@@ -158,6 +158,9 @@ impl Xkb {
 pub struct Touchpad {
     /// Whether two-finger scrolling moves content along with the fingers.
     pub natural_scroll: bool,
+    /// Whether tapping clicks, from `tap`. Off by default, and when it's off every kind of tap
+    /// is off: one finger, two and three fingers, and tap-and-drag.
+    pub tap: bool,
     /// How much to multiply two-finger scrolling by for particular apps, from
     /// `scroll-factor 0.5 app-id="firefox"`, since apps disagree about how far a given amount of
     /// scrolling should go. Each app is named by the app ID its windows give, which is meant to
@@ -556,6 +559,7 @@ fn touchpad(
         let line = line_of(text, setting.span().offset());
         let result = match setting.name().value() {
             "natural-scroll" => flag(setting).map(|on| parsed.config.touchpad.natural_scroll = on),
+            "tap" => flag(setting).map(|on| parsed.config.touchpad.tap = on),
             "scroll-factor" => app_scroll_factor(setting).and_then(|factor| {
                 let touchpad = &mut parsed.config.touchpad;
                 if touchpad
@@ -1087,6 +1091,15 @@ mod tests {
     }
 
     #[test]
+    fn tapping_is_off_unless_the_touchpad_block_turns_it_on() {
+        assert!(!ok("").touchpad.tap);
+        assert!(!ok("input { touchpad { } }").touchpad.tap);
+        assert!(ok("input { touchpad { tap; } }").touchpad.tap);
+        assert!(ok("input { touchpad { tap #true; } }").touchpad.tap);
+        assert!(!ok("input { touchpad { tap #false; } }").touchpad.tap);
+    }
+
+    #[test]
     fn scroll_factors_are_per_app_and_one_by_default() {
         let touchpad = ok(r#"
             input {
@@ -1139,7 +1152,7 @@ mod tests {
             lines(
                 "input {\n\
                  \x20   touchpad {\n\
-                 \x20       tap\n\
+                 \x20       dwt\n\
                  \x20       natural-scroll \"yes\"\n\
                  \x20       natural-scroll\n\
                  \x20   }\n\

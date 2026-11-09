@@ -91,6 +91,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### Touchpad and input devices
 
 - Every touchpad uses libinput's clickfinger click method, hardcoded rather than configured.
+- Tap to click is off by default on touchpads, every kind of it: one-finger and multi-finger taps, and tap-and-drag. The config file has an option to turn it on.
 - The config file can set a custom touchpad scroll factor per app, because apps use different scroll multipliers and that makes scrolling feel inconsistent from one app to the next.
 - The config file can set a scroll factor and a custom pointer acceleration curve per input device. A device block picks the device out by name, and can give its vendor:product ID with `id=` alongside the name to pick it out more precisely.
 - There's a way to list the device names custco can match against, and the names stay the same across restarts.
@@ -234,3 +235,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for a follow-up on custco implementing the screen sharing portal backend itself, in place of xdg-desktop-portal-wlr.
 - Reported that scrolling in Chrome feels nowhere near the 120 Hz their panel can do, and asked for presentation-time support to be added once it turned out to be missing.
 - Asked for custco's repaint scheduling to be rebuilt: draw timing learned from how long drawing takes rather than a fixed 60% of the frame, and no repainting on a free-running timer while idle, with repaints lined up to vblank.
+- Asked for every kind of touchpad tap to click to be off by default (one finger, multiple fingers, and tap-and-drag), with a config option to turn it on.
