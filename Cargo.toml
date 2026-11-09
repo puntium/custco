@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+calloop-wayland-source = "0.4"
 cosmic-text = "0.12"
 # The input crate wraps libinput 1.21, and the custom acceleration profile came in 1.23. Turning
 # this on here gives the input crate that Smithay uses the newer bindings too.
@@ -15,7 +16,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-cursor = "0.31"
+wayland-egl = "0.32"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 xcursor = "0.3"
 zbus = "5"
 
@@ -28,7 +31,7 @@ features = [
     "backend_libinput",
     "backend_session_libseat",
     "backend_udev",
-    "backend_winit",
     "desktop",
+    "renderer_gl",
     "wayland_frontend",
 ]

@@ -48,7 +48,7 @@ are two ways to get one:
   `scene_elements` in `src/backend/mod.rs`, is rendered with the `GlesRenderer` into the
   client's buffer, on the frame after the request. Pending copies are served from
   `after_frame`, or from the draw paths in `src/backend/udev.rs` and
-  `src/backend/winit.rs`, so a capture always matches what was just shown.
+  `src/backend/wayland.rs`, so a capture always matches what was just shown.
 - Damage, so recorders and screen sharing only get new frames when something changed,
   rather than polling at full rate. The output damage tracker already knows this.
 - The cursor: drawn into the frame when asked for (screencopy's `overlay_cursor`), or

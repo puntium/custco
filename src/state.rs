@@ -7,7 +7,6 @@ use std::{
 use smithay::{
     backend::{
         egl::EGLDevice,
-        input::AxisRelativeDirection,
         renderer::{gles::GlesRenderer, ImportDma},
     },
     desktop::{layer_map_for_output, PopupManager, Space, Window, WindowSurfaceType},
@@ -110,9 +109,6 @@ pub struct State {
     pub idle_inhibitors: Vec<WlSurface>,
     pub pending_popup_grab: Option<(PopupSurface, WlSeat, Serial)>,
     pub scroll: Option<Scroll>,
-    /// Which way the host's scrolling goes relative to the fingers, horizontal then vertical,
-    /// when custco is nested and the host has said. Winit doesn't pass it on with its events.
-    pub host_scroll_direction: Option<[AxisRelativeDirection; 2]>,
     /// The window whose close button the left button went down on, until it comes back up.
     pub close_pressed: Option<Window>,
     /// The last press on a title bar, which a second one soon after makes a double click.
@@ -215,7 +211,6 @@ impl State {
             idle_inhibitors: Vec::new(),
             pending_popup_grab: None,
             scroll: None,
-            host_scroll_direction: None,
             close_pressed: None,
             titlebar_press: None,
             quit_requested: None,

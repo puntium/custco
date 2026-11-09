@@ -2,10 +2,10 @@ use std::time::{Duration, Instant};
 
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisRelativeDirection, AxisSource, ButtonState, Device, Event,
-        GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent as _,
-        GestureSwipeUpdateEvent as _, InputBackend, InputEvent, KeyState, KeyboardKeyEvent,
-        PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, Event, GestureBeginEvent,
+        GestureEndEvent, GesturePinchUpdateEvent as _, GestureSwipeUpdateEvent as _, InputBackend,
+        InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        PointerMotionEvent,
     },
     desktop::Window,
     input::{
@@ -518,7 +518,8 @@ impl State {
 
     fn on_pointer_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
         let source = event.source();
-        let directions = self.scroll_directions::<I>(&event);
+        let directions =
+            [Axis::Horizontal, Axis::Vertical].map(|axis| event.relative_direction(axis));
         if scroll_move::moves_windows(source) {
             let amounts = [Axis::Horizontal, Axis::Vertical].map(|axis| event.amount(axis));
             let amounts = amounts.map(|amount| amount.unwrap_or(0.0));
@@ -528,8 +529,8 @@ impl State {
         }
 
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
-        // A device can have a factor of its own. Nested, every event comes from winit's one
-        // stand-in device, so there's no telling the host's devices apart.
+        // A device can have a factor of its own. Nested, every event comes from the host's
+        // seat as a whole, so there's no telling the host's devices apart.
         let device_factor = if self.backend.is_session() {
             let device = event.device();
             // Smithay gives the product first.
@@ -581,25 +582,6 @@ impl State {
 
         pointer.axis(self, frame);
         pointer.frame(self);
-    }
-
-    /// Which way the scrolling in `event` goes relative to the fingers, horizontal then
-    /// vertical. As the root compositor, libinput says in the event. Nested, winit doesn't pass
-    /// the host's word on, so it comes from custco's own connection to the host, or from the
-    /// config when the host can't say.
-    fn scroll_directions<I: InputBackend>(
-        &self,
-        event: &I::PointerAxisEvent,
-    ) -> [AxisRelativeDirection; 2] {
-        if self.backend.is_session() {
-            return [Axis::Horizontal, Axis::Vertical].map(|axis| event.relative_direction(axis));
-        }
-        self.host_scroll_direction
-            .unwrap_or(if self.config.touchpad.natural_scroll {
-                [AxisRelativeDirection::Inverted; 2]
-            } else {
-                [AxisRelativeDirection::Identical; 2]
-            })
     }
 }
 

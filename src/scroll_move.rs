@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Scroll events this far apart belong to different scrolls. Touchpads say when the fingers
-/// lift, but a nested custco gets touchpad scrolling from the host without that.
+/// lift, but a nested custco only hears that from hosts that pass it on.
 const SCROLL_GAP: Duration = Duration::from_millis(200);
 
 /// The scroll under way.

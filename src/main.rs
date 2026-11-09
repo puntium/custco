@@ -118,7 +118,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut startup = reload::startup();
     let config = std::mem::take(&mut startup.config);
     let mut state = match mode {
-        Mode::Nested => backend::winit::start(&mut event_loop, display, config)?,
+        Mode::Nested => backend::wayland::start(&mut event_loop, display, config)?,
         Mode::Session => {
             let state = backend::udev::start(&mut event_loop, display, config)?;
             export_session_environment(&state.socket_name);

@@ -131,6 +131,23 @@ impl Icon {
 }
 
 /// Draws the pointer, for when there's no host compositor to do that.
+/// The cursor size, at a scale of 1, that `XCURSOR_SIZE` asks for.
+pub fn size() -> u32 {
+    std::env::var("XCURSOR_SIZE")
+        .ok()
+        .and_then(|size| size.parse().ok())
+        .unwrap_or(DEFAULT_SIZE)
+}
+
+/// The cursor themes to look in, in turn.
+pub fn theme_names() -> Vec<String> {
+    std::env::var("XCURSOR_THEME")
+        .ok()
+        .into_iter()
+        .chain(FALLBACK_THEMES.map(String::from))
+        .collect()
+}
+
 pub struct Cursor {
     themes: Vec<CursorTheme>,
     size: u32,
@@ -140,20 +157,12 @@ pub struct Cursor {
 
 impl Cursor {
     pub fn new() -> Self {
-        let size = std::env::var("XCURSOR_SIZE")
-            .ok()
-            .and_then(|size| size.parse().ok())
-            .unwrap_or(DEFAULT_SIZE);
-        let themes = std::env::var("XCURSOR_THEME")
-            .ok()
-            .into_iter()
-            .chain(FALLBACK_THEMES.map(String::from))
-            .map(|name| CursorTheme::load(&name))
-            .collect();
-
         Self {
-            themes,
-            size,
+            themes: theme_names()
+                .iter()
+                .map(|name| CursorTheme::load(name))
+                .collect(),
+            size: size(),
             icons: HashMap::new(),
         }
     }

@@ -1,20 +1,16 @@
-mod host;
 pub mod udev;
-pub mod winit;
+pub mod wayland;
 
 use std::time::{Duration, Instant};
 
 use smithay::{
-    backend::{
-        renderer::{
-            element::{
-                memory::MemoryRenderBufferRenderElement, solid::SolidColorRenderElement,
-                surface::WaylandSurfaceRenderElement, texture::TextureRenderElement,
-                utils::RescaleRenderElement, AsRenderElements,
-            },
-            gles::{GlesRenderer, GlesTexture},
+    backend::renderer::{
+        element::{
+            memory::MemoryRenderBufferRenderElement, solid::SolidColorRenderElement,
+            surface::WaylandSurfaceRenderElement, texture::TextureRenderElement,
+            utils::RescaleRenderElement, AsRenderElements,
         },
-        winit::WinitGraphicsBackend,
+        gles::{GlesRenderer, GlesTexture},
     },
     desktop::{layer_map_for_output, Space, Window},
     input::{keyboard::LedState, pointer::CursorImageStatus},
@@ -61,7 +57,7 @@ pub struct Painters {
 /// What custco draws on and takes input from.
 pub enum Backend {
     /// A window inside another compositor.
-    Nested(Box<WinitGraphicsBackend<GlesRenderer>>),
+    Nested(Box<wayland::Nested>),
     /// The screens and input devices themselves, as the root compositor of a session.
     Session(Box<udev::Udev>),
 }
@@ -69,7 +65,7 @@ pub enum Backend {
 impl Backend {
     pub fn renderer(&mut self) -> &mut GlesRenderer {
         match self {
-            Self::Nested(graphics) => graphics.renderer(),
+            Self::Nested(nested) => nested.renderer(),
             Self::Session(udev) => udev.renderer(),
         }
     }
