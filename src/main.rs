@@ -13,6 +13,7 @@ mod handles;
 mod icons;
 mod input;
 mod layers;
+mod lid;
 mod locale1;
 mod minimize;
 mod notify;

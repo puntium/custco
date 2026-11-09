@@ -10,6 +10,8 @@ use std::{
 
 use zbus::blocking::Connection;
 
+use crate::lid::is_built_in;
+
 /// How far one press moves the brightness, in percent.
 pub const STEP: i32 = 5;
 
@@ -27,14 +29,6 @@ pub fn fill_in(template: &[String], output: &str, change: i32) -> Vec<String> {
                 .replace("{change}", &change)
         })
         .collect()
-}
-
-/// Whether a connector named like `eDP-1` is a screen built into the machine, which is the one
-/// a backlight that isn't tied to a connector belongs to.
-fn is_built_in(output: &str) -> bool {
-    ["eDP-", "LVDS-", "DSI-"]
-        .iter()
-        .any(|prefix| output.starts_with(prefix))
 }
 
 /// The backlight under `backlights` that belongs to `output`, by name. A backlight from the GPU

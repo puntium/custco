@@ -16,7 +16,7 @@ use smithay::{
             DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode,
         },
         egl::{EGLContext, EGLDisplay},
-        input::InputEvent,
+        input::{InputEvent, Switch, SwitchState, SwitchToggleEvent},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{damage::Error as DamageError, gles::GlesRenderer},
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
@@ -38,7 +38,10 @@ use smithay::{
             self,
             control::{connector, crtc, ModeTypeFlags},
         },
-        input::{ClickMethod, Device as InputDevice, DeviceCapability, Libinput},
+        input::{
+            event::switch::Switch as LibinputSwitch, ClickMethod, Device as InputDevice,
+            DeviceCapability, Libinput,
+        },
         rustix::fs::OFlags,
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::{backend::GlobalId, Display},
@@ -46,7 +49,7 @@ use smithay::{
     utils::{Clock, DeviceFd, Monotonic},
     wayland::presentation::Refresh,
 };
-use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
+use smithay_drm_extras::drm_scanner::DrmScanner;
 
 use super::{
     pacing::{Pacer, Slot},
@@ -56,6 +59,7 @@ use crate::{
     accel,
     capture::CursorShot,
     config::{Config, DeviceId},
+    lid::{self, is_built_in},
     state::State,
 };
 
@@ -103,6 +107,10 @@ pub struct Udev {
     outputs: Outputs,
     scanner: DrmScanner,
     surfaces: HashMap<crtc::Handle, Surface>,
+    /// Whether the machine has a lid, which is when clamshell mode applies.
+    has_lid: bool,
+    lid_closed: bool,
+    lid_inhibitor: lid::Inhibitor,
 }
 
 impl Udev {
@@ -235,6 +243,9 @@ pub fn start(
         outputs,
         scanner: DrmScanner::new(),
         surfaces: HashMap::new(),
+        has_lid: false,
+        lid_closed: lid::is_closed(),
+        lid_inhibitor: lid::Inhibitor::default(),
     };
     let mut state = State::new(
         event_loop,
@@ -245,6 +256,7 @@ pub fn start(
 
     handle.insert_source(input_events, |mut event, _, state| {
         state.track_input_device(&mut event);
+        state.track_lid(&event);
         state.process_input_event(event);
         state.queue_redraw();
     })?;
@@ -293,6 +305,15 @@ impl State {
                     device.led_update(keyboard.led_state().into());
                     self.udev().keyboards.push(device.clone());
                 }
+                if device.has_capability(DeviceCapability::Switch)
+                    && device.switch_has_switch(LibinputSwitch::Lid) == Ok(true)
+                    && !self.udev().has_lid
+                {
+                    tracing::info!(name = device.name(), "found the lid switch");
+                    lid::check_logind_settings();
+                    self.udev().has_lid = true;
+                    self.update_lid_inhibitor();
+                }
             }
             InputEvent::DeviceRemoved { device } => {
                 let udev = self.udev();
@@ -301,6 +322,25 @@ impl State {
             }
             _ => {}
         }
+    }
+
+    /// Follows the lid opening and closing. The laptop's own screen goes dark while the lid is
+    /// closed, as long as another screen is lit.
+    fn track_lid(&mut self, event: &InputEvent<LibinputInputBackend>) {
+        let InputEvent::SwitchToggle { event } = event else {
+            return;
+        };
+        if SwitchToggleEvent::switch(event) != Some(Switch::Lid) {
+            return;
+        }
+        let closed = SwitchToggleEvent::state(event) == SwitchState::On;
+        let udev = self.udev();
+        if udev.lid_closed == closed {
+            return;
+        }
+        udev.lid_closed = closed;
+        tracing::info!(closed, "the lid moved");
+        self.refresh_screens();
     }
 
     /// Another session is taking over the screens, such as after a VT switch.
@@ -332,7 +372,9 @@ impl State {
             return;
         }
 
-        // Screens may have come and gone in the meantime.
+        // Screens may have come and gone in the meantime, and the lid may have moved. libinput
+        // only reports the lid moving, so it can't say which.
+        self.udev().lid_closed = lid::is_closed();
         self.scan_connectors();
         self.queue_session_redraw();
     }
@@ -357,38 +399,94 @@ impl State {
             return;
         }
 
-        let scan = match udev.scanner.scan_connectors(udev.outputs.device()) {
-            Ok(scan) => scan,
-            Err(error) => {
-                tracing::warn!(%error, "failed to scan connectors");
-                return;
-            }
-        };
-
-        for event in scan {
-            match event {
-                DrmScanEvent::Connected {
-                    connector,
-                    crtc: Some(crtc),
-                } => self.connector_connected(&connector, crtc),
-                DrmScanEvent::Disconnected {
-                    crtc: Some(crtc), ..
-                } => self.connector_disconnected(crtc),
-                _ => {}
-            }
+        if let Err(error) = udev.scanner.scan_connectors(udev.outputs.device()) {
+            tracing::warn!(%error, "failed to scan connectors");
+            return;
         }
+        self.refresh_screens();
+    }
 
+    /// Lights the screens that should be lit, going by the connectors as last scanned and the
+    /// lid, and turns the rest off.
+    fn refresh_screens(&mut self) {
+        if !self.udev().session.is_active() {
+            return;
+        }
+        self.sync_screens();
         self.follow_preferred_modes();
         self.arrange_outputs();
         self.queue_session_redraw();
     }
 
-    fn connector_connected(&mut self, connector: &connector::Info, crtc: crtc::Handle) {
-        let name = format!(
-            "{}-{}",
-            connector.interface().as_str(),
-            connector.interface_id()
-        );
+    /// Every connected screen is lit, except that the laptop's own screen goes dark while the
+    /// lid is closed and another screen is lit. When the other screens can't be lit, it stays
+    /// on, so there's always something to see.
+    fn sync_screens(&mut self) {
+        let udev = self.udev();
+        let connected: Vec<(connector::Info, crtc::Handle)> = udev
+            .scanner
+            .crtcs()
+            .filter(|(info, _)| info.state() == connector::State::Connected)
+            .map(|(info, crtc)| (info.clone(), crtc))
+            .collect();
+
+        // Screens that were unplugged, or whose connector now drives a different CRTC.
+        let gone: Vec<crtc::Handle> = udev
+            .surfaces
+            .iter()
+            .filter(|(&crtc, surface)| {
+                !connected
+                    .iter()
+                    .any(|(info, to)| *to == crtc && info.handle() == surface.connector)
+            })
+            .map(|(&crtc, _)| crtc)
+            .collect();
+        for crtc in gone {
+            self.turn_off_screen(crtc);
+        }
+
+        let (built_in, others): (Vec<_>, Vec<_>) = connected
+            .iter()
+            .partition(|(info, _)| is_built_in(&connector_name(info)));
+        for (info, crtc) in others {
+            if !self.udev().surfaces.contains_key(crtc) {
+                self.turn_on_screen(info, *crtc);
+            }
+        }
+
+        let udev = self.udev();
+        let other_lit = udev
+            .surfaces
+            .values()
+            .any(|surface| !is_built_in(&surface.output.name()));
+        let built_in_lit = !(udev.lid_closed && other_lit);
+        for (info, crtc) in built_in {
+            let lit = self.udev().surfaces.contains_key(crtc);
+            if built_in_lit && !lit {
+                self.turn_on_screen(info, *crtc);
+            } else if !built_in_lit && lit {
+                tracing::info!(name = connector_name(info), "the lid is closed");
+                self.turn_off_screen(*crtc);
+            }
+        }
+
+        self.update_lid_inhibitor();
+    }
+
+    /// Holds logind's lid switch inhibitor while a screen besides the laptop's own is lit. See
+    /// the `lid` module for why.
+    fn update_lid_inhibitor(&mut self) {
+        let udev = self.udev();
+        let docked = udev.has_lid
+            && udev
+                .surfaces
+                .values()
+                .any(|surface| !is_built_in(&surface.output.name()));
+        udev.lid_inhibitor.want(docked);
+    }
+
+    fn turn_on_screen(&mut self, connector: &connector::Info, crtc: crtc::Handle) {
+        let name = connector_name(connector);
         let Some(drm_mode) = preferred_mode(connector) else {
             tracing::warn!(name, "connector has no modes");
             return;
@@ -427,7 +525,7 @@ impl State {
             }
         };
 
-        tracing::info!(name, size = ?mode.size, scale, "screen connected");
+        tracing::info!(name, size = ?mode.size, scale, "screen turned on");
         let global = output.create_global::<State>(&self.display_handle);
         self.space.map_output(&output, (0, 0));
         self.udev().surfaces.insert(
@@ -497,7 +595,9 @@ impl State {
         tracing::info!(name, size = ?mode.size, "screen changed mode");
     }
 
-    fn connector_disconnected(&mut self, crtc: crtc::Handle) {
+    /// Dropping the screen's DRM output turns its CRTC off, which is what tells logind that a
+    /// screen is no longer lit.
+    fn turn_off_screen(&mut self, crtc: crtc::Handle) {
         let udev = self.udev();
         let Some(surface) = udev.surfaces.remove(&crtc) else {
             return;
@@ -506,7 +606,7 @@ impl State {
             udev.handle.remove(timer);
         }
 
-        tracing::info!(name = surface.output.name(), "screen disconnected");
+        tracing::info!(name = surface.output.name(), "screen turned off");
         for layer in layer_map_for_output(&surface.output).layers() {
             layer.layer_surface().send_close();
         }
@@ -752,6 +852,15 @@ fn present(
         sequence,
         flags,
     );
+}
+
+/// The name clients know a screen by, like `eDP-1`.
+fn connector_name(connector: &connector::Info) -> String {
+    format!(
+        "{}-{}",
+        connector.interface().as_str(),
+        connector.interface_id()
+    )
 }
 
 /// The mode a screen asks to be driven at, or failing that the first it offers.

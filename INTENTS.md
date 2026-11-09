@@ -111,6 +111,11 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - The cursor looks the same and is the same size whatever it's over: no bigger over Ghostty than elsewhere, and Quickshell's elements show the cursor theme's cursors, not old-school X11 ones like the pointing finger.
 - On the user's 2x screens the cursor is 36 rather than the usual 24, which was too small.
 
+### Screens and the lid
+
+- Clamshell mode: with an external screen plugged in and the laptop's lid closed, only the external screen is on. Opening the lid turns the built-in panel on as well. Unplugging the external screen with the lid closed puts the laptop to sleep. custco does whatever compositors usually do for this.
+- At startup, custco logs logind's lid settings when they'd stop clamshell mode working as expected, so a future agent can work out why it isn't.
+
 ### Clients and protocols
 
 - Quickshell is supported in custco.
@@ -246,3 +251,5 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### 2026-11-09
 
 - Reported three cursor problems: the cursor is too small on a 2x screen, it gets huge over Ghostty and is small elsewhere, and hovering some Quickshell elements shows an old-school pointing finger rather than a standard cursor. Asked for them fixed, and chose 36 as the cursor size.
+- Asked for clamshell mode: with an external screen and the lid closed, only the external screen is on; opening the lid turns the built-in panel back on too; unplugging the external screen puts the laptop to sleep. Asked for custco to do whatever compositors usually do for this.
+- Asked for custco to detect at startup when logind's lid settings, `HandleLidSwitchDocked` in particular, would get in the way of clamshell mode, and to log it.
