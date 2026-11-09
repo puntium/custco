@@ -122,7 +122,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - `INTENTS.md` stores all of the user's decisions and the things they said they want, including a log of changes, and no agent-made decisions. `CLAUDE.md` indicates this.
 - `follow-ups/` holds a Markdown file per piece of future work to keep track of. When one has been implemented, its file moves to `follow-ups/done/`, its status line says when and in which commit, it gets a "What shipped" and a "Left out" section with the original write-up kept below, and anything left out that's still wanted gets its own follow-up. `CLAUDE.md` describes all this.
-- Open follow-ups: saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, and built-in brightness for external monitors.
+- Open follow-ups: saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, built-in brightness for external monitors, and custco as its own portal backend.
 - Done follow-ups: Alt+Tab, config file reloading, maximize and fullscreen, custom acceleration curves per input device, support for the wp_viewporter protocol, replacing winit in nested mode, and screen capture.
 
 ## Change log
@@ -229,3 +229,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for the follow-up on replacing winit in nested mode to be implemented.
 - Started on screen capture. Chose both wlr-screencopy and ext-image-copy-capture, whole screens only for now; xdg-desktop-portal-wlr with a fuzzel picker for screen sharing; captures showing exactly what's on screen; and, since a capturing client can't be reliably identified, open capture with an indicator rather than a permission prompt. The indicator is a red border round the captured screen, shown while capturing and for about 2 seconds after, and left out of the captures themselves.
 - Chose a NixOS module exported from the flake, imported by both the user's system config and the test VM, as the way the portal setup for screen sharing reaches the system.
+- Asked for a follow-up on custco implementing the screen sharing portal backend itself, in place of xdg-desktop-portal-wlr.
