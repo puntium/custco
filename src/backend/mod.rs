@@ -23,6 +23,7 @@ use smithay::{
 
 use crate::{
     config::Config,
+    cursor::Cursor,
     fade::{self, FadeProgram, Faded},
     fullscreen, handles,
     layers::BELOW_WINDOWS,
@@ -33,7 +34,7 @@ use crate::{
     transition,
 };
 
-const BACKGROUND: [f32; 4] = [0.1, 0.1, 0.12, 1.0];
+pub(crate) const BACKGROUND: [f32; 4] = [0.1, 0.1, 0.12, 1.0];
 
 render_elements! {
     pub Element<=GlesRenderer>;
@@ -52,6 +53,7 @@ pub struct Painters {
     pub titlebar: TitlebarPainter,
     pub switcher: SwitcherPainter,
     pub fade: FadeProgram,
+    pub cursor: Cursor,
 }
 
 /// What custco draws on and takes input from.
@@ -150,6 +152,8 @@ impl State {
         self.refresh_idle_inhibitors();
         self.refresh_transitions();
         self.update_resize_handles();
+        let outputs: Vec<Output> = self.space.outputs().cloned().collect();
+        self.capture.refresh(&outputs);
 
         if let CursorImageStatus::Surface(surface) = &self.cursor_status {
             if !surface.is_alive() {

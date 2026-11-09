@@ -130,7 +130,6 @@ impl Icon {
     }
 }
 
-/// Draws the pointer, for when there's no host compositor to do that.
 /// The cursor size, at a scale of 1, that `XCURSOR_SIZE` asks for.
 pub fn size() -> u32 {
     std::env::var("XCURSOR_SIZE")
@@ -148,6 +147,7 @@ pub fn theme_names() -> Vec<String> {
         .collect()
 }
 
+/// Draws the pointer, for when there's no host compositor to do that, and for captures.
 pub struct Cursor {
     themes: Vec<CursorTheme>,
     size: u32,
@@ -218,6 +218,31 @@ impl Cursor {
                     Kind::Cursor,
                 )
             }
+        }
+    }
+
+    /// Where the hotspot is in the cursor image, or nothing if the cursor is hidden.
+    pub fn hotspot(
+        &mut self,
+        status: &CursorImageStatus,
+        scale: f64,
+        time: Duration,
+    ) -> Option<Point<f64, Logical>> {
+        match status {
+            CursorImageStatus::Hidden => None,
+            CursorImageStatus::Named(icon) => {
+                let icon = self.icon(*icon, scale.ceil() as i32);
+                Some(icon.frame_at(time).hotspot)
+            }
+            CursorImageStatus::Surface(surface) => Some(
+                with_states(surface, |states| {
+                    states
+                        .data_map
+                        .get::<CursorImageSurfaceData>()
+                        .map_or_else(Point::default, |data| data.lock().unwrap().hotspot)
+                })
+                .to_f64(),
+            ),
         }
     }
 

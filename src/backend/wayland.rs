@@ -8,7 +8,7 @@
 
 mod input;
 
-use std::{ffi::c_void, sync::Arc};
+use std::{ffi::c_void, sync::Arc, time::Instant};
 
 use calloop_wayland_source::WaylandSource;
 use smithay::{
@@ -67,7 +67,7 @@ use wayland_protocols::{
 };
 
 use super::{scene_elements, Backend, BACKGROUND};
-use crate::{config::Config, state::State};
+use crate::{capture::CursorShot, config::Config, state::State};
 
 const REFRESH_MILLIHERTZ: i32 = 60_000;
 /// The window's size until the host says otherwise.
@@ -466,6 +466,11 @@ fn redraw(state: &mut State) {
     }
     state.before_frame();
     let cursor = state.cursor_image();
+    let pointer = state
+        .seat
+        .get_pointer()
+        .expect("seat has a pointer")
+        .current_location();
     let marks = state.marks();
 
     let Backend::Nested(nested) = &mut state.backend else {
@@ -482,6 +487,12 @@ fn redraw(state: &mut State) {
         nested.egl_surface.resize(size.w, size.h, 0, 0);
         nested.egl_size = Some(size);
     }
+    // The capture border goes over everything, and the scene comes last, so that captures can
+    // take it on its own.
+    let mut elements = state
+        .capture
+        .border_elements(&nested.output, scale, Instant::now());
+    let scene_start = elements.len();
     {
         let mut framebuffer = match nested.renderer.bind(&mut nested.egl_surface) {
             Ok(framebuffer) => framebuffer,
@@ -490,14 +501,14 @@ fn redraw(state: &mut State) {
                 return;
             }
         };
-        let elements = scene_elements(
+        elements.extend(scene_elements(
             &mut nested.renderer,
             &state.space,
             &nested.output,
             &mut state.painters,
             &marks,
             scale,
-        );
+        ));
         if let Err(error) = nested.damage_tracker.render_output(
             &mut nested.renderer,
             &mut framebuffer,
@@ -524,6 +535,27 @@ fn redraw(state: &mut State) {
     }
 
     let output = nested.output.clone();
+    if state.capture.has_work(&output) {
+        // The host draws the cursor on screen, but captures that want it get custco's.
+        let cursor = match state.space.output_geometry(&output) {
+            Some(geometry) if state.capture.wants_cursor(&output) => CursorShot::new(
+                &mut state.painters.cursor,
+                &mut nested.renderer,
+                &cursor,
+                pointer,
+                geometry,
+                scale,
+                state.start_time.elapsed(),
+            ),
+            _ => CursorShot::default(),
+        };
+        state.capture.serve(
+            &mut nested.renderer,
+            &output,
+            &elements[scene_start..],
+            &cursor,
+        );
+    }
     state.after_frame(&output);
 }
 

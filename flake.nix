@@ -4,7 +4,7 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs =
-    { nixpkgs, ... }:
+    { self, nixpkgs, ... }:
     let
       systems = [
         "x86_64-linux"
@@ -35,6 +35,9 @@
         ];
     in
     {
+      # Sets up the custco session and the portals screen sharing needs.
+      nixosModules.default = import ./nix/module.nix self;
+
       packages = forAllSystems (
         pkgs:
         let
@@ -50,6 +53,7 @@
               fileset = pkgs.lib.fileset.unions [
                 ./Cargo.lock
                 ./Cargo.toml
+                ./custco-portals.conf
                 ./custco.desktop
                 ./src
               ];
@@ -66,6 +70,7 @@
 
             postInstall = ''
               install -Dm644 custco.desktop -t $out/share/wayland-sessions
+              install -Dm644 custco-portals.conf -t $out/share/xdg-desktop-portal
             '';
 
             # An rpath rather than LD_LIBRARY_PATH, which clients would inherit. The display
@@ -93,7 +98,10 @@
           vm =
             (nixpkgs.lib.nixosSystem {
               inherit (pkgs.stdenv.hostPlatform) system;
-              modules = [ ./nix/vm.nix ];
+              modules = [
+                self.nixosModules.default
+                ./nix/vm.nix
+              ];
               specialArgs = { inherit runtimeLibs; };
             }).config.system.build.vm;
         }
@@ -129,6 +137,10 @@
               mpv
               quickshell
               wayland-utils
+
+              # Screen capture clients
+              ffmpeg
+              wf-recorder
 
               # Runs custco as a root compositor, in a VM
               custco-vm

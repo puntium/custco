@@ -110,12 +110,20 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Quickshell is supported in custco.
 - custco supports the wp_viewporter protocol, so video players like mpv, which need it, can open a window.
 
+### Screen capture
+
+- custco supports both wlr-screencopy and ext-image-copy-capture, for whole screens. Capturing single windows isn't part of this first step.
+- Screen sharing from browsers and apps goes through xdg-desktop-portal-wlr, with `fuzzel --dmenu` as its picker for which screen to share.
+- The flake exports a NixOS module that sets up the custco session and the portals screen sharing needs. The user's system config imports it, and the test VM imports the same module.
+- Any client can capture the screen, since a client asking to capture can't be reliably identified. Instead, a thin red border round the edge of a screen shows while it's being captured, and for about 2 seconds after the last captured frame.
+- Captures show exactly what's on screen, custco's own transient visuals included (resize grab targets, the orange scroll-move title bar, the switcher, prompts). The one exception is the capture border, which is left out of captured frames. The cursor is included only when the client asks for it.
+
 ### Process
 
 - `INTENTS.md` stores all of the user's decisions and the things they said they want, including a log of changes, and no agent-made decisions. `CLAUDE.md` indicates this.
 - `follow-ups/` holds a Markdown file per piece of future work to keep track of. When one has been implemented, its file moves to `follow-ups/done/`, its status line says when and in which commit, it gets a "What shipped" and a "Left out" section with the original write-up kept below, and anything left out that's still wanted gets its own follow-up. `CLAUDE.md` describes all this.
-- Open follow-ups: saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, built-in brightness for external monitors, and screen capture.
-- Done follow-ups: Alt+Tab, config file reloading, maximize and fullscreen, custom acceleration curves per input device, support for the wp_viewporter protocol, and replacing winit in nested mode.
+- Open follow-ups: saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, and built-in brightness for external monitors.
+- Done follow-ups: Alt+Tab, config file reloading, maximize and fullscreen, custom acceleration curves per input device, support for the wp_viewporter protocol, replacing winit in nested mode, and screen capture.
 
 ## Change log
 
@@ -219,3 +227,5 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for every Win+arrow snap to glide the way maximizing and unmaximizing do, with one generic function doing the transition.
 - Asked for a more sophisticated way to animate a window's contents during a glide, and chose a crossfade from a snapshot of the old contents to the new ones, starting once the app has drawn at the new size.
 - Asked for the follow-up on replacing winit in nested mode to be implemented.
+- Started on screen capture. Chose both wlr-screencopy and ext-image-copy-capture, whole screens only for now; xdg-desktop-portal-wlr with a fuzzel picker for screen sharing; captures showing exactly what's on screen; and, since a capturing client can't be reliably identified, open capture with an indicator rather than a permission prompt. The indicator is a red border round the captured screen, shown while capturing and for about 2 seconds after, and left out of the captures themselves.
+- Chose a NixOS module exported from the flake, imported by both the user's system config and the test VM, as the way the portal setup for screen sharing reaches the system.

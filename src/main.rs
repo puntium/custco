@@ -1,6 +1,7 @@
 mod accel;
 mod backend;
 mod brightness;
+mod capture;
 mod config;
 mod cursor;
 mod devices;

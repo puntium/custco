@@ -1,8 +1,62 @@
 # Screen capture
 
-Status: idea, not started. Asked for 2026-11-08.
+Status: done 2026-11-08. Asked for 2026-11-08.
 
-## The problem
+## What shipped
+
+- **Both capture protocols, for whole screens**, in `src/capture/`. `screencopy.rs` is
+  wlr-screencopy v3 (whole outputs and regions, `copy` and `copy_with_damage`, shm and
+  dmabuf). `ext.rs` is ext-image-copy-capture with ext-output-image-capture-source,
+  including the separate cursor session (enter, leave, position, hotspot, and frames of the
+  cursor image on a transparent background). `mod.rs` holds what they share.
+- **Captures match what was just shown.** Both draw paths (`src/backend/udev.rs`,
+  `src/backend/wayland.rs`) hand the frame's scene elements to `Capture::serve` right after
+  drawing the output. Each capturing client (a screencopy manager per output, or an ext
+  session) has an offscreen texture and damage tracker. A capture renders into that texture,
+  so damage is what changed since that client's last capture, and then it's copied into the
+  client's buffer: read back for shm, rendered for dmabuf. `copy_with_damage` and ext frames
+  wait until something has changed.
+- **Buffers follow the output's transform**, as both protocols expect. Captures are rendered
+  at the output's mode size with its transform, damage is reported in buffer coordinates, and
+  ext frames carry the transform. Clients turn the image the right way round themselves.
+- **The cursor** is drawn into captures only when asked (`overlay_cursor`, `paint_cursors`).
+  `Cursor` moved from the udev backend into `Painters`, so nested custco can draw it into
+  captures too, even though the host draws it on screen. `Cursor::hotspot` is new.
+- **The capture border.** A red border 3 logical pixels thick goes round a screen while
+  anything is capturing it, and for 2 seconds after the last captured frame. It's drawn on
+  screen but left out of the captures (`Capture::border_elements`). Any client can capture.
+- **Screen sharing through the portal.** `custco-portals.conf` sends ScreenCast and
+  Screenshot to xdg-desktop-portal-wlr and everything else to the GTK portal. The custco
+  package installs it in `share/xdg-desktop-portal`. The flake exports `nixosModules.default`
+  (`nix/module.nix`): `programs.custco.enable` installs custco and its session, turns on the
+  portals with xdg-desktop-portal-wlr and the GTK portal, sets xdg-desktop-portal-wlr's
+  picker to `fuzzel --dmenu`, gives its service grim and slurp for screenshots, and turns on
+  PipeWire. The test VM imports the same module, with a stand-in package for the dev build,
+  and has Firefox for trying screen sharing.
+- The dev shell has `wf-recorder` and `ffmpeg` for testing captures.
+
+Tested nested: grim (which uses ext), `grim -c`, `grim -g`, wf-recorder with shm and with
+dmabuf through VA-API (screencopy with damage), a test client for the ext cursor session, and
+the whole portal path (ScreenCast and Screenshot) on a private D-Bus and PipeWire, with the
+fuzzel picker showing in custco.
+
+Things noticed while testing:
+
+- Nested custco's output reports a `Flipped180` transform, because its GL surface is
+  upside down. Clients that apply the transform get the right picture. wf-recorder's VA-API
+  path doesn't apply its flip, so a nested recording made that way comes out upside down.
+  On a real screen the transform is Normal, so this doesn't come up.
+- xdg-desktop-portal-wlr asks for the next ext frame before destroying the last one. custco
+  allows that once the last frame has been sent ready or failed, as wlroots does.
+
+## Left out
+
+- Capturing single windows. Only whole screens for now, as decided. It needs the window
+  handles from `window-list.md`.
+
+## The write-up before the work
+
+### The problem
 
 Nothing can capture custco's screen. Screenshot tools like grim, recorders like
 wf-recorder and OBS, Quickshell's screencopy views, and screen sharing in browsers all
@@ -39,7 +93,7 @@ are two ways to get one:
   sharing, but means custco carries PipeWire and a D-Bus service itself. It's a lot
   more work.
 
-## What a fix would involve
+### What a fix would involve
 
 - A capture module with the protocol globals, the per-capture frame or session objects,
   and the buffer constraints custco advertises: shm formats, and dmabuf formats from the
@@ -75,7 +129,7 @@ Things for the user to decide:
   the orange two-finger-move title bar, resize grab targets, and title bars in window
   captures.
 
-## When
+### When
 
 Whenever screen sharing or screenshots are needed in the user's own session. Whole-screen
 capture through screencopy or ext and xdg-desktop-portal-wlr can land on its own. Window

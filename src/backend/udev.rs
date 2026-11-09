@@ -1,4 +1,7 @@
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::{
@@ -43,8 +46,8 @@ use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 use super::{scene_elements, Backend, Element, BACKGROUND};
 use crate::{
     accel,
+    capture::CursorShot,
     config::{Config, DeviceId},
-    cursor::Cursor,
     state::State,
 };
 
@@ -92,7 +95,6 @@ pub struct Udev {
     outputs: Outputs,
     scanner: DrmScanner,
     surfaces: HashMap<crtc::Handle, Surface>,
-    cursor: Cursor,
 }
 
 impl Udev {
@@ -219,7 +221,6 @@ pub fn start(
         outputs,
         scanner: DrmScanner::new(),
         surfaces: HashMap::new(),
-        cursor: Cursor::new(),
     };
     let mut state = State::new(
         event_loop,
@@ -591,25 +592,27 @@ impl State {
             unreachable!("only the session backend draws this way");
         };
         let Udev {
-            renderer,
-            surfaces,
-            cursor,
-            ..
+            renderer, surfaces, ..
         } = udev.as_mut();
         let Some(surface) = surfaces.get_mut(&crtc) else {
             return Ok(false);
         };
 
-        let mut elements = match geometry {
-            Some(geometry) if geometry.to_f64().contains(pointer_location) => cursor.elements(
+        // The capture border goes over everything, and the scene comes last, so that captures
+        // can take it on its own.
+        let mut elements = self.capture.border_elements(output, scale, Instant::now());
+        if let Some(geometry) =
+            geometry.filter(|geometry| geometry.to_f64().contains(pointer_location))
+        {
+            elements.extend(self.painters.cursor.elements(
                 renderer,
                 &cursor_image,
                 pointer_location - geometry.loc.to_f64(),
                 scale,
                 time,
-            ),
-            _ => Vec::new(),
-        };
+            ));
+        }
+        let scene_start = elements.len();
         elements.extend(scene_elements(
             renderer,
             &self.space,
@@ -633,6 +636,23 @@ impl State {
 
         if has_damage {
             surface.scanout.queue_frame(())?;
+        }
+
+        if self.capture.has_work(output) {
+            let cursor = match geometry {
+                Some(geometry) if self.capture.wants_cursor(output) => CursorShot::new(
+                    &mut self.painters.cursor,
+                    renderer,
+                    &cursor_image,
+                    pointer_location,
+                    geometry,
+                    scale,
+                    time,
+                ),
+                _ => CursorShot::default(),
+            };
+            self.capture
+                .serve(renderer, output, &elements[scene_start..], &cursor);
         }
         Ok(has_damage)
     }

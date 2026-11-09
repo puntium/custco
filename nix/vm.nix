@@ -72,14 +72,24 @@ let
     echo "--- custco keeps exiting right away, so the session is ending" >>"$log"
   '';
 
+  # Stands in for the custco package in the NixOS module: the session runs the checkout's build,
+  # and the portal config comes from the checkout too.
   sessionPackage =
-    pkgs.writeTextDir "share/wayland-sessions/custco.desktop" ''
-      [Desktop Entry]
-      Name=custco (dev build)
-      Exec=${session}
-      Type=Application
-      DesktopNames=custco
-    ''
+    pkgs.runCommand "custco-vm-session"
+      {
+        desktop = ''
+          [Desktop Entry]
+          Name=custco (dev build)
+          Exec=${session}
+          Type=Application
+          DesktopNames=custco
+        '';
+        passAsFile = [ "desktop" ];
+      }
+      ''
+        install -Dm644 "$desktopPath" $out/share/wayland-sessions/custco.desktop
+        install -Dm644 ${../custco-portals.conf} $out/share/xdg-desktop-portal/custco-portals.conf
+      ''
     // {
       providedSessions = [ "custco" ];
     };
@@ -124,9 +134,13 @@ in
   # logind asks polkit before switching VTs.
   security.polkit.enable = true;
 
+  programs.custco = {
+    enable = true;
+    package = sessionPackage;
+  };
+
   services.displayManager = {
     gdm.enable = true;
-    sessionPackages = [ sessionPackage ];
     defaultSession = "custco";
     autoLogin = {
       enable = true;
@@ -143,6 +157,8 @@ in
 
   environment.systemPackages = with pkgs; [
     adwaita-icon-theme
+    # For trying screen sharing through the portal.
+    firefox
     foot
     fuzzel
     ghostty

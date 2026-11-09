@@ -400,6 +400,7 @@ dependencies = [
  "wayland-cursor",
  "wayland-egl",
  "wayland-protocols",
+ "wayland-protocols-wlr",
  "xcursor",
  "zbus",
 ]

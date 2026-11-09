@@ -125,6 +125,8 @@ pub struct State {
     keymap: Xkb,
     /// What to show about the config file, and since when.
     pub config_notice: Option<(crate::reload::ConfigNotice, std::time::Instant)>,
+    /// Screen captures in progress.
+    pub capture: crate::capture::Capture,
     windows_opened: i32,
 
     pub compositor_state: CompositorState,
@@ -185,6 +187,7 @@ impl State {
 
         let (dmabuf_state, dmabuf_global) = init_dmabuf(&dh, backend.renderer());
         let fade = FadeProgram::compile(backend.renderer()).expect("the fade shader compiles");
+        let capture = crate::capture::Capture::new(&dh, backend.renderer());
 
         Self {
             socket_name: init_wayland_listener(display, event_loop),
@@ -202,6 +205,7 @@ impl State {
                 titlebar: TitlebarPainter::new(),
                 switcher: SwitcherPainter::new(),
                 fade,
+                cursor: crate::cursor::Cursor::new(),
             },
             switcher: None,
             minimized: Vec::new(),
@@ -218,6 +222,7 @@ impl State {
             xkb_from_locale1: None,
             keymap,
             config_notice: None,
+            capture,
             windows_opened: 0,
 
             compositor_state: CompositorState::new::<Self>(&dh),
