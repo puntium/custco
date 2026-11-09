@@ -168,8 +168,14 @@ fn is_touchpad(device: &InputDevice) -> bool {
 /// set once when it's added.
 fn configure_pointer(device: &mut InputDevice, config: &Config) {
     let touchpad = is_touchpad(device);
-    if touchpad && device.config_scroll_has_natural_scroll() {
-        let _ = device.config_scroll_set_natural_scroll_enabled(config.touchpad.natural_scroll);
+    if device.config_scroll_has_natural_scroll() {
+        // Whatever isn't a touchpad goes by the `mouse` block.
+        let natural_scroll = if touchpad {
+            config.touchpad.natural_scroll
+        } else {
+            config.mouse.natural_scroll
+        };
+        let _ = device.config_scroll_set_natural_scroll_enabled(natural_scroll);
     }
     if touchpad {
         // Turning tapping off covers taps with any number of fingers. Tap-and-drag only

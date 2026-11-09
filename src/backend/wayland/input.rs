@@ -635,7 +635,10 @@ impl Dispatch<WlPointer, ()> for State {
         connection: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let natural_scroll = state.config.touchpad.natural_scroll;
+        let natural_scroll = NaturalScroll {
+            touchpad: state.config.touchpad.natural_scroll,
+            mouse: state.config.mouse.natural_scroll,
+        };
         let nested = nested(state);
         let size = nested.size.to_f64();
         let input = &mut nested.seat;
@@ -788,8 +791,19 @@ impl Dispatch<WlPointer, ()> for State {
     }
 }
 
+/// The config's natural scrolling settings, which stand in for the host's word on which way
+/// its scrolling goes until it gives one.
+#[derive(Clone, Copy)]
+struct NaturalScroll {
+    touchpad: bool,
+    mouse: bool,
+}
+
 /// The scrolling gathered up from the pointer's latest frame, if there was any.
-fn take_axis_frame(seat: &mut Seat, natural_scroll: bool) -> Option<InputEvent<HostInput>> {
+fn take_axis_frame(
+    seat: &mut Seat,
+    natural_scroll: NaturalScroll,
+) -> Option<InputEvent<HostInput>> {
     let pointer = seat.pointer.as_mut()?;
     let frame = std::mem::take(&mut pointer.frame);
     if frame.is_empty() {
@@ -801,6 +815,10 @@ fn take_axis_frame(seat: &mut Seat, natural_scroll: bool) -> Option<InputEvent<H
     } else {
         AxisSource::Continuous
     });
+    let natural_scroll = match source {
+        AxisSource::Wheel | AxisSource::WheelTilt => natural_scroll.mouse,
+        AxisSource::Finger | AxisSource::Continuous => natural_scroll.touchpad,
+    };
     Some(InputEvent::PointerAxis {
         event: AxisEvent {
             time: frame.time,

@@ -95,6 +95,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - The config file can set a custom touchpad scroll factor per app, because apps use different scroll multipliers and that makes scrolling feel inconsistent from one app to the next.
 - The config file can set a scroll factor and a custom pointer acceleration curve per input device. A device block picks the device out by name, and can give its vendor:product ID with `id=` alongside the name to pick it out more precisely.
 - There's a way to list the device names custco can match against, and the names stay the same across restarts.
+- Natural scrolling for the mouse is a config option, and it's on by default.
 - On the user's own laptop touchpad, the start of a movement moves the pointer less than libinput's default, so small precise movements are easier, more like macOS.
 - Putting two fingers back down on the touchpad stops an app's kinetic scrolling, such as Chrome's, the way it does in GNOME and niri.
 - A nested custco learns which way the host's scrolling goes from the host itself, through the standard `wl_pointer.axis_relative_direction` event, rather than a custom protocol. Root custco sends that event to its clients.
@@ -255,3 +256,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for clamshell mode: with an external screen and the lid closed, only the external screen is on; opening the lid turns the built-in panel back on too; unplugging the external screen puts the laptop to sleep. Asked for custco to do whatever compositors usually do for this.
 - Asked for custco to detect at startup when logind's lid settings, `HandleLidSwitchDocked` in particular, would get in the way of clamshell mode, and to log it.
 - Reported that screen sharing from Chrome fell back to its tab picker. It turned out the portal was still the one from before the system switch, even after logging out and back in. Asked for that to be fixed, so the session's services restart with each login.
+- Asked whether natural scrolling for the mouse was already a config option, and, since it wasn't, for it to be added and made the default.

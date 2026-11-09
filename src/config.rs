@@ -36,6 +36,7 @@ pub struct Config {
     pub cursor: CursorConfig,
     pub keyboard: Keyboard,
     pub touchpad: Touchpad,
+    pub mouse: Mouse,
     /// Settings for devices picked out by name, from `input { device "name" { ... } }`, in the
     /// order they're in the file.
     pub devices: Vec<Device>,
@@ -56,6 +57,7 @@ impl Default for Config {
             cursor: CursorConfig::default(),
             keyboard: Keyboard::default(),
             touchpad: Touchpad::default(),
+            mouse: Mouse::default(),
             devices: Vec::new(),
         }
     }
@@ -191,6 +193,24 @@ impl Touchpad {
                     .find(|factor| factor.app_id == app_id)
             })
             .map_or(1.0, |factor| factor.factor)
+    }
+}
+
+/// Mouse settings, from `input { mouse { ... } }`. They're for every pointer device that isn't
+/// a touchpad, so pointing sticks and trackballs too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mouse {
+    /// Whether the wheel moves content the way a touchpad with natural scrolling does, so
+    /// rolling it towards you brings up what's further down. On unless `natural-scroll #false`
+    /// turns it off.
+    pub natural_scroll: bool,
+}
+
+impl Default for Mouse {
+    fn default() -> Self {
+        Self {
+            natural_scroll: true,
+        }
     }
 }
 
@@ -489,7 +509,7 @@ fn parse_document(text: &str) -> Result<(Parsed, Vec<Problem>), Vec<Problem>> {
     Ok((parsed, problems))
 }
 
-/// The `input` block, whose `touchpad` block holds libinput settings as niri's does.
+/// The `input` block, whose `touchpad` and `mouse` blocks hold libinput settings as niri's do.
 fn input(
     node: &KdlNode,
     text: &str,
@@ -501,6 +521,7 @@ fn input(
         let result = match section.name().value() {
             "keyboard" => keyboard(section, text, parsed, problems),
             "touchpad" => touchpad(section, text, parsed, problems),
+            "mouse" => mouse(section, text, parsed, problems),
             "device" => device(section, text, parsed, problems),
             name => Err(format!("custco doesn't know `input {{ {name} }}`")),
         };
@@ -646,6 +667,27 @@ fn touchpad(
     }
     problems.extend(block.problem(&accel));
     parsed.config.touchpad.accel = accel;
+    Ok(())
+}
+
+fn mouse(
+    node: &KdlNode,
+    text: &str,
+    parsed: &mut Parsed,
+    problems: &mut Vec<Problem>,
+) -> Result<(), String> {
+    for setting in children(node)? {
+        let line = line_of(text, setting.span().offset());
+        let result = match setting.name().value() {
+            "natural-scroll" => flag(setting).map(|on| parsed.config.mouse.natural_scroll = on),
+            name => Err(format!(
+                "custco doesn't know `input {{ mouse {{ {name} }} }}`"
+            )),
+        };
+        if let Err(message) = result {
+            problems.push(Problem::at(line, message));
+        }
+    }
     Ok(())
 }
 
@@ -1183,6 +1225,26 @@ mod tests {
     }
 
     #[test]
+    fn natural_scroll_is_on_for_mice_unless_the_mouse_block_turns_it_off() {
+        assert!(ok("").mouse.natural_scroll);
+        assert!(ok("input { mouse { } }").mouse.natural_scroll);
+        assert!(
+            ok("input { mouse { natural-scroll; } }")
+                .mouse
+                .natural_scroll
+        );
+        assert!(
+            !ok("input { mouse { natural-scroll #false; } }")
+                .mouse
+                .natural_scroll
+        );
+        // Each block is for its own kind of device.
+        let config = ok("input { touchpad { natural-scroll; }; mouse { natural-scroll #false; } }");
+        assert!(config.touchpad.natural_scroll);
+        assert!(!config.mouse.natural_scroll);
+    }
+
+    #[test]
     fn tapping_is_off_unless_the_touchpad_block_turns_it_on() {
         assert!(!ok("").touchpad.tap);
         assert!(!ok("input { touchpad { } }").touchpad.tap);
@@ -1248,11 +1310,16 @@ mod tests {
                  \x20       natural-scroll \"yes\"\n\
                  \x20       natural-scroll\n\
                  \x20   }\n\
-                 \x20   mouse { natural-scroll; }\n\
+                 \x20   mouse {\n\
+                 \x20       natural-scroll\n\
+                 \x20       tap\n\
+                 \x20       natural-scroll 1\n\
+                 \x20   }\n\
+                 \x20   trackball { natural-scroll; }\n\
                  }\n\
                  input \"x\" { }\n",
             ),
-            [Some(3), Some(4), Some(7), Some(9)]
+            [Some(3), Some(4), Some(9), Some(10), Some(12), Some(14)]
         );
     }
 

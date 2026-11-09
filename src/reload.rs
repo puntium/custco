@@ -204,10 +204,12 @@ impl State {
             cursor,
             keyboard: Keyboard { xkb },
             touchpad,
+            mouse,
             devices,
         } = &self.config;
         let keymap_changed = *xkb != old.keyboard.xkb;
-        let pointers_changed = *touchpad != old.touchpad || *devices != old.devices;
+        let pointers_changed =
+            *touchpad != old.touchpad || *mouse != old.mouse || *devices != old.devices;
         // Moves read the margin as they go.
         let margin_changed = *window_margin != old.window_margin;
         let cursor_changed = *cursor != old.cursor;
