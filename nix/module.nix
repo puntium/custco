@@ -19,8 +19,9 @@ in
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.custco;
       defaultText = lib.literalExpression "custco.packages.\${system}.custco";
       description = ''
-        The custco to run. Besides the program, it provides the session file and the portal
-        config, `share/xdg-desktop-portal/custco-portals.conf`.
+        The custco to run. Besides the program, it provides the session file, the portal
+        config, `share/xdg-desktop-portal/custco-portals.conf`, and the systemd user unit
+        `lib/systemd/user/custco-session.target`.
       '';
     };
   };
@@ -28,6 +29,9 @@ in
   config = lib.mkIf cfg.enable {
     environment.systemPackages = [ cfg.package ];
     services.displayManager.sessionPackages = [ cfg.package ];
+    # custco-session.target, which custco starts and stops to bring graphical-session.target
+    # up and down with each session.
+    systemd.packages = [ cfg.package ];
 
     # Screen sharing from browsers and apps: xdg-desktop-portal hands ScreenCast and Screenshot
     # to xdg-desktop-portal-wlr (see custco-portals.conf), which captures through custco and

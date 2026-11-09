@@ -100,6 +100,31 @@ fn export_session_environment(socket_name: &OsStr) {
     }
 }
 
+/// Brings up graphical-session.target, through custco-session.target, so the user services
+/// that belong to a graphical session start with this one. Those still running from an earlier
+/// session are stopped first, even if it never brought the target up or custco crashed, so they
+/// start afresh with this session's environment and see what changed since, such as portal
+/// backends a system switch installed. The user's systemd outlives a quick logout and login, so
+/// without this they'd carry on from one session to the next.
+fn start_graphical_session() {
+    // This one waits, so that the start below doesn't cancel it.
+    systemctl(&["stop", "graphical-session.target"]);
+    systemctl(&["start", "--no-block", "custco-session.target"]);
+}
+
+/// Stops the services that belong to this session. If custco dies without getting here, the
+/// next custco stops them instead.
+fn end_graphical_session() {
+    systemctl(&["stop", "--no-block", "graphical-session.target"]);
+}
+
+fn systemctl(args: &[&str]) {
+    let status = Command::new("systemctl").arg("--user").args(args).status();
+    if !status.as_ref().is_ok_and(|status| status.success()) {
+        tracing::warn!(?args, ?status, "systemctl --user failed");
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -125,6 +150,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let state = backend::udev::start(&mut event_loop, display, config)?;
             export_session_environment(&state.socket_name);
             state.export_cursor_environment();
+            start_graphical_session();
             state
         }
         Mode::ListDevices => unreachable!("listing devices doesn't start custco"),
@@ -139,10 +165,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     state.watch_config(&event_loop.handle(), startup);
 
     // This can't wait for the next frame, since there are none while on another VT.
-    event_loop.run(None, &mut state, |state| {
+    let result = event_loop.run(None, &mut state, |state| {
         let _ = state.display_handle.flush_clients();
-    })?;
-    Ok(())
+    });
+    if mode == Mode::Session {
+        end_graphical_session();
+    }
+    Ok(result?)
 }
 
 #[cfg(test)]

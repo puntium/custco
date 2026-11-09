@@ -128,6 +128,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - custco supports both wlr-screencopy and ext-image-copy-capture, for whole screens. Capturing single windows isn't part of this first step.
 - Screen sharing from browsers and apps goes through xdg-desktop-portal-wlr, with `fuzzel --dmenu` as its picker for which screen to share.
 - The flake exports a NixOS module that sets up the custco session and the portals screen sharing needs. The user's system config imports it, and the test VM imports the same module.
+- Logging out of custco and back in restarts the user services that belong to the graphical session, the portals among them, so a new session never runs on ones left over from the last.
 - Any client can capture the screen, since a client asking to capture can't be reliably identified. Instead, a thin red border round the edge of a screen shows while it's being captured, and for about 2 seconds after the last captured frame.
 - Captures show exactly what's on screen, custco's own transient visuals included (resize grab targets, the orange scroll-move title bar, the switcher, prompts). The one exception is the capture border, which is left out of captured frames. The cursor is included only when the client asks for it.
 
@@ -253,3 +254,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Reported three cursor problems: the cursor is too small on a 2x screen, it gets huge over Ghostty and is small elsewhere, and hovering some Quickshell elements shows an old-school pointing finger rather than a standard cursor. Asked for them fixed, and chose 36 as the cursor size.
 - Asked for clamshell mode: with an external screen and the lid closed, only the external screen is on; opening the lid turns the built-in panel back on too; unplugging the external screen puts the laptop to sleep. Asked for custco to do whatever compositors usually do for this.
 - Asked for custco to detect at startup when logind's lid settings, `HandleLidSwitchDocked` in particular, would get in the way of clamshell mode, and to log it.
+- Reported that screen sharing from Chrome fell back to its tab picker. It turned out the portal was still the one from before the system switch, even after logging out and back in. Asked for that to be fixed, so the session's services restart with each login.

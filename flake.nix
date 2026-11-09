@@ -54,6 +54,7 @@
                 ./Cargo.lock
                 ./Cargo.toml
                 ./custco-portals.conf
+                ./custco-session.target
                 ./custco.desktop
                 ./src
               ];
@@ -71,6 +72,7 @@
             postInstall = ''
               install -Dm644 custco.desktop -t $out/share/wayland-sessions
               install -Dm644 custco-portals.conf -t $out/share/xdg-desktop-portal
+              install -Dm644 custco-session.target -t $out/lib/systemd/user
             '';
 
             # An rpath rather than LD_LIBRARY_PATH, which clients would inherit. The display

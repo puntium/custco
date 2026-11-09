@@ -73,7 +73,7 @@ let
   '';
 
   # Stands in for the custco package in the NixOS module: the session runs the checkout's build,
-  # and the portal config comes from the checkout too.
+  # and the portal config and session target come from the checkout too.
   sessionPackage =
     pkgs.runCommand "custco-vm-session"
       {
@@ -89,6 +89,7 @@ let
       ''
         install -Dm644 "$desktopPath" $out/share/wayland-sessions/custco.desktop
         install -Dm644 ${../custco-portals.conf} $out/share/xdg-desktop-portal/custco-portals.conf
+        install -Dm644 ${../custco-session.target} $out/lib/systemd/user/custco-session.target
       ''
     // {
       providedSessions = [ "custco" ];
