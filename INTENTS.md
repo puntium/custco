@@ -125,7 +125,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - `INTENTS.md` stores all of the user's decisions and the things they said they want, including a log of changes, and no agent-made decisions. `CLAUDE.md` indicates this.
 - `follow-ups/` holds a Markdown file per piece of future work to keep track of. When one has been implemented, its file moves to `follow-ups/done/`, its status line says when and in which commit, it gets a "What shipped" and a "Left out" section with the original write-up kept below, and anything left out that's still wanted gets its own follow-up. `CLAUDE.md` describes all this.
-- Open follow-ups: saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, built-in brightness for external monitors, and custco as its own portal backend.
+- Open follow-ups: saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, built-in brightness for external monitors, custco as its own portal backend, and screen brightness from the ambient light sensor.
 - Done follow-ups: Alt+Tab, config file reloading, maximize and fullscreen, custom acceleration curves per input device, support for the wp_viewporter protocol, replacing winit in nested mode, and screen capture.
 
 ## Change log
@@ -236,3 +236,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Reported that scrolling in Chrome feels nowhere near the 120 Hz their panel can do, and asked for presentation-time support to be added once it turned out to be missing.
 - Asked for custco's repaint scheduling to be rebuilt: draw timing learned from how long drawing takes rather than a fixed 60% of the frame, and no repainting on a free-running timer while idle, with repaints lined up to vblank.
 - Asked for every kind of touchpad tap to click to be off by default (one finger, multiple fingers, and tap-and-drag), with a config option to turn it on.
+- Asked whether the laptop has an ambient light sensor that could drive automatic screen brightness, and asked for a follow-up on it.
