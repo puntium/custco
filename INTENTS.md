@@ -109,6 +109,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - Quickshell is supported in custco.
 - custco supports the wp_viewporter protocol, so video players like mpv, which need it, can open a window.
+- custco supports the presentation-time protocol (`wp_presentation`), so apps like Chrome can time their frames to the screen. The user's panel is 120 Hz, and scrolling in Chrome should feel like it.
 
 ### Screen capture
 
@@ -230,3 +231,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Started on screen capture. Chose both wlr-screencopy and ext-image-copy-capture, whole screens only for now; xdg-desktop-portal-wlr with a fuzzel picker for screen sharing; captures showing exactly what's on screen; and, since a capturing client can't be reliably identified, open capture with an indicator rather than a permission prompt. The indicator is a red border round the captured screen, shown while capturing and for about 2 seconds after, and left out of the captures themselves.
 - Chose a NixOS module exported from the flake, imported by both the user's system config and the test VM, as the way the portal setup for screen sharing reaches the system.
 - Asked for a follow-up on custco implementing the screen sharing portal backend itself, in place of xdg-desktop-portal-wlr.
+- Reported that scrolling in Chrome feels nowhere near the 120 Hz their panel can do, and asked for presentation-time support to be added once it turned out to be missing.

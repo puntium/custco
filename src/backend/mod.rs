@@ -6,19 +6,30 @@ use std::time::{Duration, Instant};
 use smithay::{
     backend::renderer::{
         element::{
-            memory::MemoryRenderBufferRenderElement, solid::SolidColorRenderElement,
-            surface::WaylandSurfaceRenderElement, texture::TextureRenderElement,
-            utils::RescaleRenderElement, AsRenderElements,
+            default_primary_scanout_output_compare, memory::MemoryRenderBufferRenderElement,
+            solid::SolidColorRenderElement, surface::WaylandSurfaceRenderElement,
+            texture::TextureRenderElement, utils::RescaleRenderElement, AsRenderElements,
+            RenderElementStates,
         },
         gles::{GlesRenderer, GlesTexture},
     },
-    desktop::{layer_map_for_output, Space, Window},
+    desktop::{
+        layer_map_for_output,
+        utils::{
+            surface_presentation_feedback_flags_from_states, surface_primary_scanout_output,
+            update_surface_primary_scanout_output, OutputPresentationFeedback,
+        },
+        Space, Window,
+    },
     input::{keyboard::LedState, pointer::CursorImageStatus},
     output::Output,
-    reexports::{wayland_protocols::xdg::shell::server::xdg_toplevel, wayland_server::Resource},
+    reexports::{
+        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_server::{protocol::wl_surface::WlSurface, Resource},
+    },
     render_elements,
     utils::{Logical, Point, Rectangle, Scale},
-    wayland::shell::wlr_layer::Layer,
+    wayland::{compositor::SurfaceData, shell::wlr_layer::Layer},
 };
 
 use crate::{
@@ -190,6 +201,39 @@ impl State {
         layer_map_for_output(output).cleanup();
         self.popups.cleanup();
     }
+}
+
+/// Takes the presentation feedback that clients asked for from the surfaces drawn into a frame
+/// for `output`, to be answered once that frame is on screen. `states` is what the frame was
+/// drawn from, which also decides which output a surface on several reports its feedback for.
+pub fn take_presentation_feedback(
+    space: &Space<Window>,
+    output: &Output,
+    states: &RenderElementStates,
+) -> OutputPresentationFeedback {
+    let mut feedback = OutputPresentationFeedback::new(output);
+    let note_output = |surface: &WlSurface, data: &SurfaceData| {
+        update_surface_primary_scanout_output(
+            surface,
+            output,
+            data,
+            states,
+            default_primary_scanout_output_compare,
+        );
+    };
+    let flags = |surface: &WlSurface, _: &SurfaceData| {
+        surface_presentation_feedback_flags_from_states(surface, states)
+    };
+
+    for window in space.elements() {
+        window.with_surfaces(note_output);
+        window.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, flags);
+    }
+    for layer in layer_map_for_output(output).layers() {
+        layer.with_surfaces(note_output);
+        layer.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, flags);
+    }
+    feedback
 }
 
 /// Builds the scene front to back. Each title bar sits directly below its own window, so that

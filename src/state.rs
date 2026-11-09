@@ -25,7 +25,7 @@ use smithay::{
             Display, DisplayHandle,
         },
     },
-    utils::{Logical, Point, Rectangle, Serial, SERIAL_COUNTER},
+    utils::{ClockSource, Logical, Monotonic, Point, Rectangle, Serial, SERIAL_COUNTER},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufState},
@@ -34,6 +34,7 @@ use smithay::{
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
         pointer_gestures::PointerGesturesState,
+        presentation::PresentationState,
         selection::data_device::DataDeviceState,
         shell::{
             kde::decoration::KdeDecorationState,
@@ -143,6 +144,7 @@ pub struct State {
     _idle_inhibit_manager_state: IdleInhibitManagerState,
     _output_manager_state: OutputManagerState,
     _pointer_gestures_state: PointerGesturesState,
+    _presentation_state: PresentationState,
     _viewporter_state: ViewporterState,
     _xdg_decoration_state: XdgDecorationState,
 }
@@ -247,6 +249,9 @@ impl State {
             _idle_inhibit_manager_state: IdleInhibitManagerState::new::<Self>(&dh),
             _output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(&dh),
             _pointer_gestures_state: PointerGesturesState::new::<Self>(&dh),
+            // Frames are timed on the monotonic clock, which is what DRM's vblank timestamps
+            // use.
+            _presentation_state: PresentationState::new::<Self>(&dh, Monotonic::ID as u32),
             _viewporter_state: ViewporterState::new::<Self>(&dh),
             _xdg_decoration_state: XdgDecorationState::new::<Self>(&dh),
         }

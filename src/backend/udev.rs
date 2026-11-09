@@ -13,7 +13,7 @@ use smithay::{
             compositor::{FrameFlags, RenderFrameError},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
-            DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmNode,
+            DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode,
         },
         egl::{EGLContext, EGLDisplay},
         input::InputEvent,
@@ -23,7 +23,10 @@ use smithay::{
         udev::{all_gpus, primary_gpu, UdevBackend, UdevEvent},
         SwapBuffersError,
     },
-    desktop::{layer_map_for_output, utils::send_frames_surface_tree},
+    desktop::{
+        layer_map_for_output,
+        utils::{send_frames_surface_tree, OutputPresentationFeedback},
+    },
     input::{keyboard::LedState, pointer::CursorImageStatus},
     output::{Mode, Output, PhysicalProperties, Scale},
     reexports::{
@@ -37,13 +40,15 @@ use smithay::{
         },
         input::{ClickMethod, Device as InputDevice, DeviceCapability, Libinput},
         rustix::fs::OFlags,
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::{backend::GlobalId, Display},
     },
-    utils::DeviceFd,
+    utils::{Clock, DeviceFd, Monotonic},
+    wayland::presentation::Refresh,
 };
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 
-use super::{scene_elements, Backend, Element, BACKGROUND};
+use super::{scene_elements, take_presentation_feedback, Backend, Element, BACKGROUND};
 use crate::{
     accel,
     capture::CursorShot,
@@ -53,8 +58,10 @@ use crate::{
 
 type Allocator = GbmAllocator<DrmDeviceFd>;
 type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
-type Outputs = DrmOutputManager<Allocator, Exporter, (), DrmDeviceFd>;
-type Scanout = DrmOutput<Allocator, Exporter, (), DrmDeviceFd>;
+/// Each queued frame carries the presentation feedback for what's in it, which gets answered
+/// once the frame is on screen.
+type Outputs = DrmOutputManager<Allocator, Exporter, OutputPresentationFeedback, DrmDeviceFd>;
+type Scanout = DrmOutput<Allocator, Exporter, OutputPresentationFeedback, DrmDeviceFd>;
 
 const COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Abgr8888];
 
@@ -237,8 +244,8 @@ pub fn start(
         SessionEvent::PauseSession => state.pause_session(),
         SessionEvent::ActivateSession => state.resume_session(),
     })?;
-    handle.insert_source(drm_events, |event, _, state| match event {
-        DrmEvent::VBlank(crtc) => state.on_vblank(crtc),
+    handle.insert_source(drm_events, |event, metadata, state| match event {
+        DrmEvent::VBlank(crtc) => state.on_vblank(crtc, metadata.take()),
         DrmEvent::Error(error) => tracing::error!(%error, "DRM error"),
     })?;
     handle.insert_source(udev_events, |event, _, state| state.on_udev_event(event))?;
@@ -499,13 +506,17 @@ impl State {
         self.display_handle.remove_global::<State>(surface.global);
     }
 
-    fn on_vblank(&mut self, crtc: crtc::Handle) {
+    fn on_vblank(&mut self, crtc: crtc::Handle, metadata: Option<DrmEventMetadata>) {
         let Some(surface) = self.udev().surfaces.get_mut(&crtc) else {
             return;
         };
         surface.awaiting_vblank = false;
-        if let Err(error) = surface.scanout.frame_submitted() {
-            tracing::warn!(%error, "failed to finish a frame");
+        match surface.scanout.frame_submitted() {
+            Ok(Some(mut feedback)) => {
+                present(&mut feedback, &surface.output, metadata);
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "failed to finish a frame"),
         }
 
         let delay = frame_duration(&surface.output).mul_f64(REPAINT_DELAY);
@@ -622,10 +633,9 @@ impl State {
             scale,
         ));
 
-        let has_damage = surface
+        let frame = surface
             .scanout
             .render_frame(renderer, &elements, BACKGROUND, FRAME_FLAGS)
-            .map(|frame| !frame.is_empty)
             .map_err(|error| match error {
                 RenderFrameError::PrepareFrame(error) => error.into(),
                 RenderFrameError::RenderFrame(DamageError::Rendering(error)) => error.into(),
@@ -633,9 +643,12 @@ impl State {
                     SwapBuffersError::TemporaryFailure(error.to_string().into())
                 }
             })?;
+        let has_damage = !frame.is_empty;
 
+        // Surfaces whose changes didn't make it into a frame keep their feedback for the next.
         if has_damage {
-            surface.scanout.queue_frame(())?;
+            let feedback = take_presentation_feedback(&self.space, output, &frame.states);
+            surface.scanout.queue_frame(feedback)?;
         }
 
         if self.capture.has_work(output) {
@@ -677,6 +690,39 @@ impl State {
             }
         }
     }
+}
+
+/// Tells the clients whose surfaces were in a frame that it's now on screen. DRM's timestamp is
+/// when the flip happened, from the hardware, so it's what clients should time their next frames
+/// from. Without one, now is the best there is.
+fn present(
+    feedback: &mut OutputPresentationFeedback,
+    output: &Output,
+    metadata: Option<DrmEventMetadata>,
+) {
+    let (time, sequence, mut flags) = match metadata {
+        Some(DrmEventMetadata {
+            time: DrmEventTime::Monotonic(time),
+            sequence,
+        }) => (
+            time,
+            sequence as u64,
+            wp_presentation_feedback::Kind::HwClock | wp_presentation_feedback::Kind::HwCompletion,
+        ),
+        _ => (
+            Clock::<Monotonic>::new().now().into(),
+            0,
+            wp_presentation_feedback::Kind::empty(),
+        ),
+    };
+    // Flips always wait for vblank.
+    flags |= wp_presentation_feedback::Kind::Vsync;
+    feedback.presented::<_, Monotonic>(
+        time,
+        Refresh::fixed(frame_duration(output)),
+        sequence,
+        flags,
+    );
 }
 
 /// The mode a screen asks to be driven at, or failing that the first it offers.

@@ -22,10 +22,15 @@ use smithay::{
         },
         renderer::{damage::OutputDamageTracker, gles::GlesRenderer, Bind},
     },
-    desktop::layer_map_for_output,
+    desktop::{layer_map_for_output, utils::OutputPresentationFeedback},
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
-    reexports::{calloop::EventLoop, wayland_server::Display},
-    utils::{Logical, Physical, Size, Transform},
+    reexports::{
+        calloop::EventLoop,
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
+        wayland_server::Display,
+    },
+    utils::{Clock, Logical, Monotonic, Physical, Size, Transform},
+    wayland::presentation::Refresh,
 };
 use wayland_client::{
     delegate_noop,
@@ -66,7 +71,7 @@ use wayland_protocols::{
     },
 };
 
-use super::{scene_elements, Backend, BACKGROUND};
+use super::{scene_elements, take_presentation_feedback, Backend, BACKGROUND};
 use crate::{capture::CursorShot, config::Config, state::State};
 
 const REFRESH_MILLIHERTZ: i32 = 60_000;
@@ -102,6 +107,8 @@ pub struct Nested {
     configured: bool,
     /// Whether a frame has gone to the host that it hasn't said it's done with.
     frame_pending: bool,
+    /// The presentation feedback for that frame, answered when the host says it's done.
+    presentation: Option<OutputPresentationFeedback>,
 
     seat: input::Seat,
     qh: QueueHandle<State>,
@@ -296,6 +303,7 @@ pub fn start(
         },
         configured: false,
         frame_pending: false,
+        presentation: None,
         seat,
         qh,
         connection: connection.clone(),
@@ -509,14 +517,21 @@ fn redraw(state: &mut State) {
             &marks,
             scale,
         ));
-        if let Err(error) = nested.damage_tracker.render_output(
+        match nested.damage_tracker.render_output(
             &mut nested.renderer,
             &mut framebuffer,
             0,
             &elements,
             BACKGROUND,
         ) {
-            tracing::error!(?error, "failed to render the output");
+            Ok(result) => {
+                nested.presentation = Some(take_presentation_feedback(
+                    &state.space,
+                    &nested.output,
+                    &result.states,
+                ));
+            }
+            Err(error) => tracing::error!(?error, "failed to render the output"),
         }
     }
 
@@ -664,7 +679,18 @@ impl Dispatch<WlCallback, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         if let wl_callback::Event::Done { .. } = event {
-            nested(state).frame_pending = false;
+            let nested = nested(state);
+            nested.frame_pending = false;
+            // The host doesn't say exactly when the frame reached its screen, or how fast that
+            // screen goes, so this is only roughly when it was shown.
+            if let Some(mut feedback) = nested.presentation.take() {
+                feedback.presented::<_, Monotonic>(
+                    Clock::<Monotonic>::new().now(),
+                    Refresh::Unknown,
+                    0,
+                    wp_presentation_feedback::Kind::empty(),
+                );
+            }
             redraw(state);
         }
     }
