@@ -9,10 +9,10 @@ use smithay::{
         renderer::{
             element::{
                 memory::MemoryRenderBufferRenderElement, solid::SolidColorRenderElement,
-                surface::WaylandSurfaceRenderElement, utils::RescaleRenderElement,
-                AsRenderElements,
+                surface::WaylandSurfaceRenderElement, texture::TextureRenderElement,
+                utils::RescaleRenderElement, AsRenderElements,
             },
-            gles::GlesRenderer,
+            gles::{GlesRenderer, GlesTexture},
         },
         winit::WinitGraphicsBackend,
     },
@@ -44,6 +44,8 @@ render_elements! {
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
     /// A window stretched over the place it's passing through.
     Stretched=RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+    /// What a window looked like before a transition, fading out over its new contents.
+    Snapshot=TextureRenderElement<GlesTexture>,
     Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
     Solid=SolidColorRenderElement,
     Faded=Faded<Element>,
@@ -275,6 +277,9 @@ pub fn scene_elements(
             };
 
             let corner: Point<i32, _> = location.to_physical_precise_round(scale);
+            if let Some(snapshot) = transition::snapshot_element(window, corner, shown.size, now) {
+                elements.push(faded(Element::from(snapshot)));
+            }
             let surface_origin = corner - geometry.loc.to_physical_precise_round(scale);
             let surfaces = AsRenderElements::<GlesRenderer>::render_elements::<
                 WaylandSurfaceRenderElement<GlesRenderer>,

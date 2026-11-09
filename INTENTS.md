@@ -67,7 +67,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Snapped and maximized windows keep a margin from the screen edges, 10px to start with, set in the config file.
 - Snapping is stateful. From the left half, Win+Up snaps to the upper left quarter. Win+Down from there returns to the whole left half, and Win+Down again snaps to the bottom left.
 - A window snapped to the left half goes back to its unsnapped position on Win+Right. Another Win+Right snaps it to the right half.
-- Double-clicking a window's title bar maximizes it, with a transition animation. Win+Up maximizes an unsnapped window, and maximizing and unmaximizing with Win+arrows glides the same way.
+- Double-clicking a window's title bar maximizes it, with a transition animation. Win+Up maximizes an unsnapped window. Every move with Win+arrows glides the same way: snapping to halves and quarters, unsnapping, maximizing and unmaximizing.
+- While a window glides, its old contents crossfade to its new contents rather than switching in one frame. The fade starts once the app has drawn at the new size.
 - Fullscreen is only ever app-driven, with no custco shortcut for it.
 - An app asking to minimize itself hides the window, and Alt+Tab brings it back.
 
@@ -215,3 +216,5 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for a consolidation pass on `INTENTS.md`: Current intents regrouped by topic with overlapping entries merged, and the change log's repeated 2026-11-07 headings merged into one, with nothing the user asked for dropped.
 - Asked for a follow-up on supporting a screen capture protocol.
 - Reported that moving and squeezing windows kept the margin from the sides and bottom but not from the top, where windows went right up against Quickshell's bar, and asked for the top to keep it too.
+- Asked for every Win+arrow snap to glide the way maximizing and unmaximizing do, with one generic function doing the transition.
+- Asked for a more sophisticated way to animate a window's contents during a glide, and chose a crossfade from a snapshot of the old contents to the new ones, starting once the app has drawn at the new size.

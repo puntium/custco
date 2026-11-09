@@ -89,41 +89,39 @@ impl State {
         let Some(location) = self.space.element_location(window) else {
             return;
         };
-        let shown = toplevel.is_initial_configure_sent();
-        let from = self.current_rect(window);
-
-        let already = fullscreen_of(window)
-            .borrow_mut()
-            .as_mut()
-            .map(|fullscreen| {
-                fullscreen.output = output.clone();
-            });
-        if already.is_none() {
-            let before = Rectangle::new(location, window.geometry().size);
-            let set_aside = self.set_snap_aside(window);
-            *fullscreen_of(window).borrow_mut() = Some(Fullscreen {
-                output,
-                before,
-                set_aside,
-            });
-        }
-        self.drop_resize_anchor(window);
-        self.drop_squeeze(window);
-
-        toplevel.with_pending_state(|state| {
-            state.size = Some(geometry.size);
-            state.states.set(xdg_toplevel::State::Fullscreen);
-            state.states.unset(xdg_toplevel::State::Maximized);
-        });
-        self.space.map_element(window.clone(), geometry.loc, false);
-        self.focus_window(window, SERIAL_COUNTER.next_serial());
-        // Before its first configure, a client gets all this in that.
-        if shown {
-            let serial = toplevel.send_pending_configure();
-            if let Some(from) = from {
-                self.start_transition(window, from, geometry, serial);
+        self.glide(window, |state| {
+            let already = fullscreen_of(window)
+                .borrow_mut()
+                .as_mut()
+                .map(|fullscreen| {
+                    fullscreen.output = output.clone();
+                });
+            if already.is_none() {
+                let before = Rectangle::new(location, window.geometry().size);
+                let set_aside = state.set_snap_aside(window);
+                *fullscreen_of(window).borrow_mut() = Some(Fullscreen {
+                    output,
+                    before,
+                    set_aside,
+                });
             }
-        }
+            state.drop_resize_anchor(window);
+            state.drop_squeeze(window);
+
+            toplevel.with_pending_state(|pending| {
+                pending.size = Some(geometry.size);
+                pending.states.set(xdg_toplevel::State::Fullscreen);
+                pending.states.unset(xdg_toplevel::State::Maximized);
+            });
+            state.space.map_element(window.clone(), geometry.loc, false);
+            state.focus_window(window, SERIAL_COUNTER.next_serial());
+            // Before its first configure, a client gets all this in that.
+            let serial = toplevel
+                .is_initial_configure_sent()
+                .then(|| toplevel.send_pending_configure())
+                .flatten();
+            (geometry, serial)
+        });
     }
 
     /// Takes `window` out of fullscreen, back to where it was before, gliding it there.
@@ -134,18 +132,14 @@ impl State {
         let Some(toplevel) = window.toplevel().cloned() else {
             return;
         };
-        let shown = toplevel.is_initial_configure_sent();
-        let from = self.current_rect(window);
-        toplevel.with_pending_state(|state| {
-            state.states.unset(xdg_toplevel::State::Fullscreen);
-        });
-        let (target, serial) =
-            self.restore_set_aside(window, fullscreen.set_aside, fullscreen.before);
         // Going back to a size the client never had, because it started out fullscreen, leaves
-        // the size to the client, which there's no knowing ahead.
-        if let Some(from) = from.filter(|_| shown && !target.size.is_empty()) {
-            self.start_transition(window, from, target, serial);
-        }
+        // the size to the client, which doesn't glide.
+        self.glide(window, |state| {
+            toplevel.with_pending_state(|pending| {
+                pending.states.unset(xdg_toplevel::State::Fullscreen);
+            });
+            state.restore_set_aside(window, fullscreen.set_aside, fullscreen.before)
+        });
     }
 
     /// Call after a window commits, to keep a fullscreen window centred on its output at

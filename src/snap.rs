@@ -169,14 +169,8 @@ impl State {
         if next == place {
             return;
         }
-        let from = self.current_rect(&window);
         let here = Rectangle::new(location, window.geometry().size);
-        let (target, serial) = self.move_to_place(&window, here, next);
-        // Maximizing and unmaximizing glide, as they do from a double click.
-        let maximizing = place == Some(Place::Maximized) || next == Some(Place::Maximized);
-        if let Some(from) = from.filter(|_| maximizing && !target.size.is_empty()) {
-            self.start_transition(&window, from, target, serial);
-        }
+        self.glide(&window, |state| state.move_to_place(&window, here, next));
     }
 
     /// Maximizes `window`, or puts it back where it was if it already is, gliding it there.
@@ -185,23 +179,15 @@ impl State {
         let Some(location) = self.space.element_location(window) else {
             return;
         };
-        let shown = window
-            .toplevel()
-            .is_some_and(|toplevel| toplevel.is_initial_configure_sent());
-        let from = self.current_rect(window);
-
         let next = if is_maximized(window) {
             None
         } else {
             Some(Place::Maximized)
         };
         let here = Rectangle::new(location, window.geometry().size);
-        let (target, serial) = self.move_to_place(window, here, next);
         // Going back to a size the client never had, because it started out maximized, leaves
-        // the size to the client, which there's no knowing ahead.
-        if let Some(from) = from.filter(|_| shown && !target.size.is_empty()) {
-            self.start_transition(window, from, target, serial);
-        }
+        // the size to the client, which doesn't glide.
+        self.glide(window, |state| state.move_to_place(window, here, next));
     }
 
     /// Puts `window` in `place`, and returns where it went and the configure asking for its
