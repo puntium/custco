@@ -110,6 +110,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Quickshell is supported in custco.
 - custco supports the wp_viewporter protocol, so video players like mpv, which need it, can open a window.
 - custco supports the presentation-time protocol (`wp_presentation`), so apps like Chrome can time their frames to the screen. The user's panel is 120 Hz, and scrolling in Chrome should feel like it.
+- As the root compositor, custco times each frame from how long drawing actually takes, starting just that long before the next vblank, rather than a fixed share of the frame. It only redraws when something has changed, lined up with the screen's vblanks, rather than on a timer while idle.
 
 ### Screen capture
 
@@ -232,3 +233,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Chose a NixOS module exported from the flake, imported by both the user's system config and the test VM, as the way the portal setup for screen sharing reaches the system.
 - Asked for a follow-up on custco implementing the screen sharing portal backend itself, in place of xdg-desktop-portal-wlr.
 - Reported that scrolling in Chrome feels nowhere near the 120 Hz their panel can do, and asked for presentation-time support to be added once it turned out to be missing.
+- Asked for custco's repaint scheduling to be rebuilt: draw timing learned from how long drawing takes rather than a fixed 60% of the frame, and no repainting on a free-running timer while idle, with repaints lined up to vblank.

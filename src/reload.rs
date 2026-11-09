@@ -183,6 +183,7 @@ impl State {
                 self.show_config_problems(problems);
             }
         }
+        self.queue_redraw();
     }
 
     /// Switches to `config`, bringing everything it controls into line with it.

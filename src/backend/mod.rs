@@ -1,3 +1,4 @@
+pub mod pacing;
 pub mod udev;
 pub mod wayland;
 
@@ -143,6 +144,38 @@ pub struct Marks {
 }
 
 impl State {
+    /// Asks for every screen to be drawn again, because something on it may have changed. As
+    /// the root compositor, screens are drawn only when asked; nested, every frame the host
+    /// asks for is drawn anyway.
+    pub fn queue_redraw(&mut self) {
+        if self.backend.is_session() {
+            self.queue_session_redraw();
+        }
+    }
+
+    /// Whether something on `output` changes over time by itself, so that it has to be drawn
+    /// every frame even when nothing comes in. This includes things that change all at once
+    /// after a while, like a notice going away, as well as animations.
+    fn animating(&mut self, output: &Output) -> bool {
+        let now = Instant::now();
+        let cursor = self.cursor_image();
+        let scale = output.current_scale().fractional_scale();
+        self.config_notice.is_some()
+            || self.quit_requested.is_some()
+            || self.switcher.is_some()
+            || self.handles_moving
+            || self
+                .scroll
+                .as_ref()
+                .is_some_and(|scroll| !scroll.is_over(now))
+            || self.capture.is_capturing(output, now)
+            || self
+                .space
+                .elements()
+                .any(|window| fade::is_fading(window, now) || transition::is_running(window))
+            || self.painters.cursor.is_animated(&cursor, scale)
+    }
+
     /// What to show in the frame about to be drawn.
     fn marks(&mut self) -> Marks {
         Marks {

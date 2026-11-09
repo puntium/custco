@@ -48,7 +48,10 @@ use smithay::{
 };
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 
-use super::{scene_elements, take_presentation_feedback, Backend, Element, BACKGROUND};
+use super::{
+    pacing::{Pacer, Slot},
+    scene_elements, take_presentation_feedback, Backend, Element, BACKGROUND,
+};
 use crate::{
     accel,
     capture::CursorShot,
@@ -68,10 +71,6 @@ const COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Abgr8888];
 /// Only the cursor gets a plane of its own. Everything else is composited by the renderer.
 const FRAME_FLAGS: FrameFlags = FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
 
-/// How much of the time between two vblanks to leave clients for drawing, before compositing
-/// what they've got.
-const REPAINT_DELAY: f64 = 0.6;
-
 /// How dense a screen has to be for things to be drawn at double size.
 const HIDPI_THRESHOLD: f64 = 192.0;
 
@@ -88,6 +87,8 @@ struct Surface {
     /// A frame is on its way to the screen, and the vblank event will say when it's there.
     awaiting_vblank: bool,
     repaint_timer: Option<RegistrationToken>,
+    /// When to draw, worked out from when vblanks come and how long drawing takes.
+    pacer: Pacer,
 }
 
 pub struct Udev {
@@ -239,6 +240,7 @@ pub fn start(
     handle.insert_source(input_events, |mut event, _, state| {
         state.track_input_device(&mut event);
         state.process_input_event(event);
+        state.queue_redraw();
     })?;
     handle.insert_source(session_events, |event, _, state| match event {
         SessionEvent::PauseSession => state.pause_session(),
@@ -307,6 +309,7 @@ impl State {
         // repainting does nothing until the session resumes.
         for surface in udev.surfaces.values_mut() {
             surface.awaiting_vblank = false;
+            surface.pacer.lose_track();
         }
     }
 
@@ -326,10 +329,7 @@ impl State {
 
         // Screens may have come and gone in the meantime.
         self.scan_connectors();
-        let crtcs: Vec<_> = self.udev().surfaces.keys().copied().collect();
-        for crtc in crtcs {
-            self.schedule_repaint(crtc, Duration::ZERO);
-        }
+        self.queue_session_redraw();
     }
 
     fn on_udev_event(&mut self, event: UdevEvent) {
@@ -375,6 +375,7 @@ impl State {
 
         self.follow_preferred_modes();
         self.arrange_outputs();
+        self.queue_session_redraw();
     }
 
     fn connector_connected(&mut self, connector: &connector::Info, crtc: crtc::Handle) {
@@ -434,9 +435,10 @@ impl State {
                 mode: drm_mode,
                 awaiting_vblank: false,
                 repaint_timer: None,
+                pacer: Pacer::new(refresh_duration(mode)),
             },
         );
-        self.schedule_repaint(crtc, Duration::ZERO);
+        self.schedule_repaint(crtc);
     }
 
     /// Switches each screen whose preferred mode has changed over to the new one. Monitors hardly
@@ -486,6 +488,7 @@ impl State {
         surface.output.set_preferred(mode);
         surface.output.delete_mode(old);
         surface.mode = drm_mode;
+        surface.pacer.set_refresh(refresh_duration(mode));
         tracing::info!(name, size = ?mode.size, "screen changed mode");
     }
 
@@ -518,26 +521,47 @@ impl State {
             Ok(None) => {}
             Err(error) => tracing::warn!(%error, "failed to finish a frame"),
         }
+        let time = match metadata {
+            Some(DrmEventMetadata {
+                time: DrmEventTime::Monotonic(time),
+                ..
+            }) => time,
+            _ => monotonic_now(),
+        };
+        surface.pacer.presented(time);
 
-        let delay = frame_duration(&surface.output).mul_f64(REPAINT_DELAY);
-        self.schedule_repaint(crtc, delay);
+        // Whatever changed for that frame may well still be changing, so the next vblank gets
+        // a frame too. Things stop once a frame comes out with nothing new in it.
+        self.schedule_repaint(crtc);
     }
 
-    fn schedule_repaint(&mut self, crtc: crtc::Handle, delay: Duration) {
+    pub(super) fn queue_session_redraw(&mut self) {
+        let crtcs: Vec<_> = self.udev().surfaces.keys().copied().collect();
+        for crtc in crtcs {
+            self.schedule_repaint(crtc);
+        }
+    }
+
+    /// Sets up the next draw for `crtc`, at the time its pacer says, unless one is already set
+    /// up or a frame is still on its way, whose vblank will set one up.
+    fn schedule_repaint(&mut self, crtc: crtc::Handle) {
         let udev = self.udev();
         let handle = udev.handle.clone();
         let Some(surface) = udev.surfaces.get_mut(&crtc) else {
             return;
         };
-        if surface.repaint_timer.is_some() {
+        if surface.repaint_timer.is_some() || surface.awaiting_vblank {
             return;
         }
 
+        let now = monotonic_now();
+        let slot = surface.pacer.slot(now);
+        let delay = slot.start.saturating_sub(now);
         let timer = handle.insert_source(Timer::from_duration(delay), move |_, _, state| {
             if let Some(surface) = state.udev().surfaces.get_mut(&crtc) {
                 surface.repaint_timer = None;
             }
-            state.repaint(crtc);
+            state.repaint(crtc, slot);
             TimeoutAction::Drop
         });
         match timer {
@@ -546,7 +570,7 @@ impl State {
         }
     }
 
-    fn repaint(&mut self, crtc: crtc::Handle) {
+    fn repaint(&mut self, crtc: crtc::Handle, slot: Slot) {
         let udev = self.udev();
         if !udev.session.is_active() {
             return;
@@ -559,8 +583,10 @@ impl State {
         }
         let output = surface.output.clone();
 
+        let started = monotonic_now();
         self.before_frame();
         let queued = self.draw(crtc, &output);
+        let took = monotonic_now().saturating_sub(started);
         self.after_frame(&output);
         if let CursorImageStatus::Surface(surface) = &self.cursor_status {
             send_frames_surface_tree(
@@ -572,20 +598,22 @@ impl State {
             );
         }
 
-        let queued = match queued {
-            Ok(queued) => queued,
+        let (queued, failed) = match queued {
+            Ok(queued) => (queued, false),
             Err(error) => {
                 self.recover_from(error);
-                false
+                (false, true)
             }
         };
         if let Some(surface) = self.udev().surfaces.get_mut(&crtc) {
             surface.awaiting_vblank = queued;
+            surface.pacer.drew(slot, started, took, queued);
         }
-        // Nothing changed, or something went wrong, so no vblank is coming to drive the next
-        // repaint.
-        if !queued {
-            self.schedule_repaint(crtc, frame_duration(&output));
+        // With no frame on its way, no vblank is coming to set up the next draw. Until
+        // something asks for one, nothing needs drawing, unless something is moving by itself
+        // or this draw went wrong and has to be tried again.
+        if !queued && (failed || self.animating(&output)) {
+            self.schedule_repaint(crtc);
         }
     }
 
@@ -709,11 +737,7 @@ fn present(
             sequence as u64,
             wp_presentation_feedback::Kind::HwClock | wp_presentation_feedback::Kind::HwCompletion,
         ),
-        _ => (
-            Clock::<Monotonic>::new().now().into(),
-            0,
-            wp_presentation_feedback::Kind::empty(),
-        ),
+        _ => (monotonic_now(), 0, wp_presentation_feedback::Kind::empty()),
     };
     // Flips always wait for vblank.
     flags |= wp_presentation_feedback::Kind::Vsync;
@@ -761,10 +785,20 @@ fn guess_scale(width_pixels: i32, width_mm: u32) -> i32 {
 fn frame_duration(output: &Output) -> Duration {
     output
         .current_mode()
-        .filter(|mode| mode.refresh > 0)
-        .map_or(FALLBACK_FRAME, |mode| {
-            Duration::from_secs_f64(1_000.0 / mode.refresh as f64)
-        })
+        .map_or(FALLBACK_FRAME, refresh_duration)
+}
+
+/// How long each frame lasts in `mode`.
+fn refresh_duration(mode: Mode) -> Duration {
+    if mode.refresh > 0 {
+        Duration::from_secs_f64(1_000.0 / mode.refresh as f64)
+    } else {
+        FALLBACK_FRAME
+    }
+}
+
+fn monotonic_now() -> Duration {
+    Clock::<Monotonic>::new().now().into()
 }
 
 #[cfg(test)]

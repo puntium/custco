@@ -107,6 +107,8 @@ pub struct State {
     /// The edge a click would start resizing, or that's being resized.
     pub resize_edge_in_reach: Option<ResizeEdge>,
     pub handles_updated: std::time::Instant,
+    /// Whether any resize target is still fading or growing towards where it's going.
+    pub handles_moving: bool,
     pub idle_inhibitors: Vec<WlSurface>,
     pub pending_popup_grab: Option<(PopupSurface, WlSeat, Serial)>,
     pub scroll: Option<Scroll>,
@@ -214,6 +216,7 @@ impl State {
             active_resize: None,
             resize_edge_in_reach: None,
             handles_updated: std::time::Instant::now(),
+            handles_moving: false,
             idle_inhibitors: Vec::new(),
             pending_popup_grab: None,
             scroll: None,
@@ -693,6 +696,8 @@ fn init_wayland_listener(display: Display<State>, event_loop: &mut EventLoop<Sta
             |_, display, state| {
                 // Safety: the display is never dropped while this source is alive.
                 unsafe { display.get_mut().dispatch_clients(state).unwrap() };
+                // Whatever a client asked for may show on screen.
+                state.queue_redraw();
                 Ok(PostAction::Continue)
             },
         )

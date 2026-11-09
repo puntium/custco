@@ -31,6 +31,8 @@ const FADE_DISTANCE: f64 = 56.0;
 const NEAR_OPACITY: f32 = 0.55;
 const FADE_IN_SECONDS: f32 = 0.09;
 const FADE_OUT_SECONDS: f32 = 0.18;
+/// The most a single update moves targets along, in seconds of fading.
+const LONGEST_STEP_SECONDS: f32 = 1.0 / 60.0;
 /// How much of its full thickness a target the pointer is just reaching shows, so that it's
 /// visibly still growing until it's in reach.
 const NEAR_GROWTH: f32 = 0.85;
@@ -249,10 +251,16 @@ impl State {
     /// which edge, if any, a click would start resizing.
     pub fn update_resize_handles(&mut self) {
         let now = Instant::now();
-        let elapsed = (now - self.handles_updated).as_secs_f32();
+        // Nothing is drawn while nothing changes, so the last update can be long ago. Steps
+        // are kept to about a frame's worth, so that targets still fade in after a pause.
+        let elapsed = (now - self.handles_updated)
+            .as_secs_f32()
+            .min(LONGEST_STEP_SECONDS);
         self.handles_updated = now;
-        let step = |value: &mut f32, goal: f32| {
+        let mut moving = false;
+        let mut step = |value: &mut f32, goal: f32| {
             *value += (goal - *value).clamp(-elapsed / FADE_OUT_SECONDS, elapsed / FADE_IN_SECONDS);
+            moving |= *value != goal;
         };
 
         let aim = self.resize_aim();
@@ -268,6 +276,7 @@ impl State {
         }
 
         self.resize_edge_in_reach = aim.filter(|aim| aim.in_reach).map(|aim| aim.edge);
+        self.handles_moving = moving;
     }
 
     /// Only one target is ever aimed at, so there's never a question of which one a drag will

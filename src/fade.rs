@@ -87,6 +87,13 @@ pub fn set_target(window: &Window, target: f32, now: Instant) {
     }));
 }
 
+/// Whether `window` is still on its way to how faded it's going to be.
+pub fn is_fading(window: &Window, now: Instant) -> bool {
+    fade_of(window)
+        .get()
+        .is_some_and(|fade| now.saturating_duration_since(fade.since) < DURATION)
+}
+
 /// How faded `window` is at `now`, from 0 (as it is) to 1.
 pub fn amount(window: &Window, now: Instant) -> f32 {
     fade_of(window).get().map_or(0.0, |fade| fade.at(now))

@@ -53,7 +53,7 @@ enum Hold {
 }
 
 impl Scroll {
-    fn is_over(&self, now: Instant) -> bool {
+    pub fn is_over(&self, now: Instant) -> bool {
         now.duration_since(self.last_event) > SCROLL_GAP
     }
 }

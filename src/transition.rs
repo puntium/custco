@@ -150,6 +150,11 @@ fn transition_of(window: &Window) -> &WindowTransition {
         .expect("just inserted")
 }
 
+/// Whether `window` is in a transition, which lasts until it's been seen over before drawing.
+pub fn is_running(window: &Window) -> bool {
+    transition_of(window).borrow().is_some()
+}
+
 /// Where `window`'s geometry is drawn right now, if it's on its way somewhere.
 pub fn shown_rect(window: &Window, now: Instant) -> Option<Rectangle<f64, Logical>> {
     transition_of(window)

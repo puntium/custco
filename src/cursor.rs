@@ -221,6 +221,16 @@ impl Cursor {
         }
     }
 
+    /// Whether the cursor shown for `status` changes over time.
+    pub fn is_animated(&mut self, status: &CursorImageStatus, scale: f64) -> bool {
+        match status {
+            CursorImageStatus::Named(icon) => {
+                self.icon(*icon, scale.ceil() as i32).frames.len() > 1
+            }
+            _ => false,
+        }
+    }
+
     /// Where the hotspot is in the cursor image, or nothing if the cursor is hidden.
     pub fn hotspot(
         &mut self,
