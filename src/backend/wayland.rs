@@ -485,9 +485,12 @@ fn redraw(state: &mut State) {
         unreachable!("only the nested backend draws this way");
     };
     let scale = nested.scale.get();
-    nested
-        .seat
-        .show_cursor(&nested.connection, &cursor, nested.scale.integer());
+    nested.seat.show_cursor(
+        &nested.connection,
+        &cursor,
+        state.painters.cursor.look(),
+        nested.scale.integer(),
+    );
 
     // The surface has to be resized before it's bound, or the old size's buffer gets latched.
     let size = nested.physical_size();

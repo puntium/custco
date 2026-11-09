@@ -28,6 +28,7 @@ use smithay::{
     utils::{ClockSource, Logical, Monotonic, Point, Rectangle, Serial, SERIAL_COUNTER},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
+        cursor_shape::CursorShapeManagerState,
         dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufState},
         idle_inhibit::IdleInhibitManagerState,
         idle_notify::IdleNotifierState,
@@ -142,6 +143,7 @@ pub struct State {
     pub layer_shell_state: WlrLayerShellState,
     pub idle_notifier_state: IdleNotifierState<Self>,
     pub keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
+    _cursor_shape_state: CursorShapeManagerState,
     _dmabuf_global: DmabufGlobal,
     _idle_inhibit_manager_state: IdleInhibitManagerState,
     _output_manager_state: OutputManagerState,
@@ -165,6 +167,7 @@ impl State {
         // The config was validated, so its keymap compiles. Until localed has been heard from,
         // a config that leaves the keymap to it gets xkb's default.
         let mut keymap = config.keyboard.xkb.clone();
+        let cursor_look = crate::cursor::Look::new(&config.cursor);
         if seat.add_keyboard(keymap.to_xkb_config(), 200, 25).is_err() {
             tracing::warn!(
                 ?keymap,
@@ -209,7 +212,7 @@ impl State {
                 titlebar: TitlebarPainter::new(),
                 switcher: SwitcherPainter::new(),
                 fade,
-                cursor: crate::cursor::Cursor::new(),
+                cursor: crate::cursor::Cursor::new(cursor_look),
             },
             switcher: None,
             minimized: Vec::new(),
@@ -248,6 +251,9 @@ impl State {
             layer_shell_state: WlrLayerShellState::new::<Self>(&dh),
             idle_notifier_state: IdleNotifierState::new(&dh, event_loop.handle()),
             keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState::new::<Self>(&dh),
+            // Clients that name the cursor they want, rather than drawing it themselves, all get
+            // custco's, from one theme at one size, at each screen's scale.
+            _cursor_shape_state: CursorShapeManagerState::new::<Self>(&dh),
             _dmabuf_global: dmabuf_global,
             _idle_inhibit_manager_state: IdleInhibitManagerState::new::<Self>(&dh),
             _output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(&dh),
@@ -291,11 +297,20 @@ impl State {
     }
 
     /// The cursor to show, which says so when a click would start a resize, whatever the
-    /// client under the pointer asked for.
+    /// client under the pointer asked for. Over something of custco's own, like a title bar
+    /// or the empty desktop, it's the arrow, rather than whatever the last client set.
     pub fn cursor_image(&self) -> CursorImageStatus {
-        match self.resize_edge_in_reach {
-            Some(edge) => CursorImageStatus::Named(handles::cursor_icon(edge)),
-            None => self.cursor_status.clone(),
+        if let Some(edge) = self.resize_edge_in_reach {
+            return CursorImageStatus::Named(handles::cursor_icon(edge));
+        }
+        let over_client = self
+            .seat
+            .get_pointer()
+            .is_some_and(|pointer| pointer.current_focus().is_some());
+        if over_client {
+            self.cursor_status.clone()
+        } else {
+            CursorImageStatus::default_named()
         }
     }
 
@@ -633,6 +648,11 @@ impl State {
         for variable in HOST_ONLY_VARIABLES {
             command.env_remove(variable);
         }
+        // As the root compositor, custco's cursor settings are the session's, for programs
+        // that draw their own cursors rather than asking custco for one by name.
+        if self.backend.is_session() {
+            command.envs(self.painters.cursor.look().environment());
+        }
 
         match command.stdin(Stdio::null()).spawn() {
             Ok(mut child) => {
@@ -643,6 +663,21 @@ impl State {
                 tracing::error!(%error, %program, "failed to start a program");
             }
         }
+    }
+
+    /// Gives D-Bus and systemd's user services custco's cursor settings, as the environment
+    /// for the programs they start.
+    pub fn export_cursor_environment(&self) {
+        let mut command = Command::new("dbus-update-activation-environment");
+        command.arg("--systemd").args(
+            self.painters
+                .cursor
+                .look()
+                .environment()
+                .into_iter()
+                .map(|(name, value)| format!("{name}={value}")),
+        );
+        self.spawn(command);
     }
 }
 

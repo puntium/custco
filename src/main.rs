@@ -123,6 +123,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Mode::Session => {
             let state = backend::udev::start(&mut event_loop, display, config)?;
             export_session_environment(&state.socket_name);
+            state.export_cursor_environment();
             state
         }
         Mode::ListDevices => unreachable!("listing devices doesn't start custco"),

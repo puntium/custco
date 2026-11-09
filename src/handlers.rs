@@ -3,10 +3,11 @@ use smithay::{
         allocator::dmabuf::Dmabuf,
         renderer::{utils::on_commit_buffer_handler, ImportDma},
     },
-    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_idle_inhibit,
-    delegate_idle_notify, delegate_kde_decoration, delegate_keyboard_shortcuts_inhibit,
-    delegate_layer_shell, delegate_output, delegate_pointer_gestures, delegate_presentation,
-    delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_compositor, delegate_cursor_shape, delegate_data_device, delegate_dmabuf,
+    delegate_idle_inhibit, delegate_idle_notify, delegate_kde_decoration,
+    delegate_keyboard_shortcuts_inhibit, delegate_layer_shell, delegate_output,
+    delegate_pointer_gestures, delegate_presentation, delegate_seat, delegate_shm,
+    delegate_viewporter, delegate_xdg_decoration, delegate_xdg_shell,
     desktop::{
         find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output, LayerSurface,
         PopupKeyboardGrab, PopupKind, PopupPointerGrab, PopupUngrabStrategy, Window,
@@ -66,6 +67,7 @@ use smithay::{
             },
         },
         shm::{ShmHandler, ShmState},
+        tablet_manager::TabletSeatHandler,
     },
 };
 
@@ -182,6 +184,10 @@ impl SeatHandler for State {
         set_data_device_focus(dh, seat, client);
     }
 }
+
+// Needed by the cursor shape protocol, which also covers tablet tools. custco has no tablet
+// support, so there are never any tablet tools to set a shape for.
+impl TabletSeatHandler for State {}
 
 impl SelectionHandler for State {
     type SelectionUserData = ();
@@ -624,6 +630,7 @@ fn click_grab_start_data(
 }
 
 delegate_compositor!(State);
+delegate_cursor_shape!(State);
 delegate_data_device!(State);
 delegate_dmabuf!(State);
 delegate_idle_inhibit!(State);

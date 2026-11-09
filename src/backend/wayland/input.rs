@@ -39,7 +39,7 @@ use wayland_protocols::wp::{
 };
 
 use super::nested;
-use crate::{cursor, state::State};
+use crate::{cursor::Look, state::State};
 
 /// The `wl_seat` version to ask for. 9 is the first whose pointers say which way scrolling
 /// goes. 10 would have the host repeat keys, which custco's clients do for themselves.
@@ -65,8 +65,8 @@ pub struct Seat {
     /// For drawing cursors from the cursor theme, when the host can't draw them by name.
     cursor_surface: WlSurface,
     shm: Option<WlShm>,
-    /// The cursor themes to look in, in turn, and the scale they were loaded for.
-    themes: Option<(Vec<CursorTheme>, i32)>,
+    /// The cursor themes to look in, in turn, and the look and scale they were loaded for.
+    themes: Option<(Vec<CursorTheme>, Look, i32)>,
     /// Which way the host's scrolling goes relative to the fingers, horizontal then vertical,
     /// as of its latest word. `None` until the host has said, which it never does before
     /// `wl_seat` version 9.
@@ -137,12 +137,30 @@ impl Seat {
 
     /// Shows `image` as the cursor over custco's window, at `scale`. Clients' own cursor
     /// surfaces aren't passed on to the host, but custco's named ones are.
-    pub fn show_cursor(&mut self, connection: &Connection, image: &CursorImageStatus, scale: i32) {
+    pub fn show_cursor(
+        &mut self,
+        connection: &Connection,
+        image: &CursorImageStatus,
+        look: &Look,
+        scale: i32,
+    ) {
         let cursor = match image {
             CursorImageStatus::Named(icon) => Cursor::Named(*icon),
             CursorImageStatus::Hidden => Cursor::Hidden,
             CursorImageStatus::Surface(_) => Cursor::Named(CursorIcon::Default),
         };
+        // A new look from the config means loading the themes again and drawing the cursor
+        // from them.
+        if self
+            .themes
+            .as_ref()
+            .is_some_and(|(_, loaded, _)| loaded != look)
+        {
+            self.themes = None;
+            if let Some(pointer) = &mut self.pointer {
+                pointer.shown = None;
+            }
+        }
         let Some(pointer) = &mut self.pointer else {
             return;
         };
@@ -174,18 +192,19 @@ impl Seat {
         if self
             .themes
             .as_ref()
-            .is_none_or(|(_, loaded)| *loaded != scale)
+            .is_none_or(|(_, _, loaded)| *loaded != scale)
         {
-            let size = cursor::size() * scale.max(1) as u32;
-            let themes = cursor::theme_names()
+            let size = look.size * scale.max(1) as u32;
+            let themes = look
+                .themes
                 .iter()
                 .filter_map(|name| {
                     CursorTheme::load_from_name(connection, shm.clone(), name, size).ok()
                 })
                 .collect();
-            self.themes = Some((themes, scale));
+            self.themes = Some((themes, look.clone(), scale));
         }
-        let Some((themes, _)) = &mut self.themes else {
+        let Some((themes, _, _)) = &mut self.themes else {
             return;
         };
         let names: Vec<&str> = std::iter::once(icon.name())
@@ -644,9 +663,10 @@ impl Dispatch<WlPointer, ()> for State {
                 // Entering forgets the cursor, so it has to be set again.
                 pointer.shown = None;
                 let cursor = state.cursor_image();
+                let look = state.painters.cursor.look().clone();
                 let nested = super::nested(state);
                 let scale = nested.scale.integer();
-                nested.seat.show_cursor(connection, &cursor, scale);
+                nested.seat.show_cursor(connection, &cursor, &look, scale);
                 // Entering carries no time, so the motion goes with the latest key's.
                 let time = nested.seat.key_time;
                 motion(time, surface_x, surface_y)

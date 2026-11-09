@@ -106,6 +106,11 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Without a brightness command in the config file, custco changes the brightness itself through logind.
 - Eventually, custco should have built-in logic for controlling the brightness of external monitors of different types. For now, basic control is enough. The first external monitor that matters is the Apple Pro Display XDR, whose brightness already works in the user's other accounts through special utilities, and custco needs to replicate some of what they do. This is written up in `follow-ups/`.
 
+### Cursor
+
+- The cursor looks the same and is the same size whatever it's over: no bigger over Ghostty than elsewhere, and Quickshell's elements show the cursor theme's cursors, not old-school X11 ones like the pointing finger.
+- On the user's 2x screens the cursor is 36 rather than the usual 24, which was too small.
+
 ### Clients and protocols
 
 - Quickshell is supported in custco.
@@ -237,3 +242,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for custco's repaint scheduling to be rebuilt: draw timing learned from how long drawing takes rather than a fixed 60% of the frame, and no repainting on a free-running timer while idle, with repaints lined up to vblank.
 - Asked for every kind of touchpad tap to click to be off by default (one finger, multiple fingers, and tap-and-drag), with a config option to turn it on.
 - Asked whether the laptop has an ambient light sensor that could drive automatic screen brightness, and asked for a follow-up on it.
+
+### 2026-11-09
+
+- Reported three cursor problems: the cursor is too small on a 2x screen, it gets huge over Ghostty and is small elsewhere, and hovering some Quickshell elements shows an old-school pointing finger rather than a standard cursor. Asked for them fixed, and chose 36 as the cursor size.

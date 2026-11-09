@@ -24,6 +24,7 @@ use smithay::reexports::calloop::{
 
 use crate::{
     config::{self, Config, Keyboard, Problem},
+    cursor::Look,
     notify,
     state::State,
 };
@@ -200,6 +201,7 @@ impl State {
             launcher: _,
             brightness_command: _,
             window_margin,
+            cursor,
             keyboard: Keyboard { xkb },
             touchpad,
             devices,
@@ -208,6 +210,8 @@ impl State {
         let pointers_changed = *touchpad != old.touchpad || *devices != old.devices;
         // Moves read the margin as they go.
         let margin_changed = *window_margin != old.window_margin;
+        let cursor_changed = *cursor != old.cursor;
+        let look = Look::new(cursor);
 
         if keymap_changed {
             self.refresh_keymap();
@@ -218,6 +222,15 @@ impl State {
         }
         if margin_changed {
             self.refit_snapped_windows();
+        }
+        // Clients that ask for cursors by name get the new ones straight away. Those that draw
+        // their own keep what they started with, and programs started from now on get the
+        // new settings.
+        if cursor_changed {
+            self.painters.cursor.set_look(look);
+            if self.backend.is_session() {
+                self.export_cursor_environment();
+            }
         }
     }
 

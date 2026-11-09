@@ -33,6 +33,7 @@ pub struct Config {
     /// The gap, in logical pixels, that snapped and maximized windows keep from the edges of
     /// the screen and from each other, and that moved windows keep from the sides and bottom.
     pub window_margin: i32,
+    pub cursor: CursorConfig,
     pub keyboard: Keyboard,
     pub touchpad: Touchpad,
     /// Settings for devices picked out by name, from `input { device "name" { ... } }`, in the
@@ -52,6 +53,7 @@ impl Default for Config {
             launcher: vec!["fuzzel".to_owned()],
             brightness_command: None,
             window_margin: 10,
+            cursor: CursorConfig::default(),
             keyboard: Keyboard::default(),
             touchpad: Touchpad::default(),
             devices: Vec::new(),
@@ -106,6 +108,16 @@ impl Config {
                 .iter()
                 .any(|device| device.accel != Accel::default())
     }
+}
+
+/// The pointer's look, from `cursor { ... }`, named as niri's are. Whatever's left out comes
+/// from `XCURSOR_THEME` and `XCURSOR_SIZE` as custco found them, or the defaults.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CursorConfig {
+    /// The xcursor theme to draw cursors from, like `Adwaita`.
+    pub theme: Option<String>,
+    /// How big cursors are, in logical pixels, so at a scale of 2 they're drawn twice this.
+    pub size: Option<u32>,
 }
 
 /// Keyboard settings, from `input { keyboard { ... } }`.
@@ -465,6 +477,7 @@ fn parse_document(text: &str) -> Result<(Parsed, Vec<Problem>), Vec<Problem>> {
                 command(node).map(|command| parsed.config.brightness_command = Some(command))
             }
             "window-margin" => margin(node).map(|margin| parsed.config.window_margin = margin),
+            "cursor" => cursor(node, text, &mut parsed.config.cursor, &mut problems),
             "input" => input(node, text, &mut parsed, &mut problems),
             name => Err(format!("custco doesn't know `{name}`")),
         };
@@ -496,6 +509,51 @@ fn input(
         }
     }
     Ok(())
+}
+
+fn cursor(
+    node: &KdlNode,
+    text: &str,
+    cursor: &mut CursorConfig,
+    problems: &mut Vec<Problem>,
+) -> Result<(), String> {
+    for setting in children(node)? {
+        let line = line_of(text, setting.span().offset());
+        let result = match setting.name().value() {
+            "xcursor-theme" => string(setting).map(|theme| cursor.theme = Some(theme)),
+            "xcursor-size" => cursor_size(setting).map(|size| cursor.size = Some(size)),
+            name => Err(format!("custco doesn't know `cursor {{ {name} }}`")),
+        };
+        if let Err(message) = result {
+            problems.push(Problem::at(line, message));
+        }
+    }
+    Ok(())
+}
+
+/// The biggest cursor size custco takes, which is already far bigger than any theme draws.
+const MAX_CURSOR_SIZE: u32 = 256;
+
+fn cursor_size(node: &KdlNode) -> Result<u32, String> {
+    let name = node.name().value();
+    if node.children().is_some() {
+        return Err(format!("`{name}` doesn't take a block"));
+    }
+    match node.entries() {
+        [entry] if entry.name().is_none() => entry
+            .value()
+            .as_integer()
+            .and_then(|pixels| u32::try_from(pixels).ok())
+            .filter(|pixels| (1..=MAX_CURSOR_SIZE).contains(pixels))
+            .ok_or_else(|| {
+                format!(
+                    "`{name}` takes a whole number of pixels from 1 to {MAX_CURSOR_SIZE}, and `{}` \
+                     isn't one",
+                    entry.value()
+                )
+            }),
+        _ => Err(format!("`{name}` takes exactly one number")),
+    }
 }
 
 fn keyboard(
@@ -1046,6 +1104,40 @@ mod tests {
             ),
             [Some(1), Some(2), Some(3), Some(4), Some(5)]
         );
+    }
+
+    #[test]
+    fn the_cursor_block_sets_the_theme_and_size() {
+        assert_eq!(ok("").cursor, CursorConfig::default());
+        assert_eq!(
+            ok(r#"cursor { xcursor-theme "Bibata"; xcursor-size 36; }"#).cursor,
+            CursorConfig {
+                theme: Some("Bibata".to_owned()),
+                size: Some(36),
+            }
+        );
+        assert_eq!(
+            ok("cursor { xcursor-size 48; }").cursor,
+            CursorConfig {
+                theme: None,
+                size: Some(48),
+            }
+        );
+    }
+
+    #[test]
+    fn the_cursor_size_is_a_whole_number_of_pixels_above_0() {
+        for text in [
+            "cursor { xcursor-size 0; }",
+            "cursor { xcursor-size -24; }",
+            "cursor { xcursor-size 24.5; }",
+            "cursor { xcursor-size \"24\"; }",
+            "cursor { xcursor-size 9999; }",
+            "cursor { xcursor-theme 3; }",
+            "cursor { size 24; }",
+        ] {
+            assert!(parse(text).is_err(), "{text}");
+        }
     }
 
     #[test]

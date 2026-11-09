@@ -21,7 +21,7 @@ use xcursor::{
     CursorTheme,
 };
 
-use crate::backend::Element;
+use crate::{backend::Element, config::CursorConfig};
 
 const DEFAULT_SIZE: u32 = 24;
 /// Tried in turn after `XCURSOR_THEME`.
@@ -130,40 +130,85 @@ impl Icon {
     }
 }
 
-/// The cursor size, at a scale of 1, that `XCURSOR_SIZE` asks for.
-pub fn size() -> u32 {
-    std::env::var("XCURSOR_SIZE")
-        .ok()
-        .and_then(|size| size.parse().ok())
-        .unwrap_or(DEFAULT_SIZE)
+/// Which cursors to draw and how big: the config file's, or else what custco was started with,
+/// or else the defaults.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    /// The themes to look in, in turn.
+    pub themes: Vec<String>,
+    /// The size at a scale of 1.
+    pub size: u32,
 }
 
-/// The cursor themes to look in, in turn.
-pub fn theme_names() -> Vec<String> {
-    std::env::var("XCURSOR_THEME")
-        .ok()
-        .into_iter()
-        .chain(FALLBACK_THEMES.map(String::from))
-        .collect()
+impl Look {
+    pub fn new(config: &CursorConfig) -> Self {
+        // custco sets these only for the programs it starts, so they're still what it was
+        // started with.
+        let inherited_theme = std::env::var("XCURSOR_THEME")
+            .ok()
+            .filter(|theme| !theme.is_empty());
+        let inherited_size = std::env::var("XCURSOR_SIZE")
+            .ok()
+            .and_then(|size| size.parse().ok())
+            .filter(|size| *size > 0);
+        Self {
+            themes: config
+                .theme
+                .clone()
+                .or(inherited_theme)
+                .into_iter()
+                .chain(FALLBACK_THEMES.map(String::from))
+                .collect(),
+            size: config.size.or(inherited_size).unwrap_or(DEFAULT_SIZE),
+        }
+    }
+
+    /// `XCURSOR_THEME` and `XCURSOR_SIZE` for programs that draw their own cursors, so they
+    /// match custco's. The theme is left out when none of them is installed.
+    pub fn environment(&self) -> Vec<(&'static str, String)> {
+        let theme = self.themes.iter().find(|name| {
+            let theme = CursorTheme::load(name);
+            ["default", "left_ptr"]
+                .iter()
+                .any(|cursor| theme.load_icon(cursor).is_some())
+        });
+        theme
+            .map(|theme| ("XCURSOR_THEME", theme.clone()))
+            .into_iter()
+            .chain([("XCURSOR_SIZE", self.size.to_string())])
+            .collect()
+    }
 }
 
 /// Draws the pointer, for when there's no host compositor to do that, and for captures.
 pub struct Cursor {
+    look: Look,
     themes: Vec<CursorTheme>,
-    size: u32,
     /// Screens can differ in scale, and each wants its own size of cursor.
     icons: HashMap<(CursorIcon, i32), Rc<Icon>>,
 }
 
 impl Cursor {
-    pub fn new() -> Self {
+    pub fn new(look: Look) -> Self {
         Self {
-            themes: theme_names()
+            themes: look
+                .themes
                 .iter()
                 .map(|name| CursorTheme::load(name))
                 .collect(),
-            size: size(),
+            look,
             icons: HashMap::new(),
+        }
+    }
+
+    pub fn look(&self) -> &Look {
+        &self.look
+    }
+
+    /// Switches to drawing cursors with `look`, if that's a change.
+    pub fn set_look(&mut self, look: Look) {
+        if look != self.look {
+            *self = Self::new(look);
         }
     }
 
@@ -278,7 +323,7 @@ impl Cursor {
         self.themes.iter().find_map(|theme| {
             let path = names.iter().find_map(|name| theme.load_icon(name))?;
             let data = std::fs::read(path).ok()?;
-            let size = self.size * buffer_scale as u32;
+            let size = self.look.size * buffer_scale as u32;
             Icon::from_images(&parse_xcursor(&data)?, size, buffer_scale)
         })
     }
