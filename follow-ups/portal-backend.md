@@ -6,17 +6,20 @@ Status: idea, not started. Asked for 2026-11-08, after screen capture landed.
 
 Screen sharing from browsers and apps goes through xdg-desktop-portal, which hands the work
 to a backend. custco's backend today is xdg-desktop-portal-wlr (`custco-portals.conf`,
-`nix/module.nix`). For each share, xdpw runs the picker (`fuzzel --dmenu`), connects to custco
-as an ordinary Wayland client, captures frames with ext-image-copy-capture
-(`src/capture/`), and pushes them into a PipeWire stream that the app reads.
+`nix/module.nix`). For each share, xdpw runs the picker (fuzzel, through
+`nix/share-picker.sh`), connects to custco as an ordinary Wayland client, captures frames with
+ext-image-copy-capture (`src/capture/`), and pushes them into a PipeWire stream that the app
+reads. Since 2026-11-09 the picker lists windows as well as screens.
 
 That works, but it's an outside program custco doesn't control:
 
 - Every frame makes an extra trip: custco renders it into xdpw's buffer, and xdpw then hands
   it to PipeWire.
-- The picker is a generic dmenu list, not something that looks like custco.
-- Sharing a single window would need the window-list protocols (`window-list.md`), only so
-  that xdpw can name windows back to custco, which knows them already.
+- The picker is a generic dmenu list, not something that looks like custco. It shows each
+  window's title and nothing else: no thumbnail, no app name, and nothing to tell apart two
+  windows with the same title.
+- Sharing a single window goes through ext-foreign-toplevel-list (`src/toplevels.rs`), only
+  so that xdpw can name windows back to custco, which knows them already.
 - custco can't tell which app is sharing. The portal front end tells the backend the app's
   ID (reliably for Flatpaks, a best guess for others), but that goes to xdpw. So the capture
   border can't say who's sharing, and custco can't stop a share itself.
@@ -41,6 +44,8 @@ PipeWire stay: apps talk to the first and read the video from the second.
 - **A picker drawn by custco,** in the Slab style, listing screens and windows, instead of
   fuzzel.
 - **Window sharing** from custco's own window list, with no foreign-toplevel protocol needed.
+  Capturing a single window is already there (`Target::Window` in `src/capture/mod.rs`), so
+  this is only a matter of what the picker lists.
 - **The border** can name the app that's sharing, and custco could offer a way to stop a share.
 - **The NixOS module** drops `xdg.portal.wlr` and points the portal config at custco. The
   GTK portal stays for file choosers and the like.
@@ -54,7 +59,5 @@ COSMIC each ship their own backend as a separate program.
 
 ## When
 
-Whenever xdpw gets in the way: wanting window sharing, a custco-styled picker, knowing which
-app is sharing, or less copying for smoother sharing. It would make the window-capture half
-of `window-list.md` unnecessary for screen sharing, so it's worth deciding before starting
-window capture.
+Whenever xdpw gets in the way: wanting a custco-styled picker, knowing which app is sharing,
+or less copying for smoother sharing.

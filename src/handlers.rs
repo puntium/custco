@@ -219,12 +219,20 @@ impl XdgShellHandler for State {
         titlebar::remember_process(&window, pid);
         let location = self.next_window_location();
         self.space.map_element(window.clone(), location, true);
+        self.list_window(&window);
         self.focus_window(&window, SERIAL_COUNTER.next_serial());
+    }
+
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        if let Some(window) = self.window_for_surface(surface.wl_surface()) {
+            self.relist_window(&window);
+        }
     }
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
         // Logged so there's a way to find out what to put in `scroll-factor app-id="..."`.
         if let Some(window) = self.window_for_surface(surface.wl_surface()) {
+            self.relist_window(&window);
             let (title, app_id) = titlebar::toplevel_names(&window);
             tracing::info!(
                 app_id = app_id.as_deref().unwrap_or(""),
@@ -239,6 +247,7 @@ impl XdgShellHandler for State {
         let Some(window) = self.window_for_surface(surface.wl_surface()) else {
             return;
         };
+        self.unlist_window(&window);
         self.space.unmap_elem(&window);
         self.forget_minimized(&window);
         self.focus_topmost_window(SERIAL_COUNTER.next_serial());

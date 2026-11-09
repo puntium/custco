@@ -5,14 +5,16 @@ Status: idea, not started. Asked for 2026-11-08.
 ## The problem
 
 The Quickshell panel in `nix/quickshell/shell.qml` can't show which windows are open or
-switch to one, because custco doesn't speak any foreign-toplevel protocol. Nothing outside
-custco can see the window list, so no taskbar, dock or switcher can be built with it.
+switch to one, because custco doesn't speak the foreign-toplevel protocol that panels use.
+No taskbar, dock or switcher can be built with what it does speak.
 
-Two protocols do this:
+Two protocols list windows:
 
 - `ext-foreign-toplevel-list-v1`, which Smithay 0.7 implements
   (`smithay::wayland::foreign_toplevel_list`). It only lists windows with title, app_id
   and an identifier. No activate, close, or state. On its own it's a read-only list.
+  custco has had this one since 2026-11-09 (`src/toplevels.rs`), because sharing a single
+  window needs it.
 - `wlr-foreign-toplevel-management-unstable-v1`, which Quickshell's `ToplevelManager`
   and most existing bars use. It adds activate, close, minimize, maximize and fullscreen
   requests plus the matching state and output info. Smithay doesn't implement it; niri
@@ -27,9 +29,10 @@ custco.
 - A `foreign_toplevel` module: the manager global, one handle per `Window`, and dispatch
   for the requests. A few hundred lines on the pattern of `src/layers.rs`'s handler
   code.
-- Hooks where the window list changes: `new_toplevel` and `toplevel_destroyed` in
-  `src/handlers.rs`, and `title_changed` and `app_id_changed`, which are currently left
-  at Smithay's empty defaults. The state updates come from `focus_window` and
+- Hooks where the window list changes: `new_toplevel`, `toplevel_destroyed`,
+  `title_changed` and `app_id_changed` in `src/handlers.rs`, which already keep the ext
+  list up to date through `list_window`, `relist_window` and `unlist_window`. The state
+  updates come from `focus_window` and
   `set_keyboard_focus` in `src/state.rs`, and from maximize/fullscreen
   (`maximize-fullscreen.md`) once that exists.
 - Activate requests call `focus_window`. Close requests use the same path as the title

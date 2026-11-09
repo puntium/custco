@@ -9,6 +9,17 @@ self:
 }:
 let
   cfg = config.programs.custco;
+
+  # What xdg-desktop-portal-wlr runs for the user to pick what to share.
+  sharePicker = pkgs.writeShellApplication {
+    name = "custco-share-picker";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.fuzzel
+      pkgs.gnused
+    ];
+    text = builtins.readFile ./share-picker.sh;
+  };
 in
 {
   options.programs.custco = {
@@ -35,7 +46,8 @@ in
 
     # Screen sharing from browsers and apps: xdg-desktop-portal hands ScreenCast and Screenshot
     # to xdg-desktop-portal-wlr (see custco-portals.conf), which captures through custco and
-    # streams over PipeWire. When an app asks to share, the screen to share is picked in fuzzel.
+    # streams over PipeWire. When an app asks to share, the screen or window to share is picked
+    # in fuzzel.
     xdg.portal = {
       enable = true;
       extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
@@ -44,7 +56,7 @@ in
         enable = true;
         settings.screencast = {
           chooser_type = "dmenu";
-          chooser_cmd = "${lib.getExe pkgs.fuzzel} --dmenu --prompt 'Share: '";
+          chooser_cmd = lib.getExe sharePicker;
         };
       };
     };

@@ -25,6 +25,7 @@ mod squeeze;
 mod state;
 mod switcher;
 mod titlebar;
+mod toplevels;
 mod transition;
 
 use std::{ffi::OsStr, process::Command};

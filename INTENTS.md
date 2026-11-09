@@ -126,8 +126,9 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 ### Screen capture
 
-- custco supports both wlr-screencopy and ext-image-copy-capture, for whole screens. Capturing single windows isn't part of this first step.
-- Screen sharing from browsers and apps goes through xdg-desktop-portal-wlr, with `fuzzel --dmenu` as its picker for which screen to share.
+- custco supports both wlr-screencopy and ext-image-copy-capture, for whole screens.
+- Screen sharing from browsers and apps goes through xdg-desktop-portal-wlr, with `fuzzel --dmenu` as its picker for what to share.
+- A single window can be shared as well as a whole screen. The window picker is the simple one: windows are listed in the same fuzzel picker as the screens, rather than in a picker custco draws itself.
 - The flake exports a NixOS module that sets up the custco session and the portals screen sharing needs. The user's system config imports it, and the test VM imports the same module.
 - Logging out of custco and back in restarts the user services that belong to the graphical session, the portals among them, so a new session never runs on ones left over from the last.
 - Any client can capture the screen, since a client asking to capture can't be reliably identified. Instead, a thin red border round the edge of a screen shows while it's being captured, and for about 2 seconds after the last captured frame.
@@ -257,3 +258,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for custco to detect at startup when logind's lid settings, `HandleLidSwitchDocked` in particular, would get in the way of clamshell mode, and to log it.
 - Reported that screen sharing from Chrome fell back to its tab picker. It turned out the portal was still the one from before the system switch, even after logging out and back in. Asked for that to be fixed, so the session's services restart with each login.
 - Asked whether natural scrolling for the mouse was already a config option, and, since it wasn't, for it to be added and made the default.
+- Asked what a simple window picker for screen recording would take, and asked for the fuzzel version to be implemented: windows offered in the existing fuzzel picker, alongside the screens.

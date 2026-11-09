@@ -168,7 +168,7 @@ impl State {
                 .scroll
                 .as_ref()
                 .is_some_and(|scroll| !scroll.is_over(now))
-            || self.capture.is_capturing(output, now)
+            || self.capture.is_capturing(&self.space, output, now)
             || self
                 .space
                 .elements()
@@ -196,8 +196,7 @@ impl State {
         self.refresh_idle_inhibitors();
         self.refresh_transitions();
         self.update_resize_handles();
-        let outputs: Vec<Output> = self.space.outputs().cloned().collect();
-        self.capture.refresh(&outputs);
+        self.capture.refresh(&self.space);
 
         if let CursorImageStatus::Surface(surface) = &self.cursor_status {
             if !surface.is_alive() {

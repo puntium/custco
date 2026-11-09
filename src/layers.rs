@@ -56,6 +56,14 @@ impl State {
             .or_else(|| self.layer_under(&BELOW_WINDOWS, pos))
     }
 
+    /// The window whose own contents are at `pos`, if nothing covers them there.
+    pub fn window_contents_under(&self, pos: Point<f64, Logical>) -> Option<Window> {
+        match self.under(pos)? {
+            Under::Window(window, WindowPart::Surface(_)) => Some(window),
+            _ => None,
+        }
+    }
+
     /// `LayerMap::layer_under` only looks at bounding boxes, so a surface that lets clicks
     /// through with its input region would still stop the search.
     fn layer_under(&self, layers: &[Layer], pos: Point<f64, Logical>) -> Option<Under> {

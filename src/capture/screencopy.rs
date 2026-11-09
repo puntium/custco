@@ -15,7 +15,7 @@ use wayland_protocols_wlr::screencopy::v1::server::{
     zwlr_screencopy_manager_v1::{self, ZwlrScreencopyManagerV1},
 };
 
-use super::{region_in_output, Content, DamageKey, Owner, Pending, Reply};
+use super::{region_in_output, Content, DamageKey, Owner, Pending, Reply, Target};
 use crate::state::State;
 
 const VERSION: u32 = 3;
@@ -153,9 +153,9 @@ impl Dispatch<ZwlrScreencopyFrameV1, ScreencopyFrameData> for State {
         }
 
         state.capture.queue(Pending {
-            output: output.clone(),
-            content: Content::Screen {
-                region: *region,
+            target: Target::Output(output.clone()),
+            content: Content::Scene {
+                region: Some(*region),
                 cursor: data.cursor,
             },
             buffer,

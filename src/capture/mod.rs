@@ -7,13 +7,18 @@
 //! an offscreen texture kept per capturing client, whose damage tracker says what changed since
 //! that client's last capture, and then copied from there into the client's buffer.
 //!
-//! Any client can capture. A screen that's being captured gets a red border round its edge,
-//! which is left out of the captures themselves.
+//! A capture is of a whole screen or, through ext only, of a single window. A window's capture
+//! is of the window's own contents, whatever covers it on screen, and is served along with the
+//! output most of the window is on.
+//!
+//! Any client can capture. A screen or window that's being captured gets a red border round
+//! it, which is left out of the captures themselves.
 
 mod ext;
 mod screencopy;
 
 use std::{
+    cell::Cell,
     collections::HashMap,
     error::Error,
     time::{Duration, Instant},
@@ -25,11 +30,15 @@ use smithay::{
         egl::EGLDevice,
         renderer::{
             damage::OutputDamageTracker,
-            element::{solid::SolidColorRenderElement, Element as _, Id, Kind},
+            element::{
+                solid::SolidColorRenderElement, surface::WaylandSurfaceRenderElement,
+                AsRenderElements, Element as _, Id, Kind,
+            },
             gles::{GlesRenderer, GlesTexture},
             Bind, Color32F, ExportMem, Frame, Offscreen, Renderer,
         },
     },
+    desktop::{Space, Window},
     input::pointer::CursorImageStatus,
     output::Output,
     reexports::wayland_server::{
@@ -37,7 +46,9 @@ use smithay::{
         protocol::{wl_buffer::WlBuffer, wl_shm},
         DisplayHandle, Resource,
     },
-    utils::{Buffer, Clock, Logical, Monotonic, Physical, Point, Rectangle, Size, Transform},
+    utils::{
+        Buffer, Clock, IsAlive, Logical, Monotonic, Physical, Point, Rectangle, Size, Transform,
+    },
     wayland::{
         dmabuf::get_dmabuf,
         shm::{with_buffer_contents, with_buffer_contents_mut},
@@ -55,6 +66,7 @@ use wayland_protocols_wlr::screencopy::v1::server::{
 use crate::{
     backend::{Element, BACKGROUND},
     cursor::Cursor,
+    titlebar, transition,
 };
 
 /// How long the border stays up after the last captured frame. A screenshot is a single
@@ -63,6 +75,8 @@ const BORDER_LINGER: Duration = Duration::from_secs(2);
 /// How thick the border is, in logical pixels.
 const BORDER_WIDTH: i32 = 3;
 const BORDER_COLOR: [f32; 4] = [0.9, 0.12, 0.12, 1.0];
+/// What a capture of a window shows through any part of the window that's see-through.
+const WINDOW_BACKGROUND: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 /// The shm formats captures can be copied into. Every frame is opaque, so the two are the same
 /// bytes.
@@ -90,9 +104,60 @@ pub struct Capture {
     cursor_size: Option<Size<i32, Physical>>,
 }
 
+/// What a capture is of.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    Output(Output),
+    /// A window's own contents, without custco's title bar, whatever covers it on screen.
+    Window(Window),
+}
+
+impl Target {
+    /// The output whose frames captures of this are taken along with: the output itself, or
+    /// the one a window is on. A minimized window isn't on any, so its captures wait.
+    fn output(&self, space: &Space<Window>) -> Option<Output> {
+        match self {
+            Self::Output(output) => Some(output.clone()),
+            Self::Window(window) => home_output(space, window),
+        }
+    }
+
+    /// Whether there's nothing left to capture, and never will be.
+    fn is_gone(&self, space: &Space<Window>) -> bool {
+        match self {
+            Self::Output(output) => !space.outputs().any(|kept| kept == output),
+            Self::Window(window) => !window.alive(),
+        }
+    }
+
+    /// The size of a buffer that holds all of it.
+    fn buffer_size(&self, space: &Space<Window>) -> Option<Size<i32, Physical>> {
+        match self {
+            Self::Output(output) => output_buffer_size(output),
+            Self::Window(window) => window_buffer_size(space, window).map(|(size, _)| size),
+        }
+    }
+}
+
+/// What's kept on a window that's being captured, in its user data.
+struct Captured {
+    /// When a frame of the window was last copied.
+    last_copied: Cell<Option<Instant>>,
+    /// The four sides of its border, top, bottom, left and right.
+    border: [Id; 4],
+}
+
+fn captured(window: &Window) -> &Captured {
+    window.user_data().insert_if_missing(|| Captured {
+        last_copied: Cell::new(None),
+        border: [Id::new(), Id::new(), Id::new(), Id::new()],
+    });
+    window.user_data().get::<Captured>().expect("just inserted")
+}
+
 /// A copy a client asked for that hasn't happened yet.
 struct Pending {
-    output: Output,
+    target: Target,
     content: Content,
     buffer: WlBuffer,
     /// Whether to wait until something has changed since the client's last capture, rather
@@ -105,11 +170,11 @@ struct Pending {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Content {
-    /// What's on the output, or a part of it, in the output's buffer pixels. The buffer is the
-    /// way the output's own framebuffer is, before its transform, and the client applies the
-    /// transform, as screencopy and ext-image-copy-capture both expect.
-    Screen {
-        region: Rectangle<i32, Physical>,
+    /// What's on the target: all of it, or a region of it in its buffer pixels. An output's
+    /// buffer is the way the output's own framebuffer is, before its transform, and the client
+    /// applies the transform, as screencopy and ext-image-copy-capture both expect.
+    Scene {
+        region: Option<Rectangle<i32, Physical>>,
         cursor: bool,
     },
     /// The cursor image on its own.
@@ -159,10 +224,7 @@ impl Reply {
     fn fail(&self, reason: FailureReason) {
         match self {
             Self::Screencopy { frame, .. } => frame.failed(),
-            Self::Ext(frame) => {
-                frame.failed(reason);
-                finish_ext(frame);
-            }
+            Self::Ext(frame) => frame.failed(reason),
         }
     }
 
@@ -193,15 +255,8 @@ impl Reply {
                 }
                 frame.presentation_time(hi, lo, nanos);
                 frame.ready();
-                finish_ext(frame);
             }
         }
-    }
-}
-
-fn finish_ext(frame: &ExtImageCopyCaptureFrameV1) {
-    if let Some(data) = frame.data::<ext::ExtFrameData>() {
-        data.finish();
     }
 }
 
@@ -255,14 +310,61 @@ impl DamageState {
     }
 }
 
+/// What a target looked like in the frame that's just been drawn.
+struct Shot<'a> {
+    target: &'a Target,
+    /// What's on it, front to back, leaving out the capture border and the cursor.
+    scene: &'a [Element],
+    /// The size of a buffer that holds all of it.
+    size: Size<i32, Physical>,
+    scale: f64,
+    /// The transform the buffer needs to show it the right way round.
+    transform: Transform,
+    /// What shows wherever nothing in the scene does.
+    background: [f32; 4],
+    cursor: &'a CursorShot,
+}
+
+/// The pointer as it was in the frame that's just been drawn, for captures that want the
+/// cursor.
+pub struct Pointer<'a> {
+    pub cursor: &'a mut Cursor,
+    pub status: &'a CursorImageStatus,
+    /// In global logical coordinates.
+    pub location: Point<f64, Logical>,
+    /// The window whose contents it's over, if any.
+    pub window: Option<Window>,
+    pub time: Duration,
+}
+
+impl Pointer<'_> {
+    /// The cursor as a capture of `area` sees it. `area` is in global logical coordinates.
+    fn shot(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        area: Rectangle<i32, Logical>,
+        scale: f64,
+    ) -> CursorShot {
+        CursorShot::new(
+            self.cursor,
+            renderer,
+            self.status,
+            self.location,
+            area,
+            scale,
+            self.time,
+        )
+    }
+}
+
 /// The cursor, drawn for captures that ask for it.
 #[derive(Default)]
-pub struct CursorShot {
-    /// The cursor where it is on the output, or nothing if it's elsewhere or hidden.
+struct CursorShot {
+    /// The cursor where it is on the target, or nothing if it's elsewhere or hidden.
     at_pointer: Vec<Element>,
     /// The cursor image on its own, with its top left corner at the origin.
     image: Option<CursorImage>,
-    /// Where the hotspot is on the output, in the output's buffer pixels, if it's on it.
+    /// Where the hotspot is on the target, in the target's buffer pixels, if it's on it.
     position: Option<Point<i32, Physical>>,
 }
 
@@ -273,14 +375,14 @@ struct CursorImage {
 }
 
 impl CursorShot {
-    /// `pointer` is in global logical coordinates, and `output` is the output's place among
+    /// `pointer` is in global logical coordinates, and `area` is the target's place among
     /// them.
-    pub fn new(
+    fn new(
         cursor: &mut Cursor,
         renderer: &mut GlesRenderer,
         status: &CursorImageStatus,
         pointer: Point<f64, Logical>,
-        output: Rectangle<i32, Logical>,
+        area: Rectangle<i32, Logical>,
         scale: f64,
         time: Duration,
     ) -> Self {
@@ -301,16 +403,25 @@ impl CursorShot {
             hotspot: hotspot.to_physical(scale).to_i32_round(),
         });
 
-        let on_output = output.to_f64().contains(pointer);
-        let relative = pointer - output.loc.to_f64();
+        let on_target = area.to_f64().contains(pointer);
+        let relative = pointer - area.loc.to_f64();
         Self {
-            at_pointer: if on_output {
+            at_pointer: if on_target {
                 cursor.elements(renderer, status, relative, scale, time)
             } else {
                 Vec::new()
             },
-            position: on_output.then(|| relative.to_physical(scale).to_i32_round()),
+            position: on_target.then(|| relative.to_physical(scale).to_i32_round()),
             image,
+        }
+    }
+
+    /// The same cursor, but not on the target.
+    fn elsewhere(self) -> Self {
+        Self {
+            at_pointer: Vec::new(),
+            position: None,
+            image: self.image,
         }
     }
 }
@@ -351,80 +462,130 @@ impl Capture {
         }
     }
 
-    /// Whether `output` is being captured, or was in the last couple of seconds.
-    pub fn is_capturing(&self, output: &Output, now: Instant) -> bool {
-        self.pending.iter().any(|pending| pending.output == *output)
+    /// Whether `output` itself is being captured, or was in the last couple of seconds.
+    fn captures_screen(&self, output: &Output, now: Instant) -> bool {
+        let waiting =
+            |pending: &Pending| matches!(&pending.target, Target::Output(of) if of == output);
+        self.pending.iter().any(waiting)
             || self
                 .last_copied
                 .get(&output.name())
                 .is_some_and(|when| now.duration_since(*when) < BORDER_LINGER)
     }
 
-    /// The border round an output that's being captured, front to back. It goes on the screen
-    /// but not into captures.
-    pub fn border_elements(&self, output: &Output, scale: f64, now: Instant) -> Vec<Element> {
+    /// Whether `window` is being captured, or was in the last couple of seconds.
+    fn captures_window(&self, window: &Window, now: Instant) -> bool {
+        let waiting =
+            |pending: &Pending| matches!(&pending.target, Target::Window(of) if of == window);
+        self.pending.iter().any(waiting)
+            || window
+                .user_data()
+                .get::<Captured>()
+                .and_then(|captured| captured.last_copied.get())
+                .is_some_and(|when| now.duration_since(when) < BORDER_LINGER)
+    }
+
+    /// Whether `output` or a window on it is being captured, or was in the last couple of
+    /// seconds.
+    pub fn is_capturing(&self, space: &Space<Window>, output: &Output, now: Instant) -> bool {
+        self.captures_screen(output, now)
+            || space.elements().any(|window| {
+                self.captures_window(window, now)
+                    && space.outputs_for_element(window).contains(output)
+            })
+    }
+
+    /// The borders that go on `output`, front to back: one round its edge if it's being
+    /// captured, and one round each window that is. They go on the screen but not into
+    /// captures.
+    pub fn border_elements(
+        &self,
+        space: &Space<Window>,
+        output: &Output,
+        scale: f64,
+        now: Instant,
+    ) -> Vec<Element> {
         let Some(size) = output_size(output) else {
             return Vec::new();
         };
-        if !self.is_capturing(output, now) {
-            return Vec::new();
-        }
         let width = (f64::from(BORDER_WIDTH) * scale).round().max(1.0) as i32;
-        border_rects(size, width)
-            .into_iter()
-            .zip(&self.border)
-            .map(|(rect, id)| {
-                SolidColorRenderElement::new(
-                    id.clone(),
-                    rect,
-                    0,
-                    Color32F::from(BORDER_COLOR),
-                    Kind::Unspecified,
-                )
-                .into()
-            })
-            .collect()
+        let side = |(rect, id): (Rectangle<i32, Physical>, &Id)| -> Element {
+            SolidColorRenderElement::new(
+                id.clone(),
+                rect,
+                0,
+                Color32F::from(BORDER_COLOR),
+                Kind::Unspecified,
+            )
+            .into()
+        };
+
+        let mut elements = Vec::new();
+        if self.captures_screen(output, now) {
+            let edge = border_rects(Rectangle::from_size(size), width);
+            elements.extend(edge.into_iter().zip(&self.border).map(side));
+        }
+        let Some(origin) = space.output_geometry(output).map(|geometry| geometry.loc) else {
+            return elements;
+        };
+        for window in space.elements().rev() {
+            if !self.captures_window(window, now) {
+                continue;
+            }
+            let around = shown_frame(space, window, now).and_then(|frame| {
+                let frame = Rectangle::new(frame.loc - origin, frame.size);
+                window_border_area(frame, scale, width, size)
+            });
+            if let Some(around) = around {
+                let sides = border_rects(around, width);
+                elements.extend(sides.into_iter().zip(&captured(window).border).map(side));
+            }
+        }
+        elements
     }
 
-    /// Whether any capture of `output` needs the cursor drawn.
-    pub fn wants_cursor(&self, output: &Output) -> bool {
+    /// Whether any capture of `target` needs the cursor drawn.
+    fn wants_cursor(&self, target: &Target) -> bool {
         self.pending.iter().any(|pending| {
-            pending.output == *output
+            pending.target == *target
                 && matches!(
                     pending.content,
-                    Content::Cursor | Content::Screen { cursor: true, .. }
+                    Content::Cursor | Content::Scene { cursor: true, .. }
                 )
         }) || self
             .cursor_sessions
             .iter()
-            .any(|session| session.output == *output)
+            .any(|session| session.target == *target)
     }
 
-    /// Whether there's anything to do for `output` after drawing it.
-    pub fn has_work(&self, output: &Output) -> bool {
-        self.pending.iter().any(|pending| pending.output == *output)
+    /// Whether there's anything to do after drawing `output`, for it or for a window on it.
+    pub fn has_work(&self, space: &Space<Window>, output: &Output) -> bool {
+        let here = |target: &Target| target.output(space).as_ref() == Some(output);
+        self.pending.iter().any(|pending| here(&pending.target))
             || self
                 .cursor_sessions
                 .iter()
-                .any(|session| session.output == *output)
+                .any(|session| here(&session.target))
     }
 
-    /// Call before drawing, to let go of captures of outputs that have gone away and to tell
-    /// sessions about outputs that have changed size.
-    pub fn refresh(&mut self, outputs: &[Output]) {
-        let gone = |output: &Output| !outputs.contains(output);
-        for pending in self.pending.iter().filter(|pending| gone(&pending.output)) {
-            pending.reply.fail(FailureReason::Stopped);
+    /// Call before drawing, to let go of captures of outputs and windows that have gone away
+    /// and to tell sessions about ones that have changed size.
+    pub fn refresh(&mut self, space: &Space<Window>) {
+        for pending in &self.pending {
+            if pending.target.is_gone(space) {
+                pending.reply.fail(FailureReason::Stopped);
+            }
         }
-        self.pending.retain(|pending| !gone(&pending.output));
+        self.pending
+            .retain(|pending| !pending.target.is_gone(space));
 
         let mut stopped = Vec::new();
         for session in &mut self.sessions {
-            if gone(&session.output) {
+            if session.target.is_gone(space) {
                 session.session.stopped();
                 stopped.push(session.session.id());
             } else if session.kind != ext::Kind::Cursor {
-                if let Some(size) = output_buffer_size(&session.output) {
+                if let Some(size) = session.target.buffer_size(space) {
                     if size != session.size {
                         session.size = size;
                         session.send_constraints(self.dmabuf_device, &self.dmabuf_formats);
@@ -435,32 +596,126 @@ impl Capture {
         self.sessions
             .retain(|session| !stopped.contains(&session.session.id()));
         self.cursor_sessions
-            .retain(|session| !gone(&session.output));
+            .retain(|session| !session.target.is_gone(space));
     }
 
-    /// Serves the pending captures of `output`, which has just been drawn from `scene` (leaving
-    /// out the border and cursor).
+    /// Serves the captures waiting on `output`, which has just been drawn from `scene` (leaving
+    /// out the border and cursor), and those waiting on the windows on it.
     pub fn serve(
         &mut self,
         renderer: &mut GlesRenderer,
+        space: &Space<Window>,
         output: &Output,
         scene: &[Element],
-        cursor: &CursorShot,
+        pointer: &mut Pointer<'_>,
     ) {
+        let scale = output.current_scale().fractional_scale();
+
+        let target = Target::Output(output.clone());
+        // An output that's just been drawn has a mode, and so a size.
+        if let Some(size) = output_buffer_size(output) {
+            let cursor = match space.output_geometry(output) {
+                Some(geometry) if self.wants_cursor(&target) => {
+                    pointer.shot(renderer, geometry, scale)
+                }
+                _ => CursorShot::default(),
+            };
+            let shot = Shot {
+                target: &target,
+                scene,
+                size,
+                scale,
+                transform: output.current_transform(),
+                background: BACKGROUND,
+                cursor: &cursor,
+            };
+            if self.serve_shot(renderer, &shot) {
+                self.last_copied.insert(output.name(), Instant::now());
+            }
+        }
+
+        for window in self.waiting_windows() {
+            if home_output(space, &window).as_ref() != Some(output) {
+                continue;
+            }
+            let Some((area, (size, _))) = space
+                .element_geometry(&window)
+                .zip(window_buffer_size(space, &window))
+            else {
+                continue;
+            };
+            // The window's surfaces and menus, with the corner of its contents at the buffer's.
+            let corner: Point<i32, Physical> =
+                window.geometry().loc.to_physical_precise_round(scale);
+            let surfaces = AsRenderElements::<GlesRenderer>::render_elements::<
+                WaylandSurfaceRenderElement<GlesRenderer>,
+            >(
+                &window,
+                renderer,
+                Point::default() - corner,
+                scale.into(),
+                1.0,
+            );
+            let scene: Vec<Element> = surfaces.into_iter().map(Element::from).collect();
+
+            let target = Target::Window(window.clone());
+            let cursor = if self.wants_cursor(&target) {
+                let cursor = pointer.shot(renderer, area, scale);
+                // Over something that covers the window, the cursor isn't on the window.
+                if pointer.window.as_ref() == Some(&window) {
+                    cursor
+                } else {
+                    cursor.elsewhere()
+                }
+            } else {
+                CursorShot::default()
+            };
+            let shot = Shot {
+                target: &target,
+                scene: &scene,
+                size,
+                scale,
+                transform: Transform::Normal,
+                background: WINDOW_BACKGROUND,
+                cursor: &cursor,
+            };
+            if self.serve_shot(renderer, &shot) {
+                captured(&window).last_copied.set(Some(Instant::now()));
+            }
+        }
+    }
+
+    /// The windows that have captures waiting or cursor sessions to keep up to date.
+    fn waiting_windows(&self) -> Vec<Window> {
+        let pending = self.pending.iter().map(|pending| &pending.target);
+        let sessions = self.cursor_sessions.iter().map(|session| &session.target);
+        let mut windows: Vec<Window> = Vec::new();
+        for target in pending.chain(sessions) {
+            if let Target::Window(window) = target {
+                if !windows.contains(window) {
+                    windows.push(window.clone());
+                }
+            }
+        }
+        windows
+    }
+
+    /// Serves the captures waiting on the shot's target, and returns whether any was copied.
+    fn serve_shot(&mut self, renderer: &mut GlesRenderer, shot: &Shot<'_>) -> bool {
         let time = Duration::from(Clock::<Monotonic>::new().now());
-        if let Some(image) = &cursor.image {
+        if let Some(image) = &shot.cursor.image {
             self.cursor_size = Some(image.size);
         }
-        self.update_cursor_sessions(output, cursor);
+        self.update_cursor_sessions(shot.target, shot.cursor);
 
         let mut copied = false;
         let pending = std::mem::take(&mut self.pending);
         for request in pending {
-            if request.output != *output {
+            if request.target != *shot.target {
                 self.pending.push(request);
                 continue;
             }
-            match self.copy(renderer, &request, scene, cursor) {
+            match self.copy(renderer, &request, shot) {
                 Outcome::Wait => self.pending.push(request),
                 Outcome::Copied(damage, transform) => {
                     request.reply.ready(&damage, transform, time);
@@ -469,37 +724,27 @@ impl Capture {
                 Outcome::Failed(reason) => request.reply.fail(reason),
             }
         }
-        if copied {
-            self.last_copied.insert(output.name(), Instant::now());
-        }
+        copied
     }
 
-    fn copy(
-        &mut self,
-        renderer: &mut GlesRenderer,
-        request: &Pending,
-        scene: &[Element],
-        cursor: &CursorShot,
-    ) -> Outcome {
-        let output = &request.output;
-        let scale = output.current_scale().fractional_scale();
+    fn copy(&mut self, renderer: &mut GlesRenderer, request: &Pending, shot: &Shot<'_>) -> Outcome {
+        let cursor = shot.cursor;
+        let scale = shot.scale;
         let (elements, size, region, transform): (Vec<&Element>, _, _, _) = match request.content {
-            Content::Screen {
+            Content::Scene {
                 region,
                 cursor: paint_cursor,
             } => {
-                let Some(size) = output_buffer_size(output) else {
-                    return Outcome::Failed(FailureReason::Stopped);
-                };
-                let Some(region) = region.intersection(Rectangle::from_size(size)) else {
+                let whole = Rectangle::from_size(shot.size);
+                let Some(region) = region.unwrap_or(whole).intersection(whole) else {
                     return Outcome::Failed(FailureReason::BufferConstraints);
                 };
                 let elements = if paint_cursor {
-                    cursor.at_pointer.iter().chain(scene).collect()
+                    cursor.at_pointer.iter().chain(shot.scene).collect()
                 } else {
-                    scene.iter().collect()
+                    shot.scene.iter().collect()
                 };
-                (elements, size, region, output.current_transform())
+                (elements, shot.size, region, shot.transform)
             }
             Content::Cursor => {
                 // The session is paused while the cursor is elsewhere.
@@ -531,9 +776,9 @@ impl Capture {
             *state = DamageState::new(size, scale, transform);
         }
 
-        // The screen is opaque, but the cursor image is see-through round the cursor.
+        // The cursor image is see-through round the cursor.
         let background = match request.content {
-            Content::Screen { .. } => BACKGROUND,
+            Content::Scene { .. } => shot.background,
             Content::Cursor => [0.0; 4],
         };
         let damage = match state.render(renderer, &elements, background) {
@@ -620,14 +865,14 @@ impl Capture {
         self.dmabuf_formats.first().map(|(code, _)| *code)
     }
 
-    /// Tells cursor sessions on `output` where the cursor is, and cursor capture sessions what
+    /// Tells cursor sessions on `target` where the cursor is, and cursor capture sessions what
     /// size of buffer the cursor image needs now.
-    fn update_cursor_sessions(&mut self, output: &Output, cursor: &CursorShot) {
+    fn update_cursor_sessions(&mut self, target: &Target, cursor: &CursorShot) {
         let position = cursor.position.filter(|_| cursor.image.is_some());
         for session in self
             .cursor_sessions
             .iter_mut()
-            .filter(|session| session.output == *output)
+            .filter(|session| session.target == *target)
         {
             session.update(position, cursor.image.as_ref().map(|image| image.hotspot));
         }
@@ -638,7 +883,7 @@ impl Capture {
         for session in self
             .sessions
             .iter_mut()
-            .filter(|session| session.kind == ext::Kind::Cursor && session.output == *output)
+            .filter(|session| session.kind == ext::Kind::Cursor && session.target == *target)
         {
             if session.size != image.size {
                 session.size = image.size;
@@ -698,14 +943,96 @@ fn clip_damage(
         .collect()
 }
 
-/// The four sides of a border `width` thick round the inside of `size`.
-fn border_rects(size: Size<i32, Physical>, width: i32) -> [Rectangle<i32, Physical>; 4] {
+/// The output most of `window` is on. A window that isn't on any, like a minimized one, has
+/// none.
+fn home_output(space: &Space<Window>, window: &Window) -> Option<Output> {
+    let window = space.element_geometry(window)?;
+    let outputs = space
+        .outputs()
+        .filter_map(|output| Some((output, space.output_geometry(output)?)));
+    most_covered(window, outputs).cloned()
+}
+
+/// Picks out the area that has the most of `rect` on it, if any has some.
+fn most_covered<T>(
+    rect: Rectangle<i32, Logical>,
+    areas: impl Iterator<Item = (T, Rectangle<i32, Logical>)>,
+) -> Option<T> {
+    let shared = |area: Rectangle<i32, Logical>| {
+        let shared = area
+            .intersection(rect)
+            .map_or(Size::default(), |it| it.size);
+        i64::from(shared.w.max(0)) * i64::from(shared.h.max(0))
+    };
+    areas
+        .map(|(item, area)| (item, shared(area)))
+        .filter(|(_, shared)| *shared > 0)
+        // Of two that share the same, the first wins, so the choice doesn't flip about.
+        .reduce(|most, next| if next.1 > most.1 { next } else { most })
+        .map(|(item, _)| item)
+}
+
+/// The size of a buffer that holds all of `window`'s contents, and the scale they're drawn at
+/// in it, which is the scale of the output the window is on. A window that isn't on any, like
+/// a minimized one, goes by the first output until it's back on one.
+fn window_buffer_size(
+    space: &Space<Window>,
+    window: &Window,
+) -> Option<(Size<i32, Physical>, f64)> {
+    let output = home_output(space, window).or_else(|| space.outputs().next().cloned())?;
+    let scale = output.current_scale().fractional_scale();
+    let size: Size<i32, Physical> = window.geometry().size.to_physical_precise_round(scale);
+    (size.w > 0 && size.h > 0).then_some((size, scale))
+}
+
+/// `window`'s area on screen right now, title bar included, in global logical coordinates.
+fn shown_frame(
+    space: &Space<Window>,
+    window: &Window,
+    now: Instant,
+) -> Option<Rectangle<i32, Logical>> {
+    // Mid-transition, the window is drawn where it's passing through.
+    let contents = match transition::shown_rect(window, now) {
+        Some(passing) => passing.to_i32_round(),
+        None => space.element_geometry(window)?,
+    };
+    let bar = titlebar::height(window);
+    Some(Rectangle::new(
+        contents.loc - Point::from((0, bar)),
+        (contents.size.w, contents.size.h + bar).into(),
+    ))
+}
+
+/// The area a window's border goes round the inside of: `width` further out than the window's
+/// `frame` on every side, as far as that's on a screen of `screen` pixels. `frame` is relative
+/// to the screen. A window that fills the screen has its border at the screen's edge.
+fn window_border_area(
+    frame: Rectangle<i32, Logical>,
+    scale: f64,
+    width: i32,
+    screen: Size<i32, Physical>,
+) -> Option<Rectangle<i32, Physical>> {
+    let frame: Rectangle<i32, Physical> = frame.to_physical_precise_round(scale);
+    let around = Rectangle::new(
+        frame.loc - Point::from((width, width)),
+        frame.size + Size::from((2 * width, 2 * width)),
+    );
+    around
+        .intersection(Rectangle::from_size(screen))
+        .filter(|area| !area.is_empty())
+}
+
+/// The four sides of a border `width` thick round the inside of `area`.
+fn border_rects(area: Rectangle<i32, Physical>, width: i32) -> [Rectangle<i32, Physical>; 4] {
+    let Rectangle { loc, size } = area;
     let side_height = (size.h - 2 * width).max(0);
+    let at =
+        |x: i32, y: i32, w: i32, h: i32| Rectangle::new(loc + Point::from((x, y)), (w, h).into());
     [
-        Rectangle::new((0, 0).into(), (size.w, width).into()),
-        Rectangle::new((0, size.h - width).into(), (size.w, width).into()),
-        Rectangle::new((0, width).into(), (width, side_height).into()),
-        Rectangle::new((size.w - width, width).into(), (width, side_height).into()),
+        at(0, 0, size.w, width),
+        at(0, size.h - width, size.w, width),
+        at(0, width, width, side_height),
+        at(size.w - width, width, width, side_height),
     ]
 }
 
@@ -830,14 +1157,60 @@ mod tests {
 
     #[test]
     fn the_border_covers_each_edge_once() {
-        let rects = border_rects((100, 50).into(), 3);
+        let around = Rectangle::new((20, 10).into(), (100, 50).into());
+        let rects = border_rects(around, 3);
         let area: i32 = rects.iter().map(|rect| rect.size.w * rect.size.h).sum();
         assert_eq!(area, 100 * 50 - 94 * 44);
         for (i, a) in rects.iter().enumerate() {
+            assert!(around.contains_rect(*a), "{a:?} is outside {around:?}");
             for b in &rects[i + 1..] {
                 assert!(!a.overlaps(*b), "{a:?} overlaps {b:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_windows_border_goes_just_outside_its_frame() {
+        let frame = Rectangle::new((100, 50).into(), (300, 200).into());
+        assert_eq!(
+            window_border_area(frame, 2.0, 6, (2000, 1000).into()),
+            Some(Rectangle::new((194, 94).into(), (612, 412).into()))
+        );
+    }
+
+    #[test]
+    fn a_windows_border_stays_on_the_screen() {
+        // A window that fills the screen has its border at the screen's edge.
+        let screen = Size::from((800, 600));
+        let filling = Rectangle::from_size((800, 600).into());
+        assert_eq!(
+            window_border_area(filling, 1.0, 3, screen),
+            Some(Rectangle::from_size(screen))
+        );
+        // One that's partly off it has its border cut off there too.
+        let hanging_off = Rectangle::new((700, 100).into(), (300, 200).into());
+        assert_eq!(
+            window_border_area(hanging_off, 1.0, 3, screen),
+            Some(Rectangle::new((697, 97).into(), (103, 206).into()))
+        );
+        let elsewhere = Rectangle::new((900, 0).into(), (300, 200).into());
+        assert_eq!(window_border_area(elsewhere, 1.0, 3, screen), None);
+    }
+
+    #[test]
+    fn a_window_belongs_to_the_output_most_of_it_is_on() {
+        let left = Rectangle::new((0, 0).into(), (1000, 800).into());
+        let right = Rectangle::new((1000, 0).into(), (1000, 800).into());
+        let outputs = || [("left", left), ("right", right)].into_iter();
+
+        let mostly_right = Rectangle::new((900, 100).into(), (400, 300).into());
+        assert_eq!(most_covered(mostly_right, outputs()), Some("right"));
+        let mostly_left = Rectangle::new((700, 100).into(), (400, 300).into());
+        assert_eq!(most_covered(mostly_left, outputs()), Some("left"));
+        let split_evenly = Rectangle::new((800, 100).into(), (400, 300).into());
+        assert_eq!(most_covered(split_evenly, outputs()), Some("left"));
+        let off_both = Rectangle::new((0, 900).into(), (400, 300).into());
+        assert_eq!(most_covered(off_both, outputs()), None);
     }
 
     #[test]

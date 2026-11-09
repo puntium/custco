@@ -72,7 +72,7 @@ use wayland_protocols::{
 };
 
 use super::{scene_elements, take_presentation_feedback, Backend, BACKGROUND};
-use crate::{capture::CursorShot, config::Config, state::State};
+use crate::{capture, config::Config, state::State};
 
 const REFRESH_MILLIHERTZ: i32 = 60_000;
 /// The window's size until the host says otherwise.
@@ -479,6 +479,13 @@ fn redraw(state: &mut State) {
         .get_pointer()
         .expect("seat has a pointer")
         .current_location();
+    // Only captures that show the cursor on a window need to know.
+    let output = nested(state).output.clone();
+    let pointed_window = state
+        .capture
+        .has_work(&state.space, &output)
+        .then(|| state.window_contents_under(pointer))
+        .flatten();
     let marks = state.marks();
 
     let Backend::Nested(nested) = &mut state.backend else {
@@ -500,9 +507,10 @@ fn redraw(state: &mut State) {
     }
     // The capture border goes over everything, and the scene comes last, so that captures can
     // take it on its own.
-    let mut elements = state
-        .capture
-        .border_elements(&nested.output, scale, Instant::now());
+    let mut elements =
+        state
+            .capture
+            .border_elements(&state.space, &nested.output, scale, Instant::now());
     let scene_start = elements.len();
     {
         let mut framebuffer = match nested.renderer.bind(&mut nested.egl_surface) {
@@ -552,26 +560,21 @@ fn redraw(state: &mut State) {
         tracing::error!(%error, "failed to submit the frame");
     }
 
-    let output = nested.output.clone();
-    if state.capture.has_work(&output) {
+    if state.capture.has_work(&state.space, &output) {
         // The host draws the cursor on screen, but captures that want it get custco's.
-        let cursor = match state.space.output_geometry(&output) {
-            Some(geometry) if state.capture.wants_cursor(&output) => CursorShot::new(
-                &mut state.painters.cursor,
-                &mut nested.renderer,
-                &cursor,
-                pointer,
-                geometry,
-                scale,
-                state.start_time.elapsed(),
-            ),
-            _ => CursorShot::default(),
+        let mut pointer = capture::Pointer {
+            cursor: &mut state.painters.cursor,
+            status: &cursor,
+            location: pointer,
+            window: pointed_window,
+            time: state.start_time.elapsed(),
         };
         state.capture.serve(
             &mut nested.renderer,
+            &state.space,
             &output,
             &elements[scene_start..],
-            &cursor,
+            &mut pointer,
         );
     }
     state.after_frame(&output);

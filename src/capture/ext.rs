@@ -1,6 +1,8 @@
-//! ext-image-copy-capture, the newer standard that replaces screencopy. Sources are whole
-//! outputs, made with ext-output-image-capture-source. A session stays open across frames, and
-//! there's a separate cursor session for clients that draw the cursor themselves.
+//! ext-image-copy-capture, the newer standard that replaces screencopy. A source is a whole
+//! output, made with ext-output-image-capture-source, or a single window, made with
+//! ext-foreign-toplevel-image-capture-source from the window's handle in the window list
+//! (`crate::toplevels`). A session stays open across frames, and there's a separate cursor
+//! session for clients that draw the cursor themselves.
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -9,15 +11,20 @@ use std::sync::{
 
 use smithay::{
     backend::allocator::{Fourcc, Modifier},
+    desktop::{Space, Window},
     output::Output,
     reexports::wayland_server::{
         backend::ClientId, protocol::wl_buffer::WlBuffer, Client, DataInit, Dispatch,
         DisplayHandle, GlobalDispatch, New, Resource, WEnum,
     },
-    utils::{Physical, Point, Rectangle, Size},
+    utils::{Physical, Point, Size},
+    wayland::foreign_toplevel_list::ForeignToplevelHandle,
 };
 use wayland_protocols::ext::{
     image_capture_source::v1::server::{
+        ext_foreign_toplevel_image_capture_source_manager_v1::{
+            self, ExtForeignToplevelImageCaptureSourceManagerV1,
+        },
         ext_image_capture_source_v1::{self, ExtImageCaptureSourceV1},
         ext_output_image_capture_source_manager_v1::{self, ExtOutputImageCaptureSourceManagerV1},
     },
@@ -29,7 +36,7 @@ use wayland_protocols::ext::{
     },
 };
 
-use super::{output_buffer_size, Capture, Content, DamageKey, Owner, Pending, Reply, SHM_FORMATS};
+use super::{Capture, Content, DamageKey, Owner, Pending, Reply, Target, SHM_FORMATS};
 use crate::state::State;
 
 /// The cursor size to tell a cursor session before the cursor has been drawn at all.
@@ -37,11 +44,12 @@ const CURSOR_SIZE_BEFORE_DRAWN: i32 = 64;
 
 pub fn init(dh: &DisplayHandle) {
     dh.create_global::<State, ExtOutputImageCaptureSourceManagerV1, ()>(1, ());
+    dh.create_global::<State, ExtForeignToplevelImageCaptureSourceManagerV1, ()>(1, ());
     dh.create_global::<State, ExtImageCopyCaptureManagerV1, ()>(1, ());
 }
 
-/// The output a source captures, or nothing if the output had already gone.
-pub struct SourceData(Option<Output>);
+/// What a source captures, or nothing if it had already gone.
+pub struct SourceData(Option<Target>);
 
 /// The frame a session has now, which is at most one.
 #[derive(Default)]
@@ -53,31 +61,25 @@ pub struct ExtFrameData {
     session: ExtImageCopyCaptureSessionV1,
     buffer: Mutex<Option<WlBuffer>>,
     captured: AtomicBool,
-    /// Whether the frame has been sent ready or failed.
-    finished: AtomicBool,
-}
-
-impl ExtFrameData {
-    pub fn finish(&self) {
-        self.finished.store(true, Ordering::SeqCst);
-    }
 }
 
 pub struct CursorSessionData {
-    output: Option<Output>,
+    target: Option<Target>,
     has_session: AtomicBool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
-    Screen { cursor: bool },
+    /// What's on the target, with the cursor painted in or not.
+    Scene { cursor: bool },
+    /// The cursor image on its own.
     Cursor,
 }
 
 /// A capture session, as custco keeps track of it.
 pub struct Session {
     pub session: ExtImageCopyCaptureSessionV1,
-    pub output: Output,
+    pub target: Target,
     pub kind: Kind,
     /// The buffer size the client was last told.
     pub size: Size<i32, Physical>,
@@ -108,18 +110,18 @@ impl Session {
     }
 }
 
-/// A cursor session, which says where the cursor is on the output.
+/// A cursor session, which says where the cursor is on the target.
 pub struct CursorSession {
     session: ExtImageCopyCaptureCursorSessionV1,
-    pub output: Output,
-    /// Whether the client has been told the cursor is on the output.
+    pub target: Target,
+    /// Whether the client has been told the cursor is on the target.
     entered: bool,
     position: Option<Point<i32, Physical>>,
     hotspot: Option<Point<i32, Physical>>,
 }
 
 impl CursorSession {
-    /// `position` is the hotspot's place on the output, if the cursor is on it.
+    /// `position` is the hotspot's place on the target, if the cursor is on it.
     pub fn update(
         &mut self,
         position: Option<Point<i32, Physical>>,
@@ -150,9 +152,15 @@ impl CursorSession {
 }
 
 impl Capture {
-    fn add_session(&mut self, session: ExtImageCopyCaptureSessionV1, output: Output, kind: Kind) {
+    fn add_session(
+        &mut self,
+        space: &Space<Window>,
+        session: ExtImageCopyCaptureSessionV1,
+        target: Target,
+        kind: Kind,
+    ) {
         let size = match kind {
-            Kind::Screen { .. } => output_buffer_size(&output),
+            Kind::Scene { .. } => target.buffer_size(space),
             Kind::Cursor => Some(self.cursor_size.unwrap_or(Size::from((
                 CURSOR_SIZE_BEFORE_DRAWN,
                 CURSOR_SIZE_BEFORE_DRAWN,
@@ -164,7 +172,7 @@ impl Capture {
         };
         let session = Session {
             session,
-            output,
+            target,
             kind,
             size,
         };
@@ -189,24 +197,25 @@ impl Capture {
             .find(|session| session.session == data.session)
         else {
             frame.failed(FailureReason::Stopped);
-            data.finish();
             return;
         };
         if self.check_buffer(&buffer, session.size).is_err() {
             frame.failed(FailureReason::BufferConstraints);
-            data.finish();
             return;
         }
 
         let content = match session.kind {
-            Kind::Screen { cursor } => Content::Screen {
-                region: Rectangle::from_size(session.size),
+            // If the target changes size before the capture is served, the buffer no longer
+            // fits all of it and the capture fails, for the client to try again with one that
+            // does.
+            Kind::Scene { cursor } => Content::Scene {
+                region: None,
                 cursor,
             },
             Kind::Cursor => Content::Cursor,
         };
         let pending = Pending {
-            output: session.output.clone(),
+            target: session.target.clone(),
             content,
             buffer,
             // A new session's first capture always has damage, because there's nothing
@@ -248,10 +257,51 @@ impl Dispatch<ExtOutputImageCaptureSourceManagerV1, ()> for State {
                 source,
                 output,
             } => {
-                data_init.init(source, SourceData(Output::from_resource(&output)));
+                let target = Output::from_resource(&output).map(Target::Output);
+                data_init.init(source, SourceData(target));
             }
             ext_output_image_capture_source_manager_v1::Request::Destroy => {}
             _ => unreachable!("the output source manager has no other requests"),
+        }
+    }
+}
+
+impl GlobalDispatch<ExtForeignToplevelImageCaptureSourceManagerV1, ()> for State {
+    fn bind(
+        _state: &mut Self,
+        _handle: &DisplayHandle,
+        _client: &Client,
+        resource: New<ExtForeignToplevelImageCaptureSourceManagerV1>,
+        _global_data: &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        data_init.init(resource, ());
+    }
+}
+
+impl Dispatch<ExtForeignToplevelImageCaptureSourceManagerV1, ()> for State {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        _manager: &ExtForeignToplevelImageCaptureSourceManagerV1,
+        request: ext_foreign_toplevel_image_capture_source_manager_v1::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            ext_foreign_toplevel_image_capture_source_manager_v1::Request::CreateSource {
+                source,
+                toplevel_handle,
+            } => {
+                // A handle outlives its window, so there may be no window to find.
+                let target = ForeignToplevelHandle::from_resource(&toplevel_handle)
+                    .and_then(|handle| state.window_for_handle(&handle))
+                    .map(Target::Window);
+                data_init.init(source, SourceData(target));
+            }
+            ext_foreign_toplevel_image_capture_source_manager_v1::Request::Destroy => {}
+            _ => unreachable!("the window source manager has no other requests"),
         }
     }
 }
@@ -313,13 +363,15 @@ impl Dispatch<ExtImageCopyCaptureManagerV1, ()> for State {
                     }
                 };
                 let session = data_init.init(session, SessionData::default());
-                let output = source.data::<SourceData>().and_then(|data| data.0.clone());
-                match output {
-                    Some(output) => {
-                        let cursor = options.contains(Options::PaintCursors);
+                let target = source.data::<SourceData>().and_then(|data| data.0.clone());
+                match target {
+                    Some(target) => {
+                        let kind = Kind::Scene {
+                            cursor: options.contains(Options::PaintCursors),
+                        };
                         state
                             .capture
-                            .add_session(session, output, Kind::Screen { cursor });
+                            .add_session(&state.space, session, target, kind);
                     }
                     None => session.stopped(),
                 }
@@ -329,18 +381,18 @@ impl Dispatch<ExtImageCopyCaptureManagerV1, ()> for State {
                 source,
                 pointer: _,
             } => {
-                let output = source.data::<SourceData>().and_then(|data| data.0.clone());
+                let target = source.data::<SourceData>().and_then(|data| data.0.clone());
                 let session = data_init.init(
                     session,
                     CursorSessionData {
-                        output: output.clone(),
+                        target: target.clone(),
                         has_session: AtomicBool::new(false),
                     },
                 );
-                if let Some(output) = output {
+                if let Some(target) = target {
                     state.capture.cursor_sessions.push(CursorSession {
                         session,
-                        output,
+                        target,
                         entered: false,
                         position: None,
                         hotspot: None,
@@ -373,12 +425,13 @@ impl Dispatch<ExtImageCopyCaptureCursorSessionV1, CursorSessionData> for State {
                     return;
                 }
                 let session = data_init.init(session, SessionData::default());
-                match &data.output {
-                    Some(output) => {
-                        state
-                            .capture
-                            .add_session(session, output.clone(), Kind::Cursor)
-                    }
+                match &data.target {
+                    Some(target) => state.capture.add_session(
+                        &state.space,
+                        session,
+                        target.clone(),
+                        Kind::Cursor,
+                    ),
                     None => session.stopped(),
                 }
             }
@@ -402,7 +455,7 @@ impl Dispatch<ExtImageCopyCaptureCursorSessionV1, CursorSessionData> for State {
 
 impl Dispatch<ExtImageCopyCaptureSessionV1, SessionData> for State {
     fn request(
-        _state: &mut Self,
+        state: &mut Self,
         _client: &Client,
         session: &ExtImageCopyCaptureSessionV1,
         request: ext_image_copy_capture_session_v1::Request,
@@ -412,22 +465,16 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, SessionData> for State {
     ) {
         match request {
             ext_image_copy_capture_session_v1::Request::CreateFrame { frame } => {
-                // A frame that's been sent ready or failed no longer counts, though the client
-                // hasn't destroyed it yet. xdg-desktop-portal-wlr asks for the next frame first,
-                // which wlroots allows too.
+                // The protocol gives a session one frame at a time, and makes asking for another
+                // before destroying the last an error. xdg-desktop-portal-wlr does it anyway:
+                // when its PipeWire stream pauses and starts again while a capture is waiting,
+                // it asks for a new frame and forgets the old one without ever destroying it. An
+                // error would end its connection, and every screen share with it, so the old
+                // frame's capture is dropped instead. It's dropped without a word, because
+                // xdg-desktop-portal-wlr would take an event on the old frame for one on the new.
                 let mut current = data.frame.lock().unwrap();
-                let unfinished = current.as_ref().is_some_and(|frame| {
-                    frame.is_alive()
-                        && frame
-                            .data::<ExtFrameData>()
-                            .is_some_and(|data| !data.finished.load(Ordering::SeqCst))
-                });
-                if unfinished {
-                    session.post_error(
-                        ext_image_copy_capture_session_v1::Error::DuplicateFrame,
-                        "this session already has a frame",
-                    );
-                    return;
+                if let Some(abandoned) = current.take() {
+                    state.capture.forget_frame(&abandoned.id());
                 }
                 let frame = data_init.init(
                     frame,
@@ -435,7 +482,6 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, SessionData> for State {
                         session: session.clone(),
                         buffer: Mutex::new(None),
                         captured: AtomicBool::new(false),
-                        finished: AtomicBool::new(false),
                     },
                 );
                 *current = Some(frame);

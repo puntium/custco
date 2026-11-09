@@ -56,8 +56,7 @@ use super::{
     scene_elements, take_presentation_feedback, Backend, Element, BACKGROUND,
 };
 use crate::{
-    accel,
-    capture::CursorShot,
+    accel, capture,
     config::{Config, DeviceId},
     lid::{self, is_built_in},
     state::State,
@@ -736,6 +735,12 @@ impl State {
         let pointer_location = pointer.current_location();
         let geometry = self.space.output_geometry(output);
         let cursor_image = self.cursor_image();
+        // Only captures that show the cursor on a window need to know.
+        let pointed_window = self
+            .capture
+            .has_work(&self.space, output)
+            .then(|| self.window_contents_under(pointer_location))
+            .flatten();
         let marks = self.marks();
 
         let Backend::Session(udev) = &mut self.backend else {
@@ -750,7 +755,9 @@ impl State {
 
         // The capture border goes over everything, and the scene comes last, so that captures
         // can take it on its own.
-        let mut elements = self.capture.border_elements(output, scale, Instant::now());
+        let mut elements = self
+            .capture
+            .border_elements(&self.space, output, scale, Instant::now());
         if let Some(geometry) =
             geometry.filter(|geometry| geometry.to_f64().contains(pointer_location))
         {
@@ -790,21 +797,21 @@ impl State {
             surface.scanout.queue_frame(feedback)?;
         }
 
-        if self.capture.has_work(output) {
-            let cursor = match geometry {
-                Some(geometry) if self.capture.wants_cursor(output) => CursorShot::new(
-                    &mut self.painters.cursor,
-                    renderer,
-                    &cursor_image,
-                    pointer_location,
-                    geometry,
-                    scale,
-                    time,
-                ),
-                _ => CursorShot::default(),
+        if self.capture.has_work(&self.space, output) {
+            let mut pointer = capture::Pointer {
+                cursor: &mut self.painters.cursor,
+                status: &cursor_image,
+                location: pointer_location,
+                window: pointed_window,
+                time,
             };
-            self.capture
-                .serve(renderer, output, &elements[scene_start..], &cursor);
+            self.capture.serve(
+                renderer,
+                &self.space,
+                output,
+                &elements[scene_start..],
+                &mut pointer,
+            );
         }
         Ok(has_damage)
     }
