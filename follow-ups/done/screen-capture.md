@@ -1,6 +1,6 @@
 # Screen capture
 
-Status: done 2026-11-08. Asked for 2026-11-08.
+Status: done 2026-11-08, in commit 04570f9. Asked for 2026-11-08.
 
 ## What shipped
 
