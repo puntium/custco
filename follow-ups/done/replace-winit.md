@@ -1,6 +1,6 @@
 # Replace winit with a plain Wayland backend for nested mode
 
-Status: done 2026-11-08. Raised 2026-11-08 while adding scroll direction for nested custco.
+Status: done 2026-11-08, in commit 80faf4a. Raised 2026-11-08 while adding scroll direction for nested custco.
 
 ## What shipped
 
