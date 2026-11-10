@@ -11,6 +11,7 @@ cosmic-text = "0.12"
 input-sys = { version = "1.19", default-features = false, features = ["libinput_1_23"] }
 kdl = { version = "6.7", default-features = false, features = ["span", "v1-fallback"] }
 png = "0.17"
+regex = "1"
 smithay-drm-extras = { version = "0.1", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

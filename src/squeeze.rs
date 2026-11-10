@@ -168,7 +168,7 @@ impl State {
             align(frame, placement.target, placement.area) + Point::from((0, titlebar))
         };
         if activate || self.space.element_location(window) != Some(location) {
-            self.space.map_element(window.clone(), location, activate);
+            self.map_window(window, location, activate);
         }
     }
 }

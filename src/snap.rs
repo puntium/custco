@@ -233,7 +233,7 @@ impl State {
         }
         // Placing a window raises it, so this puts the stack back the way it was.
         for window in &stack {
-            self.space.raise_element(window, false);
+            self.raise_window(window, false);
         }
     }
 
@@ -278,7 +278,7 @@ impl State {
         let toplevel = window.toplevel()?;
         self.drop_resize_anchor(window);
         self.drop_squeeze(window);
-        self.space.map_element(window.clone(), target.loc, false);
+        self.map_window(window, target.loc, false);
         toplevel.with_pending_state(|state| {
             state.size = Some(target.size);
             if maximized {

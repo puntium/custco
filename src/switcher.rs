@@ -3,7 +3,7 @@
 //! letting go of Alt lands on the chosen one. Minimized windows come after the rest, and
 //! landing on one brings it back.
 
-use std::{collections::HashMap, time::Instant};
+use std::{cell::Cell, cmp::Reverse, collections::HashMap, time::Instant};
 
 use smithay::{
     backend::{
@@ -58,6 +58,26 @@ pub struct SwitcherView {
     pub cursor: usize,
 }
 
+/// When a window was last focused, kept in its user data.
+#[derive(Default)]
+struct LastFocused(Cell<Option<Instant>>);
+
+/// Call when `window` gets the focus, for the switcher to know how recently it was used.
+pub fn note_focused(window: &Window) {
+    let last = window.user_data().get_or_insert(LastFocused::default);
+    last.0.set(Some(Instant::now()));
+}
+
+fn last_focused(window: &Window) -> Option<Instant> {
+    window.user_data().get::<LastFocused>()?.0.get()
+}
+
+/// Sorts `windows` into the most recently used first, by when each was last used, leaving the
+/// ones never used at the end in the order they came.
+fn most_recent_first<T>(windows: &mut [T], last_used: impl Fn(&T) -> Option<Instant>) {
+    windows.sort_by_key(|window| Reverse(last_used(window)));
+}
+
 impl SwitcherView {
     /// The window under the cursor.
     pub fn chosen(&self) -> Option<&Window> {
@@ -70,14 +90,11 @@ impl State {
     /// moves the cursor along if already switching. Shift+Tab goes the other way.
     pub fn switch_window(&mut self, backwards: bool) {
         if self.switcher.is_none() {
-            // Focusing a window raises it, so top to bottom is most recently used first.
-            let windows: Vec<Window> = self
-                .space
-                .elements()
-                .rev()
-                .chain(self.minimized_windows())
-                .cloned()
-                .collect();
+            // The stack can't say which was used last, because a window that's always on top
+            // is above the rest whether it was or not.
+            let mut windows: Vec<Window> = self.space.elements().rev().cloned().collect();
+            most_recent_first(&mut windows, last_focused);
+            windows.extend(self.minimized_windows().cloned());
             if windows.is_empty() {
                 return;
             }
@@ -413,4 +430,31 @@ fn paint_tile(
     let x = left as f32 + (size as f32 - letter.width()) / 2.0;
     let baseline = top as f32 + (size as f32 + titlebar::CAP_HEIGHT * INITIAL_SIZE * s) / 2.0;
     text.draw_text(canvas, &letter, x, baseline, 1.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn the_switcher_goes_by_when_windows_were_used_not_where_they_are() {
+        let start = Instant::now();
+        let at = |seconds| Some(start + Duration::from_secs(seconds));
+        // From the top of the stack down. The first is always on top, and was used before the
+        // one under it. The last two have never been used.
+        let mut windows = [
+            ("pip", at(1)),
+            ("editor", at(3)),
+            ("new", None),
+            ("terminal", at(2)),
+            ("old", None),
+        ];
+        most_recent_first(&mut windows, |(_, used)| *used);
+        assert_eq!(
+            windows.map(|(name, _)| name),
+            ["editor", "terminal", "pip", "new", "old"]
+        );
+    }
 }

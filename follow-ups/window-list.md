@@ -39,8 +39,11 @@ custco.
   bar's X. Minimize depends on whether custco gets minimize at all.
 - A task list in `shell.qml` for the VM, so there's something to test with. Quickshell
   has the QML side ready.
-- The same ordered list, MRU order from `space.elements()`, is what Alt+Tab
-  (`alt-tab.md`) uses, so the two should share a function that produces it.
+- The same ordered list, most recently focused first, is what Alt+Tab (`alt-tab.md`)
+  uses, so the two should share a function that produces it. Since 2026-11-09 that order
+  comes from when each window was last focused (`src/switcher.rs`), not from
+  `space.elements()`, because always-on-top windows stay at the top of the stack whether
+  they were used last or not.
 
 Things for the user to decide: wlr versus ext (or both), and whether a panel's activate
 request should raise the window as a click does or only focus it.

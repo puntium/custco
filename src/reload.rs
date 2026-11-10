@@ -206,6 +206,8 @@ impl State {
             touchpad,
             mouse,
             devices,
+            // Read as each window appears. Windows already open keep what they got.
+            window_rules: _,
         } = &self.config;
         let keymap_changed = *xkb != old.keyboard.xkb;
         let pointers_changed =

@@ -201,22 +201,42 @@ struct Cached {
     buffer: MemoryRenderBuffer,
 }
 
-/// The name of the program behind a window, kept in the window's user data.
-struct ProcessName(String);
+/// The program behind a window, kept in the window's user data.
+struct Process {
+    name: String,
+    command: String,
+}
 
-/// Looks up and keeps the name of the program behind a new window, while its process is
-/// known to be the one that made it.
+/// Looks up and keeps the name and command line of the program behind a new window, while its
+/// process is known to be the one that made it.
 pub fn remember_process(window: &Window, pid: Option<i32>) {
-    let name = pid.and_then(process_name).unwrap_or_default();
-    window.user_data().insert_if_missing(|| ProcessName(name));
+    let cmdline = pid.and_then(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).ok());
+    let process = Process {
+        name: pid
+            .and_then(|pid| process_name(pid, cmdline.as_deref()))
+            .unwrap_or_default(),
+        command: cmdline.as_deref().map(command_line).unwrap_or_default(),
+    };
+    window.user_data().insert_if_missing(|| process);
 }
 
 /// The name of the program behind `window`, as remembered when it opened.
 pub(crate) fn process_name_of(window: &Window) -> String {
     window
         .user_data()
-        .get::<ProcessName>()
-        .map(|name| name.0.clone())
+        .get::<Process>()
+        .map(|process| process.name.clone())
+        .unwrap_or_default()
+}
+
+/// The command line of the program behind `window`, as remembered when it opened: the program
+/// as it was started, path included, and its arguments, separated by spaces. Empty when it
+/// isn't known.
+pub(crate) fn command_of(window: &Window) -> String {
+    window
+        .user_data()
+        .get::<Process>()
+        .map(|process| process.command.clone())
         .unwrap_or_default()
 }
 
@@ -1006,16 +1026,13 @@ pub(crate) fn app_color(app: &str) -> Rgb {
     PALETTE[(hash % PALETTE.len() as u64) as usize]
 }
 
-/// The program `pid` is running, from how it was started, or failing that from the kernel's
-/// short name for it.
-fn process_name(pid: i32) -> Option<String> {
-    let name = std::fs::read(format!("/proc/{pid}/cmdline"))
-        .ok()
-        .and_then(|cmdline| program_name(&cmdline))
-        .or_else(|| {
-            let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
-            Some(comm.trim().to_string())
-        })?;
+/// The program `pid` is running, from its `/proc/<pid>/cmdline` if that could be read, or
+/// failing that from the kernel's short name for it.
+fn process_name(pid: i32, cmdline: Option<&[u8]>) -> Option<String> {
+    let name = cmdline.and_then(program_name).or_else(|| {
+        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+        Some(comm.trim().to_string())
+    })?;
     Some(unwrapped(&name).to_string())
 }
 
@@ -1028,6 +1045,15 @@ fn program_name(cmdline: &[u8]) -> Option<String> {
     let program = command.split_whitespace().next()?;
     let name = program.rsplit('/').next()?;
     (!name.is_empty()).then(|| name.to_string())
+}
+
+/// A `/proc/<pid>/cmdline` as one line, with spaces for the nulls between its arguments.
+fn command_line(cmdline: &[u8]) -> String {
+    let arguments: Vec<_> = cmdline
+        .split(|&byte| byte == 0)
+        .map(String::from_utf8_lossy)
+        .collect();
+    arguments.join(" ").trim_end().to_string()
 }
 
 /// The program behind a Nix wrapper, which runs `foo` as `.foo-wrapped`.
@@ -1085,6 +1111,21 @@ mod tests {
         assert_eq!(program_name(chrome).as_deref(), Some("chrome"));
         assert_eq!(program_name(b"foot").as_deref(), Some("foot"));
         assert_eq!(program_name(b"").as_deref(), None);
+    }
+
+    #[test]
+    fn the_command_line_is_the_program_and_its_arguments() {
+        let args = b"/nix/store/abc-ghostty/bin/ghostty\0--gtk-single-instance=false\0";
+        assert_eq!(
+            command_line(args),
+            "/nix/store/abc-ghostty/bin/ghostty --gtk-single-instance=false"
+        );
+        // Chrome turns its command line into one string, padded out with nulls.
+        assert_eq!(
+            command_line(b"/opt/google/chrome/chrome --no-first-run\0\0\0"),
+            "/opt/google/chrome/chrome --no-first-run"
+        );
+        assert_eq!(command_line(b""), "");
     }
 
     #[test]

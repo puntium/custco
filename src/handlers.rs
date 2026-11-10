@@ -108,6 +108,7 @@ impl CompositorHandler for State {
             }
             if let Some(window) = self.window_for_surface(&root) {
                 window.on_commit();
+                self.apply_window_rules(&window);
                 self.apply_resize_anchor(&window);
                 self.apply_squeeze(&window);
                 self.apply_fullscreen(&window);
@@ -223,7 +224,7 @@ impl XdgShellHandler for State {
         let window = Window::new_wayland_window(surface);
         titlebar::remember_process(&window, pid);
         let location = self.next_window_location();
-        self.space.map_element(window.clone(), location, true);
+        self.map_window(&window, location, true);
         self.list_window(&window);
         self.focus_window(&window, SERIAL_COUNTER.next_serial());
     }

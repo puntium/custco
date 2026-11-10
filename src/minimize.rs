@@ -55,7 +55,7 @@ impl State {
             return;
         };
         let Minimized { window, location } = self.minimized.remove(index);
-        self.space.map_element(window.clone(), location, false);
+        self.map_window(&window, location, false);
         // Its output may have changed or gone while it was hidden.
         self.refit_fullscreen(&window);
         self.rescue_window(&window);

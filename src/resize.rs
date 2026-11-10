@@ -192,7 +192,7 @@ impl State {
         }
         // Mapping a window always raises it.
         if anchored != location {
-            self.space.map_element(window.clone(), anchored, false);
+            self.map_window(window, anchored, false);
         }
 
         if active

@@ -113,7 +113,7 @@ impl State {
                 pending.states.set(xdg_toplevel::State::Fullscreen);
                 pending.states.unset(xdg_toplevel::State::Maximized);
             });
-            state.space.map_element(window.clone(), geometry.loc, false);
+            state.map_window(window, geometry.loc, false);
             state.focus_window(window, SERIAL_COUNTER.next_serial());
             // Before its first configure, a client gets all this in that.
             let serial = toplevel
@@ -157,7 +157,7 @@ impl State {
         let centered = centered(window.geometry().size, geometry);
         // Mapping a window always raises it.
         if centered != location {
-            self.space.map_element(window.clone(), centered, false);
+            self.map_window(window, centered, false);
         }
     }
 

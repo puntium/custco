@@ -61,7 +61,7 @@ use crate::{
     locale1,
     minimize::Minimized,
     scroll_move::Scroll,
-    switcher::{Switcher, SwitcherPainter},
+    switcher::{self, Switcher, SwitcherPainter},
     titlebar::{self, CloseButton, TitlebarPainter, TITLEBAR_HEIGHT},
 };
 
@@ -441,7 +441,8 @@ impl State {
     }
 
     pub fn focus_window(&mut self, window: &Window, serial: Serial) {
-        self.space.raise_element(window, true);
+        self.raise_window(window, true);
+        switcher::note_focused(window);
         let surface = window.toplevel().map(|t| t.wl_surface().clone());
         self.set_keyboard_focus(surface, serial);
     }
@@ -463,9 +464,11 @@ impl State {
         self.set_keyboard_focus(surface, serial);
     }
 
+    /// Focuses the topmost window, for when the focused one has gone. A window that's always
+    /// on top is only picked when there's no other kind, since one of those being topmost
+    /// says nothing about what was last in use.
     pub fn focus_topmost_window(&mut self, serial: Serial) {
-        let topmost = self.space.elements().next_back().cloned();
-        match topmost {
+        match self.topmost_window() {
             Some(window) => self.focus_window(&window, serial),
             None => self.focus_outside_windows(None, serial),
         }
@@ -560,7 +563,7 @@ impl State {
         }
         self.forget_snap(window);
         let location = self.next_window_location();
-        self.space.map_element(window.clone(), location, false);
+        self.map_window(window, location, false);
     }
 
     fn is_on_an_output(&self, window: &Window) -> bool {

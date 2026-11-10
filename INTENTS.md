@@ -88,6 +88,14 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - While the switcher is up, the chosen window looks normal and is drawn on top of all the others. Every other window is faded, desaturated and transparent, so the selection pops.
 - Windows transition between the two looks as the user tabs from one to the next, rather than snapping.
 
+### Always on top and window rules
+
+- Chrome's picture-in-picture window should stay on top of other windows, the way it does on other platforms.
+- There's an always-on-top tier of windows, which stays above all the others.
+- Being always on top is a dynamic property of a window.
+- The config file has a section holding a list of window-matching patterns. A pattern is based on the window's title, optionally its app ID, and optionally a regex matched against its command. A window that matches gets the rule's properties applied automatically when it appears, and always on top is one of those properties.
+- A way to toggle whether a window is always on top is wanted later. It's written up in `follow-ups/`.
+
 ### Touchpad and input devices
 
 - Every touchpad uses libinput's clickfinger click method, hardcoded rather than configured.
@@ -141,7 +149,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - `INTENTS.md` stores all of the user's decisions and the things they said they want, including a log of changes, and no agent-made decisions. `CLAUDE.md` indicates this.
 - `follow-ups/` holds a Markdown file per piece of future work to keep track of. When one has been implemented, its file moves to `follow-ups/done/`, its status line says when and in which commit, it gets a "What shipped" and a "Left out" section with the original write-up kept below, and anything left out that's still wanted gets its own follow-up. `CLAUDE.md` describes all this.
-- Open follow-ups: saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, built-in brightness for external monitors, custco as its own portal backend, and screen brightness from the ambient light sensor.
+- Open follow-ups: saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, built-in brightness for external monitors, custco as its own portal backend, screen brightness from the ambient light sensor, and toggling whether a window is always on top.
 - Done follow-ups: Alt+Tab, config file reloading, maximize and fullscreen, custom acceleration curves per input device, support for the wp_viewporter protocol, replacing winit in nested mode, and screen capture.
 - `follow-ups/` also holds a dated record of the survey of what mutter and niri support that custco doesn't, to refer to later: `follow-ups/2026-11-09-mutter-niri-comparison.md`.
 
@@ -269,3 +277,6 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Found the external mouse still slightly too fast, then found small movements too sensitive, and asked for its acceleration curve to be tweaked.
 - Asked for a survey of the major features mutter and niri support that custco doesn't yet.
 - Asked for the whole comparison to be recorded in a dated document in `follow-ups/`, to refer to later.
+- Reported that Chrome's picture-in-picture window doesn't stay on top the way it does on other platforms, and asked whether custco was missing something.
+- Asked for an always-on-top tier of windows, and for a config file section listing window-matching patterns (by title, optionally app ID, and optionally a regex on the command) whose matched windows get properties applied when they appear, always on top being one of them. Being always on top is a dynamic property of the window.
+- Asked for a follow-up on a mechanism to toggle whether a window is always on top.

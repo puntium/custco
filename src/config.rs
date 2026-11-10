@@ -14,6 +14,7 @@ use std::{
 };
 
 use kdl::{KdlDocument, KdlNode};
+use regex::Regex;
 use smithay::input::keyboard::{xkb, XkbConfig};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +41,9 @@ pub struct Config {
     /// Settings for devices picked out by name, from `input { device "name" { ... } }`, in the
     /// order they're in the file.
     pub devices: Vec<Device>,
+    /// What particular windows get as they appear, from `window-rules { window ... { ... } }`,
+    /// in the order they're in the file.
+    pub window_rules: Vec<WindowRule>,
 }
 
 impl Default for Config {
@@ -59,6 +63,7 @@ impl Default for Config {
             touchpad: Touchpad::default(),
             mouse: Mouse::default(),
             devices: Vec::new(),
+            window_rules: Vec::new(),
         }
     }
 }
@@ -109,6 +114,80 @@ impl Config {
                 .devices
                 .iter()
                 .any(|device| device.accel != Accel::default())
+    }
+
+    /// What the window rules give `window`: the properties of each rule that matches it, laid
+    /// over each other in turn, so a later rule's setting replaces an earlier one's.
+    pub fn window_properties(&self, window: &WindowNames) -> WindowProperties {
+        let mut properties = WindowProperties::default();
+        for rule in self.window_rules.iter().filter(|rule| rule.matches(window)) {
+            if let Some(always_on_top) = rule.always_on_top {
+                properties.always_on_top = always_on_top;
+            }
+        }
+        properties
+    }
+}
+
+/// A rule for the windows it matches, from a node in the `window-rules` block like
+/// `window title="^Picture in picture$" command="chrome" { always-on-top; }`. A window matches
+/// when every pattern the rule gives matches it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowRule {
+    pub title: Pattern,
+    /// A window without an app ID has an empty one, which `app-id="^$"` matches.
+    pub app_id: Option<Pattern>,
+    /// For the command line of the program that opened the window.
+    pub command: Option<Pattern>,
+    /// Whether the window is always on top, when the rule says either way.
+    pub always_on_top: Option<bool>,
+}
+
+impl WindowRule {
+    pub fn matches(&self, window: &WindowNames) -> bool {
+        let matches = |pattern: &Option<Pattern>, text| {
+            pattern
+                .as_ref()
+                .is_none_or(|pattern| pattern.is_match(text))
+        };
+        self.title.is_match(window.title)
+            && matches(&self.app_id, window.app_id)
+            && matches(&self.command, window.command)
+    }
+}
+
+/// What a window rule's patterns are matched against.
+#[derive(Debug, Clone, Copy)]
+pub struct WindowNames<'a> {
+    pub title: &'a str,
+    /// Empty for a window without one.
+    pub app_id: &'a str,
+    /// The command line of the program that opened the window, its arguments separated by
+    /// spaces, or empty when it isn't known.
+    pub command: &'a str,
+}
+
+/// What the window rules give one window.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct WindowProperties {
+    pub always_on_top: bool,
+}
+
+/// A regular expression from the config file, in the `regex` crate's syntax. As in niri, it
+/// matches when it's found anywhere in the text, so one for the whole of the text starts with
+/// `^` and ends with `$`.
+#[derive(Debug, Clone)]
+pub struct Pattern(Regex);
+
+impl Pattern {
+    pub fn is_match(&self, text: &str) -> bool {
+        self.0.is_match(text)
+    }
+}
+
+impl PartialEq for Pattern {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_str() == other.0.as_str()
     }
 }
 
@@ -499,6 +578,9 @@ fn parse_document(text: &str) -> Result<(Parsed, Vec<Problem>), Vec<Problem>> {
             "window-margin" => margin(node).map(|margin| parsed.config.window_margin = margin),
             "cursor" => cursor(node, text, &mut parsed.config.cursor, &mut problems),
             "input" => input(node, text, &mut parsed, &mut problems),
+            "window-rules" => {
+                window_rules(node, text, &mut parsed.config.window_rules, &mut problems)
+            }
             name => Err(format!("custco doesn't know `{name}`")),
         };
         if let Err(message) = result {
@@ -550,6 +632,96 @@ fn cursor(
         }
     }
     Ok(())
+}
+
+/// The `window-rules` block, which holds a `window` node for each rule.
+fn window_rules(
+    node: &KdlNode,
+    text: &str,
+    rules: &mut Vec<WindowRule>,
+    problems: &mut Vec<Problem>,
+) -> Result<(), String> {
+    for rule in children(node)? {
+        let line = line_of(text, rule.span().offset());
+        let result = match rule.name().value() {
+            "window" => window_rule(rule, text, problems).map(|rule| rules.push(rule)),
+            name => Err(format!("custco doesn't know `window-rules {{ {name} }}`")),
+        };
+        if let Err(message) = result {
+            problems.push(Problem::at(line, message));
+        }
+    }
+    Ok(())
+}
+
+/// A rule like `window title="^Picture in picture$" app-id="^$" command="chrome" { ... }`,
+/// whose block says what the windows it matches get.
+fn window_rule(
+    node: &KdlNode,
+    text: &str,
+    problems: &mut Vec<Problem>,
+) -> Result<WindowRule, String> {
+    let mut title = None;
+    let mut app_id = None;
+    let mut command = None;
+    for entry in node.entries() {
+        let name = entry.name().map(|name| name.value());
+        let slot = match name {
+            Some("title") => &mut title,
+            Some("app-id") => &mut app_id,
+            Some("command") => &mut command,
+            _ => {
+                return Err(
+                    "`window` takes `title=`, and maybe `app-id=` and `command=`, each a \
+                     regular expression, and then a block"
+                        .to_owned(),
+                )
+            }
+        };
+        let name = name.unwrap_or_default();
+        if slot.is_some() {
+            return Err(format!("`window` has `{name}=` twice"));
+        }
+        *slot = Some(pattern(name, entry.value())?);
+    }
+    let title = title.ok_or(
+        "`window` needs the title of the windows it's for, like \
+         `title=\"^Picture in picture$\"`, or `title=\".\"` for any title",
+    )?;
+
+    let mut always_on_top = None;
+    for setting in node.children().map_or(&[][..], |block| block.nodes()) {
+        let line = line_of(text, setting.span().offset());
+        let result = match setting.name().value() {
+            "always-on-top" => flag(setting).map(|on| always_on_top = Some(on)),
+            name => Err(format!(
+                "custco doesn't know `window-rules {{ window {{ {name} }} }}`"
+            )),
+        };
+        if let Err(message) = result {
+            problems.push(Problem::at(line, message));
+        }
+    }
+    Ok(WindowRule {
+        title,
+        app_id,
+        command,
+        always_on_top,
+    })
+}
+
+/// The regular expression given as `name="..."`.
+fn pattern(name: &str, value: &kdl::KdlValue) -> Result<Pattern, String> {
+    let source = value.as_string().ok_or_else(|| {
+        format!("`{name}` takes a regular expression as a string, and `{value}` isn't one")
+    })?;
+    Regex::new(source).map(Pattern).map_err(|error| {
+        // The error is several lines, with what's wrong on the last.
+        let error = error.to_string();
+        let reason = error.lines().last().unwrap_or_default();
+        let reason = reason.strip_prefix("error: ").unwrap_or(reason);
+        format!("`{name}` takes a regular expression, and {source:?} isn't one: {reason}")
+    })
 }
 
 /// The biggest cursor size custco takes, which is already far bigger than any theme draws.
@@ -1656,6 +1828,143 @@ mod tests {
                  }\n",
             ),
             [Some(2), Some(4), Some(5)]
+        );
+    }
+
+    fn names<'a>(title: &'a str, app_id: &'a str, command: &'a str) -> WindowNames<'a> {
+        WindowNames {
+            title,
+            app_id,
+            command,
+        }
+    }
+
+    #[test]
+    fn there_are_no_window_rules_unless_given() {
+        let config = ok("");
+        assert_eq!(config.window_rules, []);
+        assert!(
+            !config
+                .window_properties(&names("Picture in picture", "", "chrome"))
+                .always_on_top
+        );
+    }
+
+    #[test]
+    fn a_window_rule_matches_on_title_alone() {
+        let config = ok(r#"
+            window-rules {
+                window title="^Picture in picture$" {
+                    always-on-top
+                }
+            }
+            "#);
+        let on_top = |title| {
+            config
+                .window_properties(&names(title, "google-chrome", "/opt/chrome --flag"))
+                .always_on_top
+        };
+        assert!(on_top("Picture in picture"));
+        assert!(!on_top("Picture in picture - Google Chrome"));
+        assert!(!on_top("Inbox"));
+    }
+
+    #[test]
+    fn a_pattern_matches_anywhere_unless_anchored() {
+        let config = ok(r#"window-rules { window title="Picture" { always-on-top; }; }"#);
+        assert!(
+            config
+                .window_properties(&names("A Picture in picture", "", ""))
+                .always_on_top
+        );
+    }
+
+    #[test]
+    fn a_window_rule_needs_every_pattern_it_gives_to_match() {
+        let config = ok(r#"
+            window-rules {
+                window title="^Picture in picture$" app-id="^$" command="/chrome( |$)" {
+                    always-on-top
+                }
+            }
+            "#);
+        let on_top = |app_id, command| {
+            config
+                .window_properties(&names("Picture in picture", app_id, command))
+                .always_on_top
+        };
+        assert!(on_top("", "/nix/store/x-google-chrome/chrome --type=x"));
+        assert!(on_top("", "/usr/bin/chrome"));
+        // A window with an app ID, and one from another program.
+        assert!(!on_top("google-chrome", "/usr/bin/chrome"));
+        assert!(!on_top("", "/usr/bin/firefox"));
+        // A window whose program isn't known has an empty command.
+        assert!(!on_top("", ""));
+    }
+
+    #[test]
+    fn a_later_window_rule_overrides_an_earlier_one() {
+        let config = ok(r#"
+            window-rules {
+                window title="." app-id="^mpv$" { always-on-top; }
+                window title="^Playlist$" { always-on-top #false; }
+                window title="^About$" { }
+            }
+            "#);
+        let on_top = |title| {
+            config
+                .window_properties(&names(title, "mpv", "mpv film.mkv"))
+                .always_on_top
+        };
+        assert!(on_top("film.mkv"));
+        assert!(!on_top("Playlist"));
+        // A rule that says nothing about it leaves it as it was.
+        assert!(on_top("About"));
+    }
+
+    #[test]
+    fn a_bad_window_rule_turns_the_file_down() {
+        assert_eq!(
+            lines(
+                "window-rules {\n\
+                 \x20   window { always-on-top; }\n\
+                 \x20   window app-id=\"mpv\" { always-on-top; }\n\
+                 \x20   window title=\"(\" { always-on-top; }\n\
+                 \x20   window title=3 { always-on-top; }\n\
+                 \x20   window \"mpv\" { always-on-top; }\n\
+                 \x20   window title=\"a\" title=\"b\" { always-on-top; }\n\
+                 \x20   window title=\"a\" class=\"b\" { always-on-top; }\n\
+                 \x20   window title=\"a\" {\n\
+                 \x20       always-on-top \"yes\"\n\
+                 \x20       sticky\n\
+                 \x20   }\n\
+                 \x20   rule title=\"a\"\n\
+                 }\n\
+                 window-rules \"mpv\"\n",
+            ),
+            [
+                Some(2),
+                Some(3),
+                Some(4),
+                Some(5),
+                Some(6),
+                Some(7),
+                Some(8),
+                Some(10),
+                Some(11),
+                Some(13),
+                Some(15)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bad_pattern_says_what_is_wrong_with_it_on_one_line() {
+        let problems = parse(r#"window-rules { window title="(" { always-on-top; }; }"#)
+            .expect_err("the pattern doesn't parse");
+        assert_eq!(
+            problems[0].to_string(),
+            "line 1: `title` takes a regular expression, and \"(\" isn't one: unclosed group"
         );
     }
 
