@@ -21,6 +21,7 @@ mod reload;
 mod resize;
 mod rules;
 mod scroll_move;
+mod shell_click;
 mod snap;
 mod squeeze;
 mod stack;

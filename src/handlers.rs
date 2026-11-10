@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smithay::{
     backend::{
@@ -30,6 +30,7 @@ use smithay::{
             Mode as KdeMode, OrgKdeKwinServerDecoration,
         },
         wayland_server::{
+            backend::ClientId,
             protocol::{
                 wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface,
             },
@@ -570,22 +571,41 @@ impl XdgActivationHandler for State {
     /// keyboard's last move to a new surface. The client the user is typing in has one of
     /// those, and so does one they've just clicked, like a panel or a notification, but a
     /// client in the background doesn't, so it can't pull its own window to the front.
+    ///
+    /// The exception is a client in the background that asks just after the shell was
+    /// clicked. Clicking an app's notification is the usual case: the click went to the
+    /// notification daemon, which could pass a token of its own on to the app, but not every
+    /// daemon does and not every app uses it, so the app asks with the last serial it has, or
+    /// with none if it has had no input yet. One click on the shell lets one such token
+    /// through, whatever is wrong with it.
     fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
         // Tokens that were never used would pile up otherwise.
         self.activation_state
             .retain_tokens(|_, data| data.timestamp.elapsed() < ACTIVATION_TOKEN_LIFETIME);
 
-        let Some((serial, seat)) = data.serial else {
-            return false;
+        let app_id = self.token_requester(&data);
+        let app_id = app_id.as_deref().unwrap_or("unknown");
+        let Some(problem) = self.token_problem(&data) else {
+            tracing::debug!(app_id, "accepted an activation token");
+            return true;
         };
-        if Seat::<Self>::from_resource(&seat).is_none() {
-            return false;
+        if self.shell_click.take_grant(Instant::now()) {
+            tracing::info!(
+                app_id,
+                "accepted an activation token because the shell was just clicked, though \
+                 {problem}"
+            );
+            return true;
         }
-        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
-        // With nothing focused, there's no focus to steal.
-        keyboard
-            .last_enter()
-            .is_none_or(|enter| serial.is_no_older_than(&enter))
+        // A refused token still goes to the client, and Smithay drops the activation it's used
+        // for without a word, so this is the only place a refusal can be logged.
+        tracing::info!(
+            app_id,
+            // The app the token says it's for, which a launcher sets to what it's starting.
+            token_app_id = data.app_id.as_deref().unwrap_or(""),
+            "rejected an activation token, because {problem}"
+        );
+        false
     }
 
     fn request_activation(
@@ -597,12 +617,23 @@ impl XdgActivationHandler for State {
         // A token is good for one activation.
         self.activation_state.remove_token(&token);
         if token_data.timestamp.elapsed() >= ACTIVATION_TOKEN_LIFETIME {
+            tracing::info!(
+                app_id = self
+                    .token_requester(&token_data)
+                    .as_deref()
+                    .unwrap_or("unknown"),
+                "ignored an activation request, because its token is too old"
+            );
             return;
         }
         // A surface that isn't a window yet needs nothing, since new windows open focused.
         let Some(window) = self.window_for_surface(&surface) else {
             return;
         };
+        tracing::debug!(
+            app_id = titlebar::toplevel_names(&window).1.as_deref().unwrap_or(""),
+            "bringing a window to the front for an activation request"
+        );
         self.show_window(&window);
         // The window may have come up under the pointer.
         let time = self.start_time.elapsed().as_millis() as u32;
@@ -627,19 +658,47 @@ impl State {
         while let Some(parent) = get_parent(&root) {
             root = parent;
         }
-        let window = self.window_for_surface(&root).or_else(|| {
-            let client = surface.client()?;
-            self.space
-                .elements()
-                .find(|window| {
-                    window
-                        .toplevel()
-                        .and_then(|toplevel| toplevel.wl_surface().client())
-                        .is_some_and(|owner| owner == client)
-                })
-                .cloned()
+        match self.window_for_surface(&root) {
+            Some(window) => titlebar::toplevel_names(&window).1,
+            None => self.app_id_of_client(&surface.client()?.id()),
+        }
+    }
+
+    /// The app ID of a client's first window.
+    fn app_id_of_client(&self, client: &ClientId) -> Option<String> {
+        let window = self.space.elements().find(|window| {
+            window
+                .toplevel()
+                .and_then(|toplevel| toplevel.wl_surface().client())
+                .is_some_and(|owner| owner.id() == *client)
         })?;
-        titlebar::toplevel_names(&window).1
+        titlebar::toplevel_names(window).1
+    }
+
+    /// The app ID of the client that asked for an activation token, going by its windows.
+    fn token_requester(&self, data: &XdgActivationTokenData) -> Option<String> {
+        let from_surface = data
+            .surface
+            .as_ref()
+            .and_then(|surface| self.app_id_for_surface(surface));
+        from_surface.or_else(|| self.app_id_of_client(data.client_id.as_ref()?))
+    }
+
+    /// What stops a token from working on its own merits, if anything, worded to finish a
+    /// sentence in the log.
+    fn token_problem(&self, data: &XdgActivationTokenData) -> Option<&'static str> {
+        let Some((serial, seat)) = &data.serial else {
+            return Some("it has no input serial");
+        };
+        if Seat::<Self>::from_resource(seat).is_none() {
+            return Some("its serial is for a seat that isn't custco's");
+        }
+        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        // With nothing focused, there's no focus to steal.
+        let fresh = keyboard
+            .last_enter()
+            .is_none_or(|enter| serial.is_no_older_than(&enter));
+        (!fresh).then_some("its serial is older than the keyboard's last focus change")
     }
 
     fn unconstrain_popup(&self, popup: &PopupSurface) {

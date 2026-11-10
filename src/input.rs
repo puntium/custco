@@ -485,6 +485,23 @@ impl State {
             }
         }
 
+        // A click on the shell lets an app that it sets off bring its window to the front.
+        match state {
+            // The press goes to whatever has the pointer's focus, which a grab can make
+            // something other than what's under the pointer.
+            ButtonState::Pressed => {
+                let on_shell = pointer
+                    .current_focus()
+                    .is_some_and(|surface| self.is_shell_surface(&surface));
+                self.shell_click.press(button, on_shell);
+            }
+            ButtonState::Released => {
+                if self.shell_click.release(button, Instant::now()) {
+                    tracing::debug!("the shell was clicked, which allows one activation");
+                }
+            }
+        }
+
         pointer.button(
             self,
             &ButtonEvent {

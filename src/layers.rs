@@ -85,6 +85,17 @@ impl State {
         })
     }
 
+    /// Whether `surface` belongs to a layer surface drawn over the windows, as one of its own
+    /// surfaces or one of its popups'. The wallpaper and the rest of what's under the windows
+    /// don't count.
+    pub fn is_shell_surface(&self, surface: &WlSurface) -> bool {
+        self.space.outputs().any(|output| {
+            layer_map_for_output(output)
+                .layer_for_surface(surface, WindowSurfaceType::ALL)
+                .is_some_and(is_above_windows)
+        })
+    }
+
     /// The part of the output at `pos` that panels haven't reserved.
     pub fn usable_area_at(&self, pos: Point<f64, Logical>) -> Rectangle<i32, Logical> {
         self.output_at(pos)

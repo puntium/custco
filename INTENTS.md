@@ -132,7 +132,10 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - custco supports the wp_viewporter protocol, so video players like mpv, which need it, can open a window.
 - custco supports the presentation-time protocol (`wp_presentation`), so apps like Chrome can time their frames to the screen. The user's panel is 120 Hz, and scrolling in Chrome should feel like it.
 - custco supports the xdg-activation protocol (`xdg_activation_v1`), which lets apps ask for a window to be brought to the front.
-- An activation token only works when it's made with an input serial no older than the keyboard's last change of focus, so a background app can't raise itself. With nothing focused, any token with a serial works. A token lasts 10 seconds and is good for one activation, and a request without a valid token is ignored silently. custco's own spawns (Win+Enter, Win+Space) don't hand out tokens.
+- An activation token only works when it's made with an input serial no older than the keyboard's last change of focus, so a background app can't raise itself. With nothing focused, any token with a serial works. A token lasts 10 seconds and is good for one activation, and a request without a valid token is ignored. custco's own spawns (Win+Enter, Win+Space) don't hand out tokens.
+- Clicking a notification brings the app's window to the front. For that, custco honours an activation request that arrives shortly after a click on the shell (a notification toast, the bar or one of its popups) whatever is wrong with its token: within that time window any raise is allowed, whether the token's serial is stale or it has no serial at all. This applies only when the user has just clicked a layer-shell surface that sits above the windows, and one click allows one activation. Clicks on the wallpaper don't count. It can be made more restrictive later, once more apps support the proper protocol.
+- There's no global switch that accepts every stale token, the way niri's `honor-xdg-activation-with-invalid-serial` does, since that lets any app raise itself at any time. A per-app allow-list in the config may be wanted later, but isn't built for now.
+- custco logs when it rejects an activation token and when it accepts one because of a click on the shell, since rejecting silently made this hard to diagnose.
 - As the root compositor, custco times each frame from how long drawing actually takes, starting just that long before the next vblank, rather than a fixed share of the frame. It only redraws when something has changed, lined up with the screen's vblanks, rather than on a timer while idle.
 
 ### Screen capture
@@ -280,3 +283,10 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Reported that Chrome's picture-in-picture window doesn't stay on top the way it does on other platforms, and asked whether custco was missing something.
 - Asked for an always-on-top tier of windows, and for a config file section listing window-matching patterns (by title, optionally app ID, and optionally a regex on the command) whose matched windows get properties applied when they appear, always on top being one of them. Being always on top is a dynamic property of the window.
 - Asked for a follow-up on a mechanism to toggle whether a window is always on top.
+- Reported that clicking a notification doesn't bring the app's window to the front, and asked for custco to honour an activation request that arrives shortly after a click on the shell (a notification toast, the bar or one of its popups) even when the token's serial is stale. Such a token is accepted only after a click on a layer-shell surface above the windows, one click allows one activation, and wallpaper clicks don't count. This changes the earlier rule that a stale-serial token never works.
+- Ruled out a global flag like niri's that accepts every stale token, and put off a per-app allow-list in the config.
+- Asked for custco to log rejected activation tokens, and ones accepted because of a shell click, where both used to be silent.
+
+### 2026-11-10
+
+- Widened what a click on the shell allows: within the time window after it, any raise is allowed, "token or not", so a token with no serial works too, where only stale-serial ones did. To be made more restrictive when more apps support the proper protocol.

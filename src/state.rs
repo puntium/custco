@@ -61,6 +61,7 @@ use crate::{
     locale1,
     minimize::Minimized,
     scroll_move::Scroll,
+    shell_click::ShellClick,
     switcher::{self, Switcher, SwitcherPainter},
     titlebar::{self, CloseButton, TitlebarPainter, TITLEBAR_HEIGHT},
 };
@@ -119,6 +120,9 @@ pub struct State {
     pub close_pressed: Option<Window>,
     /// The last press on a title bar, which a second one soon after makes a double click.
     pub titlebar_press: Option<TitlebarPress>,
+    /// The last click on a panel, a notification or the like, which lets an app that it sets
+    /// off bring its window to the front.
+    pub shell_click: ShellClick,
     /// When Ctrl+Alt+Backspace was last pressed as the root compositor, which asks to press it
     /// again to quit.
     pub quit_requested: Option<std::time::Instant>,
@@ -229,6 +233,7 @@ impl State {
             scroll: None,
             close_pressed: None,
             titlebar_press: None,
+            shell_click: ShellClick::default(),
             quit_requested: None,
             backlight: Backlight::default(),
             xkb_from_locale1: None,
