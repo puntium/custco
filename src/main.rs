@@ -17,6 +17,7 @@ mod lid;
 mod locale1;
 mod minimize;
 mod notify;
+mod placement;
 mod reload;
 mod resize;
 mod rules;

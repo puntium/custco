@@ -296,6 +296,11 @@ impl State {
     }
 }
 
+/// Whether `window` is snapped anywhere, maximized included.
+pub fn is_snapped(window: &Window) -> bool {
+    snap_of(window).borrow().is_some()
+}
+
 /// Whether `window` is maximized.
 pub fn is_maximized(window: &Window) -> bool {
     snap_of(window)

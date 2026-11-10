@@ -61,6 +61,12 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Experiment: a window moved against the left or right side squeezes up against it, and no part of it goes past that side. The further it's pushed, the narrower it gets, and it grows taller to keep its overall pixel area. The top and bottom of the screen don't squeeze windows.
 - A window growing taller from a squeeze doesn't grow off the top or bottom of the screen. A window squeezed against a side near the bottom grows upwards.
 
+### Where new windows open
+
+- A window that names another window as its parent, as a dialog does, opens centred over that parent.
+- Windows that can't be resized aren't special-cased for now. That's too coarse a signal to place windows by.
+- The `browser-picker` window opens in the middle of the screen on other desktops, and the user noticed that it doesn't in custco. Nothing in custco centres it yet: it sets no parent, and the unresizable signal is ruled out for now.
+
 ### Snapping and maximizing
 
 - Win+Left snaps a window to the left half of the screen and Win+Right snaps it to the right half.
@@ -290,3 +296,5 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### 2026-11-10
 
 - Widened what a click on the shell allows: within the time window after it, any raise is allowed, "token or not", so a token with no serial works too, where only stale-serial ones did. To be made more restrictive when more apps support the proper protocol.
+- Reported that the `browser-picker` window opens in the middle of the screen on other desktops but not in custco, and asked for whatever lets apps say where they go to be implemented.
+- Decided against special-casing unresizable windows for now, as too coarse a signal, and asked for windows with a parent to be placed by their parent instead.
