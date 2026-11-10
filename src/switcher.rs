@@ -17,7 +17,7 @@ use smithay::{
         },
     },
     desktop::Window,
-    utils::{Logical, Point, Size, Transform, SERIAL_COUNTER},
+    utils::{Logical, Point, Size, Transform},
 };
 
 use crate::{
@@ -104,11 +104,7 @@ impl State {
         self.prune_switcher();
         if let Some(switcher) = self.switcher.take() {
             let window = switcher.windows[switcher.cursor].clone();
-            if self.is_minimized(&window) {
-                self.unminimize(&window);
-            } else {
-                self.focus_window(&window, SERIAL_COUNTER.next_serial());
-            }
+            self.show_window(&window);
         }
     }
 

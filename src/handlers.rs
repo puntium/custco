@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
@@ -7,7 +9,7 @@ use smithay::{
     delegate_idle_inhibit, delegate_idle_notify, delegate_kde_decoration,
     delegate_keyboard_shortcuts_inhibit, delegate_layer_shell, delegate_output,
     delegate_pointer_gestures, delegate_presentation, delegate_seat, delegate_shm,
-    delegate_viewporter, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell,
     desktop::{
         find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output, LayerSurface,
         PopupKeyboardGrab, PopupKind, PopupPointerGrab, PopupUngrabStrategy, Window,
@@ -68,6 +70,9 @@ use smithay::{
         },
         shm::{ShmHandler, ShmState},
         tablet_manager::TabletSeatHandler,
+        xdg_activation::{
+            XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
+        },
     },
 };
 
@@ -550,6 +555,60 @@ impl KeyboardShortcutsInhibitHandler for State {
     }
 }
 
+/// How long a client has to use an activation token after it's given one.
+const ACTIVATION_TOKEN_LIFETIME: Duration = Duration::from_secs(10);
+
+/// Lets a client bring a window to the front, its own or another client's it has passed its
+/// token to, as when a link clicked in one app opens in a browser that's already running.
+impl XdgActivationHandler for State {
+    fn activation_state(&mut self) -> &mut XdgActivationState {
+        &mut self.activation_state
+    }
+
+    /// A token only works when it's made with a serial from input that's no older than the
+    /// keyboard's last move to a new surface. The client the user is typing in has one of
+    /// those, and so does one they've just clicked, like a panel or a notification, but a
+    /// client in the background doesn't, so it can't pull its own window to the front.
+    fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
+        // Tokens that were never used would pile up otherwise.
+        self.activation_state
+            .retain_tokens(|_, data| data.timestamp.elapsed() < ACTIVATION_TOKEN_LIFETIME);
+
+        let Some((serial, seat)) = data.serial else {
+            return false;
+        };
+        if Seat::<Self>::from_resource(&seat).is_none() {
+            return false;
+        }
+        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        // With nothing focused, there's no focus to steal.
+        keyboard
+            .last_enter()
+            .is_none_or(|enter| serial.is_no_older_than(&enter))
+    }
+
+    fn request_activation(
+        &mut self,
+        token: XdgActivationToken,
+        token_data: XdgActivationTokenData,
+        surface: WlSurface,
+    ) {
+        // A token is good for one activation.
+        self.activation_state.remove_token(&token);
+        if token_data.timestamp.elapsed() >= ACTIVATION_TOKEN_LIFETIME {
+            return;
+        }
+        // A surface that isn't a window yet needs nothing, since new windows open focused.
+        let Some(window) = self.window_for_surface(&surface) else {
+            return;
+        };
+        self.show_window(&window);
+        // The window may have come up under the pointer.
+        let time = self.start_time.elapsed().as_millis() as u32;
+        self.move_pointer(self.pointer_location(), time);
+    }
+}
+
 impl State {
     /// The window, shown or minimized, whose toplevel `surface` is.
     pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
@@ -653,5 +712,6 @@ delegate_presentation!(State);
 delegate_seat!(State);
 delegate_shm!(State);
 delegate_viewporter!(State);
+delegate_xdg_activation!(State);
 delegate_xdg_decoration!(State);
 delegate_xdg_shell!(State);

@@ -122,6 +122,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Quickshell is supported in custco.
 - custco supports the wp_viewporter protocol, so video players like mpv, which need it, can open a window.
 - custco supports the presentation-time protocol (`wp_presentation`), so apps like Chrome can time their frames to the screen. The user's panel is 120 Hz, and scrolling in Chrome should feel like it.
+- custco supports the xdg-activation protocol (`xdg_activation_v1`), which lets apps ask for a window to be brought to the front.
+- An activation token only works when it's made with an input serial no older than the keyboard's last change of focus, so a background app can't raise itself. With nothing focused, any token with a serial works. A token lasts 10 seconds and is good for one activation, and a request without a valid token is ignored silently. custco's own spawns (Win+Enter, Win+Space) don't hand out tokens.
 - As the root compositor, custco times each frame from how long drawing actually takes, starting just that long before the next vblank, rather than a fixed share of the frame. It only redraws when something has changed, lined up with the screen's vblanks, rather than on a timer while idle.
 
 ### Screen capture
@@ -259,3 +261,5 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Reported that screen sharing from Chrome fell back to its tab picker. It turned out the portal was still the one from before the system switch, even after logging out and back in. Asked for that to be fixed, so the session's services restart with each login.
 - Asked whether natural scrolling for the mouse was already a config option, and, since it wasn't, for it to be added and made the default.
 - Asked what a simple window picker for screen recording would take, and asked for the fuzzel version to be implemented: windows offered in the existing fuzzel picker, alongside the screens.
+- Asked for xdg-activation to be made to work.
+- Accepted the rules proposed for when an activation token works: the focus-stealing guard, the 10 second single-use lifetime, silently ignoring requests without a valid token, and no tokens for custco's own spawns.

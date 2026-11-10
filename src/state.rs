@@ -46,6 +46,7 @@ use smithay::{
         shm::ShmState,
         socket::ListeningSocketSource,
         viewporter::ViewporterState,
+        xdg_activation::XdgActivationState,
     },
 };
 
@@ -145,6 +146,7 @@ pub struct State {
     pub layer_shell_state: WlrLayerShellState,
     pub idle_notifier_state: IdleNotifierState<Self>,
     pub keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
+    pub activation_state: XdgActivationState,
     _cursor_shape_state: CursorShapeManagerState,
     _dmabuf_global: DmabufGlobal,
     _idle_inhibit_manager_state: IdleInhibitManagerState,
@@ -254,6 +256,7 @@ impl State {
             layer_shell_state: WlrLayerShellState::new::<Self>(&dh),
             idle_notifier_state: IdleNotifierState::new(&dh, event_loop.handle()),
             keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState::new::<Self>(&dh),
+            activation_state: XdgActivationState::new::<Self>(&dh),
             // Clients that name the cursor they want, rather than drawing it themselves, all get
             // custco's, from one theme at one size, at each screen's scale.
             _cursor_shape_state: CursorShapeManagerState::new::<Self>(&dh),
@@ -441,6 +444,15 @@ impl State {
         self.space.raise_element(window, true);
         let surface = window.toplevel().map(|t| t.wl_surface().clone());
         self.set_keyboard_focus(surface, serial);
+    }
+
+    /// Brings `window` to the front and focuses it, back from minimized if that's where it is.
+    pub fn show_window(&mut self, window: &Window) {
+        if self.is_minimized(window) {
+            self.unminimize(window);
+        } else {
+            self.focus_window(window, SERIAL_COUNTER.next_serial());
+        }
     }
 
     /// Focuses `surface`, which isn't part of a window, or nothing at all.
