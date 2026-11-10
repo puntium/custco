@@ -71,6 +71,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - A window that's too wide for the screen, too tall for it, or both is automatically downsized to fit within the available space.
 - New windows aren't placed with their bottoms off the bottom of the screen.
+- Windows should have some memory of their size on each monitor. For example, a window taken from one monitor to a bigger one and made bigger there goes back to the size it had on the original monitor when it's dragged back to it, while it's still being dragged. Wanted later. It's written up in `follow-ups/`.
 
 ### Snapping and maximizing
 
@@ -163,7 +164,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - `INTENTS.md` stores all of the user's decisions and the things they said they want, including a log of changes, and no agent-made decisions. `CLAUDE.md` indicates this.
 - `follow-ups/` holds a Markdown file per piece of future work to keep track of. When one has been implemented, its file moves to `follow-ups/done/`, its status line says when and in which commit, it gets a "What shipped" and a "Left out" section with the original write-up kept below, and anything left out that's still wanted gets its own follow-up. `CLAUDE.md` describes all this.
-- Open follow-ups: saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, built-in brightness for external monitors, custco as its own portal backend, screen brightness from the ambient light sensor, and toggling whether a window is always on top.
+- Open follow-ups: saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, built-in brightness for external monitors, custco as its own portal backend, screen brightness from the ambient light sensor, toggling whether a window is always on top, and remembering a window's size on each monitor.
 - Done follow-ups: Alt+Tab, config file reloading, maximize and fullscreen, custom acceleration curves per input device, support for the wp_viewporter protocol, replacing winit in nested mode, and screen capture.
 - `follow-ups/` also holds a dated record of the survey of what mutter and niri support that custco doesn't, to refer to later: `follow-ups/2026-11-09-mutter-niri-comparison.md`.
 
@@ -299,6 +300,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for custco to log rejected activation tokens, and ones accepted because of a shell click, where both used to be silent.
 - Reported that windows can end up too wide, too tall or both for the screen, and asked for windows that are too large to be downsized automatically to fit within the available space.
 - Reported that new windows are sometimes placed with their bottoms already off the bottom of the screen, and asked for that to be avoided.
+- Asked for a follow-up on windows remembering their size on each monitor, so that a window made bigger on a bigger monitor restores, while it's being dragged back to the original monitor, to the size it had there.
 
 ### 2026-11-10
 
