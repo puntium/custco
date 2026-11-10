@@ -97,6 +97,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - There's a way to list the device names custco can match against, and the names stay the same across restarts.
 - Natural scrolling for the mouse is a config option, and it's on by default.
 - On the user's own laptop touchpad, the start of a movement moves the pointer less than libinput's default, so small precise movements are easier, more like macOS.
+- On the user's own external mouse at the dock (a Razer Orochi V2), the pointer is less sensitive than libinput's default, which they found far too sensitive, and small movements especially so.
 - Putting two fingers back down on the touchpad stops an app's kinetic scrolling, such as Chrome's, the way it does in GNOME and niri.
 - A nested custco learns which way the host's scrolling goes from the host itself, through the standard `wl_pointer.axis_relative_direction` event, rather than a custom protocol. Root custco sends that event to its clients.
 
@@ -142,6 +143,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - `follow-ups/` holds a Markdown file per piece of future work to keep track of. When one has been implemented, its file moves to `follow-ups/done/`, its status line says when and in which commit, it gets a "What shipped" and a "Left out" section with the original write-up kept below, and anything left out that's still wanted gets its own follow-up. `CLAUDE.md` describes all this.
 - Open follow-ups: saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, built-in brightness for external monitors, custco as its own portal backend, and screen brightness from the ambient light sensor.
 - Done follow-ups: Alt+Tab, config file reloading, maximize and fullscreen, custom acceleration curves per input device, support for the wp_viewporter protocol, replacing winit in nested mode, and screen capture.
+- `follow-ups/` also holds a dated record of the survey of what mutter and niri support that custco doesn't, to refer to later: `follow-ups/2026-11-09-mutter-niri-comparison.md`.
 
 ## Change log
 
@@ -263,3 +265,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked what a simple window picker for screen recording would take, and asked for the fuzzel version to be implemented: windows offered in the existing fuzzel picker, alongside the screens.
 - Asked for xdg-activation to be made to work.
 - Accepted the rules proposed for when an activation token works: the focus-stealing guard, the 10 second single-use lifetime, silently ignoring requests without a valid token, and no tokens for custco's own spawns.
+- On first running custco docked, found the external mouse far too sensitive and asked for it to be turned down.
+- Found the external mouse still slightly too fast, then found small movements too sensitive, and asked for its acceleration curve to be tweaked.
+- Asked for a survey of the major features mutter and niri support that custco doesn't yet.
+- Asked for the whole comparison to be recorded in a dated document in `follow-ups/`, to refer to later.
