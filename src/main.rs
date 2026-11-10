@@ -6,6 +6,7 @@ mod config;
 mod cursor;
 mod devices;
 mod fade;
+mod fit;
 mod fullscreen;
 mod grabs;
 mod handlers;

@@ -67,6 +67,11 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Windows that can't be resized aren't special-cased for now. That's too coarse a signal to place windows by.
 - The `browser-picker` window opens in the middle of the screen on other desktops, and the user noticed that it doesn't in custco. Nothing in custco centres it yet: it sets no parent, and the unresizable signal is ruled out for now.
 
+### Fitting windows on the screen
+
+- A window that's too wide for the screen, too tall for it, or both is automatically downsized to fit within the available space.
+- New windows aren't placed with their bottoms off the bottom of the screen.
+
 ### Snapping and maximizing
 
 - Win+Left snaps a window to the left half of the screen and Win+Right snaps it to the right half.
@@ -292,6 +297,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Reported that clicking a notification doesn't bring the app's window to the front, and asked for custco to honour an activation request that arrives shortly after a click on the shell (a notification toast, the bar or one of its popups) even when the token's serial is stale. Such a token is accepted only after a click on a layer-shell surface above the windows, one click allows one activation, and wallpaper clicks don't count. This changes the earlier rule that a stale-serial token never works.
 - Ruled out a global flag like niri's that accepts every stale token, and put off a per-app allow-list in the config.
 - Asked for custco to log rejected activation tokens, and ones accepted because of a shell click, where both used to be silent.
+- Reported that windows can end up too wide, too tall or both for the screen, and asked for windows that are too large to be downsized automatically to fit within the available space.
+- Reported that new windows are sometimes placed with their bottoms already off the bottom of the screen, and asked for that to be avoided.
 
 ### 2026-11-10
 

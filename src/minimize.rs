@@ -59,6 +59,7 @@ impl State {
         // Its output may have changed or gone while it was hidden.
         self.refit_fullscreen(&window);
         self.rescue_window(&window);
+        self.fit_window(&window);
         self.focus_window(&window, SERIAL_COUNTER.next_serial());
     }
 

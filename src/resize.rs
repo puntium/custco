@@ -110,6 +110,11 @@ fn anchor_of(window: &Window) -> &WindowAnchor {
         .expect("just inserted")
 }
 
+/// Whether a resize of `window` is still holding its far sides still.
+pub fn is_anchored(window: &Window) -> bool {
+    anchor_of(window).borrow().is_some()
+}
+
 impl State {
     /// Sets up a resize, or returns `None` if the window can't be resized from `edge`.
     pub fn begin_resize(&mut self, window: &Window, edge: ResizeEdge) -> Option<Resize> {

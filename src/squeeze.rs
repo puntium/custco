@@ -52,6 +52,14 @@ fn placement_of(window: &Window) -> &WindowPlacement {
         .expect("just inserted")
 }
 
+/// Whether `window` is still being laid out against where a move put it.
+pub fn is_laying_out(window: &Window) -> bool {
+    placement_of(window)
+        .borrow()
+        .as_ref()
+        .is_some_and(|placement| placement.laying_out)
+}
+
 impl State {
     /// Sets up a move of `window`, which can then squeeze it.
     pub fn begin_squeeze(&mut self, window: &Window) -> Option<Squeeze> {
@@ -139,11 +147,7 @@ impl State {
 
     /// Call after a window commits, to keep it where a move put it at its new size.
     pub fn apply_squeeze(&mut self, window: &Window) {
-        if !placement_of(window)
-            .borrow()
-            .as_ref()
-            .is_some_and(|placement| placement.laying_out)
-        {
+        if !is_laying_out(window) {
             return;
         }
         self.lay_out_squeezed(window, false);
@@ -181,7 +185,7 @@ fn settled(window: &Window, placement: &Placement) -> bool {
 
 /// The part of `area` a moved window keeps to: `margin` in from every side, the same as
 /// snapped and maximized windows. Too big a margin for the area leaves at least a pixel.
-fn inset_for_moves(area: Rectangle<i32, Logical>, margin: i32) -> Rectangle<i32, Logical> {
+pub fn inset_for_moves(area: Rectangle<i32, Logical>, margin: i32) -> Rectangle<i32, Logical> {
     let side = margin.min((area.size.w - 1) / 2).max(0);
     let end = margin.min((area.size.h - 1) / 2).max(0);
     Rectangle::new(

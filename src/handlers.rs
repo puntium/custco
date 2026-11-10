@@ -111,17 +111,21 @@ impl CompositorHandler for State {
                 window.on_commit();
                 self.place_new_window(&window);
                 self.apply_window_rules(&window);
+                self.apply_fit(&window);
                 self.apply_resize_anchor(&window);
                 self.apply_squeeze(&window);
                 self.apply_fullscreen(&window);
             }
         }
 
-        if let Some(toplevel) = self
-            .window_for_surface(surface)
-            .and_then(|window| window.toplevel().cloned())
-        {
-            if !toplevel.is_initial_configure_sent() {
+        if let Some(window) = self.window_for_surface(surface) {
+            let toplevel = window.toplevel().filter(|t| !t.is_initial_configure_sent());
+            if let Some(toplevel) = toplevel {
+                // The client picks the window's size, and this says what fits on the screen
+                // the window is opening on.
+                if let Some(location) = self.space.element_location(&window) {
+                    self.set_bounds(&window, self.usable_area_at(location.to_f64()));
+                }
                 toplevel.send_configure();
             }
         }

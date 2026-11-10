@@ -582,9 +582,9 @@ fn redraw(state: &mut State) {
 
 /// Picks up a change of scale.
 fn rescale(state: &mut State) {
-    let nested = nested(state);
-    nested.update_output();
-    if !nested.frame_pending {
+    nested(state).update_output();
+    state.arrange_outputs();
+    if !nested(state).frame_pending {
         redraw(state);
     }
 }
@@ -649,9 +649,11 @@ impl Dispatch<XdgSurface, ()> for State {
         }
         if first || resized.is_some() {
             nested.update_output();
+            // Windows have a different amount of room now.
+            state.arrange_outputs();
         }
         // Once frames are going, the next one picks the new size up.
-        if !nested.frame_pending {
+        if !self::nested(state).frame_pending {
             redraw(state);
         }
     }

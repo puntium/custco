@@ -225,7 +225,7 @@ impl State {
             self.backend.apply_pointer_settings(&self.config);
         }
         if margin_changed {
-            self.refit_snapped_windows();
+            self.refit_windows();
         }
         // Clients that ask for cursors by name get the new ones straight away. Those that draw
         // their own keep what they started with, and programs started from now on get the

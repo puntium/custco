@@ -531,7 +531,9 @@ impl State {
             .map(|(output, _)| output)
     }
 
-    /// Lays the outputs out side by side, then rescues whatever that left off screen.
+    /// Lays the outputs out side by side, then rescues whatever that left off screen and fits
+    /// the windows to the room there is now. Call whenever an output comes, goes or changes
+    /// size.
     pub fn arrange_outputs(&mut self) {
         let outputs: Vec<Output> = self.space.outputs().cloned().collect();
         let mut x = 0;
@@ -550,6 +552,7 @@ impl State {
             self.rescue_pointer();
             self.refit_fullscreen_windows();
             self.rescue_windows();
+            self.refit_windows();
         }
     }
 

@@ -6,7 +6,7 @@ use smithay::{
     utils::{Logical, Rectangle, Serial},
 };
 
-use crate::{fullscreen, layers::with_reachable_titlebar, state::State, titlebar};
+use crate::{fullscreen, state::State, titlebar};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
@@ -206,10 +206,8 @@ impl State {
         let target = match place {
             Some(Place::Slot(slot)) => surface_area(slot.frame(area, margin), titlebar),
             Some(Place::Maximized) => surface_area(maximized_frame(area, margin), titlebar),
-            None => Rectangle::new(
-                with_reachable_titlebar(unsnapped.loc, area, titlebar),
-                unsnapped.size,
-            ),
+            // The screen may have less room now than when the window was last there.
+            None => self.fitted_geometry(window, unsnapped, area),
         };
 
         *snap_of(window).borrow_mut() = place.map(|place| Snapped { place, unsnapped });

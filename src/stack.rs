@@ -3,8 +3,9 @@
 //!
 //! `Space` keeps one stack, and puts whatever it maps or raises at the very top of it. So
 //! every change to the stack goes through `map_window` and `raise_window` here, which put the
-//! always-on-top windows back above the rest afterwards. Nothing else should call
-//! `Space::map_element` or `Space::raise_element`.
+//! always-on-top windows back above the rest afterwards, and `move_window` moves a window
+//! without the stack changing at all. Nothing else should call `Space::map_element` or
+//! `Space::raise_element`.
 //!
 //! Being always on top is a property of the window, kept with it, that can change at any time
 //! through `set_always_on_top`. A window rule in the config file can turn it on as the window
@@ -57,6 +58,23 @@ impl State {
         activate: bool,
     ) {
         self.space.map_element(window.clone(), location, activate);
+        self.settle_stack();
+    }
+
+    /// Puts `window` at `location` and leaves it where it is in the stack, which
+    /// `Space::map_element` would take it to the top of.
+    pub fn move_window(&mut self, window: &Window, location: impl Into<Point<i32, Logical>>) {
+        let above: Vec<Window> = self
+            .space
+            .elements()
+            .skip_while(|other| *other != window)
+            .skip(1)
+            .cloned()
+            .collect();
+        self.space.map_element(window.clone(), location, false);
+        for other in &above {
+            self.space.raise_element(other, false);
+        }
         self.settle_stack();
     }
 
