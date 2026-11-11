@@ -56,6 +56,7 @@ impl State {
         };
         let Minimized { window, location } = self.minimized.remove(index);
         self.map_window(&window, location, false);
+        self.note_shown_here(&window);
         // Its output may have changed or gone while it was hidden.
         self.refit_fullscreen(&window);
         self.rescue_window(&window);

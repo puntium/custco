@@ -29,7 +29,7 @@ use smithay::{
 
 use crate::{resize::has_committed, state::State};
 
-const DURATION: Duration = Duration::from_millis(250);
+pub(crate) const DURATION: Duration = Duration::from_millis(250);
 /// How long past the end to keep stretching the window over its new place, for a client that's
 /// slow to draw at its new size.
 const PATIENCE: Duration = Duration::from_secs(1);
@@ -107,7 +107,7 @@ struct Snapshot {
 }
 
 /// How far along a transition is after `elapsed`, easing out so it settles gently.
-fn progress(elapsed: Duration) -> f64 {
+pub(crate) fn progress(elapsed: Duration) -> f64 {
     let t = (elapsed.as_secs_f64() / DURATION.as_secs_f64()).clamp(0.0, 1.0);
     1.0 - (1.0 - t).powi(3)
 }
@@ -153,6 +153,11 @@ fn transition_of(window: &Window) -> &WindowTransition {
 /// Whether `window` is in a transition, which lasts until it's been seen over before drawing.
 pub fn is_running(window: &Window) -> bool {
     transition_of(window).borrow().is_some()
+}
+
+/// Ends `window`'s transition, if it's in one, leaving it drawn where it is.
+pub fn cancel(window: &Window) {
+    *transition_of(window).borrow_mut() = None;
 }
 
 /// Where `window`'s geometry is drawn right now, if it's on its way somewhere.

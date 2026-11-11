@@ -24,6 +24,10 @@ struct Placed(Cell<bool>);
 impl State {
     /// Call after a window commits, to put it where it belongs if that made it appear.
     pub fn place_new_window(&mut self, window: &Window) {
+        // A window that the current layout doesn't show is placed once it's on screen.
+        if self.space.element_location(window).is_none() {
+            return;
+        }
         let placed = window.user_data().get_or_insert(Placed::default);
         let size = window.geometry().size;
         if placed.0.get() || size.is_empty() {

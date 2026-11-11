@@ -43,6 +43,12 @@ enum Action {
     OpenTerminal,
     OpenLauncher,
     Snap(Direction),
+    /// Win+1 and so on.
+    GoToLayout(usize),
+    /// Win+Tab, or Win+Shift+Tab going backwards.
+    CycleLayouts {
+        backwards: bool,
+    },
     SwitchVt(i32),
     Quit,
     Run(&'static [&'static str]),
@@ -111,6 +117,19 @@ fn switcher_action(switching: bool, modifiers: &ModifiersState, keysym: u32) -> 
         keysyms::KEY_Right => Action::MoveSwitchCursor(1),
         _ => Action::Swallow,
     })
+}
+
+/// The layout that a key press asks for, which Win+1 to Win+9 do, counting from 0.
+fn layout_key(modifiers: &ModifiersState, keysym: u32) -> Option<usize> {
+    (win_alone(modifiers) && (keysyms::KEY_1..=keysyms::KEY_9).contains(&keysym))
+        .then(|| (keysym - keysyms::KEY_1) as usize)
+}
+
+/// Whether this is Win+Tab, with or without Shift, which goes through the layouts from the
+/// most recently used.
+fn cycles_layouts(modifiers: &ModifiersState, keysym: u32) -> bool {
+    let tab = keysym == keysyms::KEY_Tab || keysym == keysyms::KEY_ISO_Left_Tab;
+    modifiers.logo && !modifiers.ctrl && !modifiers.alt && tab
 }
 
 fn arrow_direction(keysym: u32) -> Option<Direction> {
@@ -364,6 +383,14 @@ impl State {
                 if let Some(vt) = switch_vt_target(sym) {
                     return FilterResult::Intercept(Action::SwitchVt(vt));
                 }
+                if let Some(layout) = layout_key(modifiers, sym) {
+                    return FilterResult::Intercept(Action::GoToLayout(layout));
+                }
+                if cycles_layouts(modifiers, sym) {
+                    return FilterResult::Intercept(Action::CycleLayouts {
+                        backwards: modifiers.shift,
+                    });
+                }
                 match arrow_direction(sym).filter(|_| moves_windows(modifiers)) {
                     Some(direction) => FilterResult::Intercept(Action::Snap(direction)),
                     None => FilterResult::Forward,
@@ -388,6 +415,8 @@ impl State {
             Some(Action::OpenTerminal) => self.spawn_terminal(),
             Some(Action::OpenLauncher) => self.spawn_launcher(),
             Some(Action::Snap(direction)) => self.snap_focused_window(direction),
+            Some(Action::GoToLayout(layout)) => self.go_to_layout(layout),
+            Some(Action::CycleLayouts { backwards }) => self.cycle_layouts(backwards),
             Some(Action::SwitchVt(vt)) => self.backend.change_vt(vt),
             Some(Action::Quit) => self.request_quit(),
             Some(Action::Run(argv)) => {
@@ -403,6 +432,10 @@ impl State {
         // itself goes through to the client like any other, so it never sees Alt stuck down.
         if self.is_switching() && !keyboard.modifier_state().alt {
             self.finish_switch();
+        }
+        // Letting go of Win settles on the layout that Win+Tab got to.
+        if self.is_cycling_layouts() && !keyboard.modifier_state().logo {
+            self.finish_layout_cycle();
         }
     }
 
@@ -482,6 +515,16 @@ impl State {
                 Some(Under::Switcher(part)) => {
                     if button == BTN_LEFT {
                         self.click_switcher(part);
+                    }
+                    self.swallowed_buttons.push(button);
+                    return;
+                }
+                // So is a click on the task bar. With Win held it changes what the layout
+                // shows.
+                Some(Under::Taskbar(part)) => {
+                    if button == BTN_LEFT {
+                        let with_super = self.win_held();
+                        self.click_taskbar(part, with_super);
                     }
                     self.swallowed_buttons.push(button);
                     return;
@@ -726,6 +769,29 @@ mod tests {
             Some(Action::Swallow)
         ));
         assert!(switcher_action(false, &alt, keysyms::KEY_Escape).is_none());
+    }
+
+    #[test]
+    fn win_and_a_digit_pick_a_layout() {
+        let win = modifiers(true, false, false, false);
+        assert_eq!(layout_key(&win, keysyms::KEY_1), Some(0));
+        assert_eq!(layout_key(&win, keysyms::KEY_9), Some(8));
+        assert_eq!(layout_key(&win, keysyms::KEY_0), None);
+        let none = modifiers(false, false, false, false);
+        assert_eq!(layout_key(&none, keysyms::KEY_1), None);
+        let win_shift = modifiers(true, false, true, false);
+        assert_eq!(layout_key(&win_shift, keysyms::KEY_1), None);
+    }
+
+    #[test]
+    fn win_tab_goes_through_the_layouts_and_alt_tab_doesnt() {
+        let win = modifiers(true, false, false, false);
+        assert!(cycles_layouts(&win, keysyms::KEY_Tab));
+        let win_shift = modifiers(true, false, true, false);
+        assert!(cycles_layouts(&win_shift, keysyms::KEY_ISO_Left_Tab));
+        let alt = modifiers(false, false, false, true);
+        assert!(!cycles_layouts(&alt, keysyms::KEY_Tab));
+        assert!(!cycles_layouts(&win, keysyms::KEY_a));
     }
 
     #[test]

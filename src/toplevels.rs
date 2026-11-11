@@ -58,12 +58,12 @@ impl State {
         }
     }
 
-    /// The window, shown or minimized, that `handle` is the list's entry for.
+    /// The window that `handle` is the list's entry for, whether it's on screen or not.
     pub fn window_for_handle(&self, handle: &ForeignToplevelHandle) -> Option<Window> {
         let identifier = handle.identifier();
-        self.space
-            .elements()
-            .chain(self.minimized_windows())
+        self.layouts
+            .windows()
+            .iter()
             .find(|window| handle_of(window).is_some_and(|own| own.identifier() == identifier))
             .cloned()
     }

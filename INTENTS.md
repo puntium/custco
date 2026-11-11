@@ -102,6 +102,19 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Clicking an icon in the switcher's popover raises that window.
 - Moving the mouse over an icon selects that window and temporarily raises it, but only if the mouse moves. A mouse that happens to be right over the popover doesn't select an entry when the user didn't intentionally move it there.
 
+### Layouts
+
+- A prototype of a workspace system that has 'layouts' in place of traditional workspaces. Every window is technically in every layout, but in most layouts most windows aren't visible. A window can have different visibility and positioning in each layout.
+- Switching layouts makes the windows that aren't in the target layout disappear and the windows that are in it appear, and windows that were already visible move to their place in the target layout, animated.
+- Super+1, 2, 3 and so on switch layouts. Super+Tab switches layouts in most-recently-used order.
+- For now there's a task bar at the bottom, with a way of showing all the windows that prioritizes the ones visible in the current layout.
+- When switching layouts, the reordering of the task bar's buttons is animated. Buttons that are moving fly in front of the ones staying where they are, not behind them.
+- The task bar shows 4 layouts to start with, not 9, and has a + button that creates a new one.
+- The task bar's buttons have slightly less padding and slightly thinner borders than the first version's, and more padding around the icon.
+- Clicking a task bar entry for a window visible in the current layout raises and focuses it. Clicking an entry for a window that isn't in the current layout switches to the layout where that window was most recently used.
+- Super+clicking a task bar entry for a window visible in the current layout removes it from the layout, which records it as hidden there. Super+clicking an entry for a window that isn't in the current layout makes it visible in the current layout, instead of switching to a layout where it's visible.
+- The prototype runs nested, for the user to mess around with.
+
 ### Dialogs and their parents
 
 - A window with a parent stays stacked above that parent.
@@ -318,3 +331,12 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for the mouse to work in the Alt+Tab icon display: clicking an icon raises its window, and moving the mouse over an icon selects and temporarily raises it, but only when the mouse actually moves, so a mouse that happens to be sitting over the popover doesn't select anything.
 - Asked for a modal window with no parent, which is what the `browser-picker` window is, to open centred on the current screen, after confirming that custco didn't do that.
 - Asked whether a modal window should block input to its parent. After hearing that apps do that themselves and that the gap was stacking, asked for mutter's handling to be verified and then implemented: a window with a parent stays above it, and clicking or switching to a window with a modal dialog raises and focuses the dialog.
+
+### 2026-11-11
+
+- Asked for a prototype of a workspace system built on 'layouts' instead of traditional workspaces: every window is in every layout but visible in only some, with its own visibility and position in each; switching layouts hides, shows and moves windows, animated; Super+1, 2, 3 and so on switch layouts and Super+Tab switches them in most-recently-used order.
+- Asked for a task bar at the bottom for now, showing all the windows with the ones visible in the current layout prioritized. A click on an entry raises and focuses a window that's visible in the current layout, and otherwise switches to the layout where the window was most recently used. A Super+click removes a visible window from the current layout, and makes one that isn't in it visible there.
+- Asked for the prototype to be run nested to try out.
+- Reported that Quickshell was messed up after resizing the nested session, and asked why.
+- After trying the prototype, asked for the reordering of the task bar's buttons to animate when switching layouts; for 4 layouts to be shown to start with rather than 9, with a + button to create a new one; and for the task bar's buttons to have slightly less padding, slightly thinner borders and more padding around the icon.
+- Asked for task bar buttons that are animating to a new position to fly in front of the stationary buttons, not behind them.

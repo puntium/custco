@@ -117,7 +117,7 @@ fn next_place(place: Option<Place>, direction: Direction) -> Option<Place> {
 }
 
 /// A snapped or maximized window, and where it goes back to.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Snapped {
     place: Place,
     unsnapped: Rectangle<i32, Logical>,
@@ -127,6 +127,15 @@ type WindowSnap = RefCell<Option<Snapped>>;
 
 /// A window's snap, set aside while it's fullscreen, to go back to afterwards.
 pub struct SetAside(Option<Snapped>);
+
+/// Where a window is and how it's snapped, for a layout to keep while the window is somewhere
+/// else, and to put it back by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Kept {
+    /// The window's geometry, title bar left out.
+    rect: Rectangle<i32, Logical>,
+    snapped: Option<Snapped>,
+}
 
 fn snap_of(window: &Window) -> &WindowSnap {
     window.user_data().insert_if_missing(WindowSnap::default);
@@ -201,16 +210,64 @@ impl State {
         let snapped = *snap_of(window).borrow();
         let area = self.usable_area_of(window);
         let unsnapped = snapped.map_or(here, |snapped| snapped.unsnapped);
+        let target = self.target_in(window, place, unsnapped, area);
+
+        *snap_of(window).borrow_mut() = place.map(|place| Snapped { place, unsnapped });
+        let maximized = place == Some(Place::Maximized);
+        (target, self.place_window(window, target, maximized))
+    }
+
+    /// Where `window`'s geometry goes for `place` in `area`, which is what panels leave of a
+    /// screen. With no place, that's `unsnapped`, brought within the area.
+    fn target_in(
+        &self,
+        window: &Window,
+        place: Option<Place>,
+        unsnapped: Rectangle<i32, Logical>,
+        area: Rectangle<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
         let titlebar = titlebar::height(window);
         let margin = self.config.window_margin;
-        let target = match place {
+        match place {
             Some(Place::Slot(slot)) => surface_area(slot.frame(area, margin), titlebar),
             Some(Place::Maximized) => surface_area(maximized_frame(area, margin), titlebar),
             // The screen may have less room now than when the window was last there.
             None => self.fitted_geometry(window, unsnapped, area),
-        };
+        }
+    }
 
-        *snap_of(window).borrow_mut() = place.map(|place| Snapped { place, unsnapped });
+    /// Where `window` is and how it's snapped, to put it back by later. Nothing for a window
+    /// that's off screen, or fullscreen, which isn't a place a window is kept in.
+    pub fn kept(&self, window: &Window) -> Option<Kept> {
+        if fullscreen::is_fullscreen(window) {
+            return None;
+        }
+        let location = self.space.element_location(window)?;
+        // The size last asked of the client is where the window is headed, which it may not
+        // have drawn at yet.
+        let asked = window
+            .toplevel()
+            .and_then(|toplevel| toplevel.with_pending_state(|state| state.size))
+            .filter(|size| !size.is_empty());
+        Some(Kept {
+            rect: Rectangle::new(location, asked.unwrap_or(window.geometry().size)),
+            snapped: *snap_of(window).borrow(),
+        })
+    }
+
+    /// Puts `window` where `kept` has it, snapped the same way, on screen if it wasn't. A
+    /// snapped place is worked out afresh, for the screen as it is now. Returns where the
+    /// window went and the configure asking for its size, as `glide` wants them.
+    pub fn put_back(
+        &mut self,
+        window: &Window,
+        kept: Kept,
+    ) -> (Rectangle<i32, Logical>, Option<Serial>) {
+        *snap_of(window).borrow_mut() = kept.snapped;
+        let center = kept.rect.loc + kept.rect.size.downscale(2).to_point();
+        let area = self.usable_area_at(center.to_f64());
+        let place = kept.snapped.map(|snapped| snapped.place);
+        let target = self.target_in(window, place, kept.rect, area);
         let maximized = place == Some(Place::Maximized);
         (target, self.place_window(window, target, maximized))
     }

@@ -17,6 +17,7 @@ use smithay::{
 use crate::{
     state::{State, SurfaceHit, WindowPart},
     switcher::StripPart,
+    taskbar::{self, BarPart},
 };
 
 /// The layers drawn over windows, topmost first.
@@ -30,6 +31,8 @@ pub enum Under {
     Layer(LayerSurface, SurfaceHit),
     /// The window switcher's strip, which is over everything else while it's up.
     Switcher(StripPart),
+    /// The task bar, along the bottom of the screen.
+    Taskbar(BarPart),
 }
 
 impl Under {
@@ -37,7 +40,7 @@ impl Under {
     pub fn into_surface(self) -> Option<SurfaceHit> {
         match self {
             Under::Window(_, WindowPart::Surface(hit)) | Under::Layer(_, hit) => Some(hit),
-            Under::Window(..) | Under::Switcher(_) => None,
+            Under::Window(..) | Under::Switcher(_) | Under::Taskbar(_) => None,
         }
     }
 }
@@ -49,7 +52,7 @@ pub fn is_above_windows(layer: &LayerSurface) -> bool {
 impl State {
     /// Finds what's at `pos`, in the order the scene is drawn. A fullscreen window, and what's
     /// stacked above it, comes over the top layer but under the overlay. The window switcher's
-    /// strip comes over all of it.
+    /// strip comes over all of it. The task bar is just under the top layer.
     pub fn under(&self, pos: Point<f64, Logical>) -> Option<Under> {
         let window_under = |over_panels| {
             self.window_under(pos, over_panels)
@@ -60,8 +63,20 @@ impl State {
             .or_else(|| self.layer_under(&[Layer::Overlay], pos))
             .or_else(|| window_under(true))
             .or_else(|| self.layer_under(&[Layer::Top], pos))
+            .or_else(|| self.taskbar_under(pos).map(Under::Taskbar))
             .or_else(|| window_under(false))
             .or_else(|| self.layer_under(&BELOW_WINDOWS, pos))
+    }
+
+    /// The part of the task bar at `pos`, if the bar is there. Every output has one.
+    fn taskbar_under(&self, pos: Point<f64, Logical>) -> Option<BarPart> {
+        let geometry = self.space.output_geometry(self.output_at(pos)?)?;
+        let pos = pos - geometry.loc.to_f64();
+        // Most of the screen is above the bar, where there's no call to work out what's on it.
+        if pos.y < f64::from(geometry.size.h - taskbar::HEIGHT) {
+            return None;
+        }
+        self.taskbar_view().part_at(geometry.size, pos)
     }
 
     /// The window whose own contents are at `pos`, if nothing covers them there.
@@ -119,6 +134,9 @@ impl State {
     fn usable_area(&self, output: &Output) -> Rectangle<i32, Logical> {
         let mut area = layer_map_for_output(output).non_exclusive_zone();
         if let Some(geometry) = self.space.output_geometry(output) {
+            // The task bar is custco's own, along the bottom of the output.
+            let bar_top = geometry.size.h - taskbar::HEIGHT;
+            area.size.h = area.size.h.min(bar_top - area.loc.y).max(0);
             area.loc += geometry.loc;
         }
         area

@@ -60,11 +60,13 @@ use crate::{
     fullscreen, handles,
     input::TitlebarPress,
     layers::Under,
+    layouts::Layouts,
     locale1,
     minimize::Minimized,
     scroll_move::Scroll,
     shell_click::ShellClick,
     switcher::{self, Switcher, SwitcherPainter},
+    taskbar::TaskbarPainter,
     titlebar::{self, CloseButton, TitlebarPainter, TITLEBAR_HEIGHT},
 };
 
@@ -109,6 +111,8 @@ pub struct State {
     pub switcher: Option<Switcher>,
     /// Windows that are minimized, the most recently minimized last.
     pub minimized: Vec<Minimized>,
+    /// The layouts, and what each one shows of the windows.
+    pub layouts: Layouts,
     pub active_resize: Option<(Window, ResizeEdge)>,
     /// The edge a click would start resizing, or that's being resized.
     pub resize_edge_in_reach: Option<ResizeEdge>,
@@ -225,11 +229,13 @@ impl State {
             painters: Painters {
                 titlebar: TitlebarPainter::new(),
                 switcher: SwitcherPainter::new(),
+                taskbar: TaskbarPainter::new(),
                 fade,
                 cursor: crate::cursor::Cursor::new(cursor_look),
             },
             switcher: None,
             minimized: Vec::new(),
+            layouts: Layouts::new(),
             active_resize: None,
             resize_edge_in_reach: None,
             handles_updated: std::time::Instant::now(),
@@ -463,17 +469,15 @@ impl State {
         let window = dialog.as_ref().unwrap_or(window);
         self.raise_window(window, true);
         switcher::note_focused(window);
+        self.note_used_in_layout(window);
         let surface = window.toplevel().map(|t| t.wl_surface().clone());
         self.set_keyboard_focus(surface, serial);
     }
 
-    /// Brings `window` to the front and focuses it, back from minimized if that's where it is.
+    /// Brings `window` to the front and focuses it, back from minimized if that's where it is,
+    /// or by bringing up a layout that shows it if the current one doesn't.
     pub fn show_window(&mut self, window: &Window) {
-        if self.is_minimized(window) {
-            self.unminimize(window);
-        } else {
-            self.focus_window(window, SERIAL_COUNTER.next_serial());
-        }
+        self.reveal_window(window);
     }
 
     /// Focuses `surface`, which isn't part of a window, or nothing at all.

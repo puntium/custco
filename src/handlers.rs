@@ -241,6 +241,7 @@ impl XdgShellHandler for State {
         titlebar::remember_process(&window, pid);
         let location = self.next_window_location();
         self.map_window(&window, location, true);
+        self.add_to_layouts(&window);
         self.list_window(&window);
         self.focus_window(&window, SERIAL_COUNTER.next_serial());
     }
@@ -278,6 +279,7 @@ impl XdgShellHandler for State {
         self.unlist_window(&window);
         self.space.unmap_elem(&window);
         self.forget_minimized(&window);
+        self.forget_in_layouts(&window);
         self.focus_topmost_window(SERIAL_COUNTER.next_serial());
     }
 
@@ -668,11 +670,12 @@ impl XdgActivationHandler for State {
 }
 
 impl State {
-    /// The window, shown or minimized, whose toplevel `surface` is.
+    /// The window whose toplevel `surface` is, whether it's on screen, minimized, or not
+    /// shown by the current layout.
     pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
-        self.space
-            .elements()
-            .chain(self.minimized_windows())
+        self.layouts
+            .windows()
+            .iter()
             .find(|window| window.toplevel().is_some_and(|t| t.wl_surface() == surface))
             .cloned()
     }

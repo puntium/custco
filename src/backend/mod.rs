@@ -45,6 +45,7 @@ use crate::{
     reload::ConfigNotice,
     state::State,
     switcher::{SwitcherPainter, SwitcherView},
+    taskbar::{TaskbarPainter, TaskbarView},
     titlebar::{self, CloseButton, Look, TitlebarPainter},
     transition,
 };
@@ -67,6 +68,7 @@ render_elements! {
 pub struct Painters {
     pub titlebar: TitlebarPainter,
     pub switcher: SwitcherPainter,
+    pub taskbar: TaskbarPainter,
     pub fade: FadeProgram,
     pub cursor: Cursor,
 }
@@ -142,6 +144,14 @@ pub struct Marks {
     fades: Vec<(Window, f32)>,
     /// The window switcher, while it's up.
     switcher: Option<SwitcherView>,
+    /// What the task bar shows.
+    taskbar: TaskbarView,
+    /// How opaque each window is, leaving out the ones that fully are, which is all of them
+    /// but the ones fading in as their layout comes up.
+    opacities: Vec<(Window, f32)>,
+    /// The windows fading out after their layout went, from bottom to top, with where each is
+    /// drawn and how opaque.
+    leaving: Vec<(Window, Point<i32, Logical>, f32)>,
     /// When this frame is drawn, since custco started.
     time: Duration,
 }
@@ -176,6 +186,8 @@ impl State {
                 .space
                 .elements()
                 .any(|window| fade::is_fading(window, now) || transition::is_running(window))
+            || self.layouts_animating(now)
+            || self.painters.taskbar.is_moving(now)
             || self.painters.cursor.is_animated(&cursor, scale)
     }
 
@@ -188,6 +200,9 @@ impl State {
             config_notice: self.config_notice_showing(),
             fades: self.window_fades(Instant::now()),
             switcher: self.switcher_view(),
+            taskbar: self.taskbar_view(),
+            opacities: self.window_opacities(Instant::now()),
+            leaving: self.leaving_windows(Instant::now()),
             time: self.start_time.elapsed(),
         }
     }
@@ -195,6 +210,7 @@ impl State {
     /// Call before drawing any output.
     fn before_frame(&mut self) {
         self.switcher_tick(Instant::now());
+        self.layouts_tick(Instant::now());
         self.refresh_layer_focus();
         self.refresh_idle_inhibitors();
         self.refresh_transitions();
@@ -331,138 +347,166 @@ pub fn scene_elements(
         }
     }
     elements.extend(layer_elements(renderer, output, &[Layer::Overlay], scale));
+    // Painted here, while the painters are free, to go in under the top layer.
+    let taskbar = geometry.map_or_else(Vec::new, |geometry| {
+        let Painters {
+            titlebar, taskbar, ..
+        } = &mut *painters;
+        let (view, now) = (&marks.taskbar, Instant::now());
+        taskbar.elements(renderer, titlebar, view, geometry.size, scale, now)
+    });
     let origin = geometry.map_or_else(Point::default, |geometry| geometry.loc);
     let output_size = geometry.map(|geometry| geometry.size);
     let now = Instant::now();
 
-    let mut push_window =
-        |elements: &mut Vec<Element>, renderer: &mut GlesRenderer, window: &Window| {
-            let Some(location) = space.element_location(window) else {
-                return;
-            };
-            let geometry = window.geometry();
-            if geometry.size.w <= 0 || geometry.size.h <= 0 {
-                return;
-            }
+    // Draws `window` at `location`, `alpha` opaque. That's where the space has it, fully
+    // opaque, but for windows fading in and out as layouts come and go.
+    let mut push_window = |elements: &mut Vec<Element>,
+                           renderer: &mut GlesRenderer,
+                           window: &Window,
+                           location: Point<i32, Logical>,
+                           alpha: f32| {
+        let geometry = window.geometry();
+        if geometry.size.w <= 0 || geometry.size.h <= 0 {
+            return;
+        }
 
-            // Mid-transition, the window is drawn where it's passing through instead, stretched
-            // to fit there.
-            let shown = transition::shown_rect(window, now).map(|rect| {
-                let rect = rect.to_i32_round::<i32>();
-                let size = (rect.size.w.max(1), rect.size.h.max(1)).into();
-                Rectangle::<i32, Logical>::new(rect.loc, size)
-            });
-            let shown = shown.unwrap_or(Rectangle::new(location, geometry.size));
-            let location = shown.loc - origin;
-            let stretch = Scale::from((
-                f64::from(shown.size.w) / f64::from(geometry.size.w),
-                f64::from(shown.size.h) / f64::from(geometry.size.h),
-            ));
+        // Mid-transition, the window is drawn where it's passing through instead, stretched
+        // to fit there.
+        let shown = transition::shown_rect(window, now).map(|rect| {
+            let rect = rect.to_i32_round::<i32>();
+            let size = (rect.size.w.max(1), rect.size.h.max(1)).into();
+            Rectangle::<i32, Logical>::new(rect.loc, size)
+        });
+        let shown = shown.unwrap_or(Rectangle::new(location, geometry.size));
+        let location = shown.loc - origin;
+        let stretch = Scale::from((
+            f64::from(shown.size.w) / f64::from(geometry.size.w),
+            f64::from(shown.size.h) / f64::from(geometry.size.h),
+        ));
 
-            // While the switcher is up, everything but the chosen window is faded, title bar
-            // included.
-            let fade = marks
-                .fades
-                .iter()
-                .find(|(faded, _)| faded == window)
-                .map_or(0.0, |(_, amount)| *amount);
-            let faded = |element: Element| {
-                if fade > 0.0 {
-                    Element::Faded(Faded::new(element, fade, &painters.fade, marks.time))
-                } else {
-                    element
-                }
-            };
-
-            let corner: Point<i32, _> = location.to_physical_precise_round(scale);
-            if let Some(snapshot) = transition::snapshot_element(window, corner, shown.size, now) {
-                elements.push(faded(Element::from(snapshot)));
-            }
-            let surface_origin = corner - geometry.loc.to_physical_precise_round(scale);
-            let surfaces = AsRenderElements::<GlesRenderer>::render_elements::<
-                WaylandSurfaceRenderElement<GlesRenderer>,
-            >(window, renderer, surface_origin, scale.into(), 1.0);
-            if shown.size == geometry.size {
-                elements.extend(
-                    surfaces
-                        .into_iter()
-                        .map(|surface| faded(Element::from(surface))),
-                );
+        // While the switcher is up, everything but the chosen window is faded, title bar
+        // included.
+        let fade = marks
+            .fades
+            .iter()
+            .find(|(faded, _)| faded == window)
+            .map_or(0.0, |(_, amount)| *amount);
+        let faded = |element: Element| {
+            if fade > 0.0 {
+                Element::Faded(Faded::new(element, fade, &painters.fade, marks.time))
             } else {
-                elements.extend(surfaces.into_iter().map(|surface| {
-                    let stretched = RescaleRenderElement::from_element(surface, corner, stretch);
-                    faded(Element::from(stretched))
-                }));
-            }
-
-            // Windows that draw their own title bars get none of custco's decorations, only the
-            // resize targets around them.
-            let decorated = titlebar::has_titlebar(window);
-            let bar_height = if decorated {
-                titlebar::TITLEBAR_HEIGHT
-            } else {
-                0
-            };
-            let bar_location = location - Point::from((0, bar_height));
-            if decorated {
-                let look = if marks.scroll_movable.as_ref() == Some(window) {
-                    Look::ScrollMovable
-                } else if is_activated(window) {
-                    Look::Focused
-                } else {
-                    Look::Unfocused
-                };
-                let close = match &marks.close_button {
-                    Some((pointed_at, close)) if pointed_at == window => *close,
-                    _ => CloseButton::Idle,
-                };
-                match painters.titlebar.element(
-                    renderer,
-                    window,
-                    Rectangle::new(bar_location, (shown.size.w, bar_height).into()),
-                    look,
-                    close,
-                    scale,
-                ) {
-                    Ok(element) => elements.push(faded(element.into())),
-                    Err(error) => tracing::error!(?error, "failed to draw a title bar"),
-                }
-            }
-
-            let frame = Rectangle::new(
-                bar_location,
-                (shown.size.w, shown.size.h + bar_height).into(),
-            );
-            let outline = if decorated {
-                titlebar::outline_elements(window, frame, scale, fade::outline_alpha(fade))
-            } else {
-                Vec::new()
-            };
-            elements.extend(
-                handles::elements(window, frame, scale)
-                    .into_iter()
-                    .chain(outline)
-                    .map(Element::from),
-            );
-
-            // Behind a fullscreen window, the whole output is black.
-            if let Some(backdrop) = output_size.and_then(|size| {
-                fullscreen::backdrop_element(window, output, size, scale, fade::outline_alpha(fade))
-            }) {
-                elements.push(backdrop.into());
+                element
             }
         };
+
+        let corner: Point<i32, _> = location.to_physical_precise_round(scale);
+        if let Some(snapshot) = transition::snapshot_element(window, corner, shown.size, now) {
+            elements.push(faded(Element::from(snapshot)));
+        }
+        let surface_origin = corner - geometry.loc.to_physical_precise_round(scale);
+        let surfaces = AsRenderElements::<GlesRenderer>::render_elements::<
+            WaylandSurfaceRenderElement<GlesRenderer>,
+        >(window, renderer, surface_origin, scale.into(), alpha);
+        if shown.size == geometry.size {
+            elements.extend(
+                surfaces
+                    .into_iter()
+                    .map(|surface| faded(Element::from(surface))),
+            );
+        } else {
+            elements.extend(surfaces.into_iter().map(|surface| {
+                let stretched = RescaleRenderElement::from_element(surface, corner, stretch);
+                faded(Element::from(stretched))
+            }));
+        }
+
+        // Windows that draw their own title bars get none of custco's decorations, only the
+        // resize targets around them.
+        let decorated = titlebar::has_titlebar(window);
+        let bar_height = if decorated {
+            titlebar::TITLEBAR_HEIGHT
+        } else {
+            0
+        };
+        let bar_location = location - Point::from((0, bar_height));
+        if decorated {
+            let look = if marks.scroll_movable.as_ref() == Some(window) {
+                Look::ScrollMovable
+            } else if is_activated(window) {
+                Look::Focused
+            } else {
+                Look::Unfocused
+            };
+            let close = match &marks.close_button {
+                Some((pointed_at, close)) if pointed_at == window => *close,
+                _ => CloseButton::Idle,
+            };
+            match painters.titlebar.element(
+                renderer,
+                window,
+                Rectangle::new(bar_location, (shown.size.w, bar_height).into()),
+                look,
+                close,
+                scale,
+                alpha,
+            ) {
+                Ok(element) => elements.push(faded(element.into())),
+                Err(error) => tracing::error!(?error, "failed to draw a title bar"),
+            }
+        }
+
+        let frame = Rectangle::new(
+            bar_location,
+            (shown.size.w, shown.size.h + bar_height).into(),
+        );
+        let frame_alpha = fade::outline_alpha(fade) * alpha;
+        let outline = if decorated {
+            titlebar::outline_elements(window, frame, scale, frame_alpha)
+        } else {
+            Vec::new()
+        };
+        // A window that's fading in or out isn't there to be resized.
+        let handles = if alpha < 1.0 {
+            Vec::new()
+        } else {
+            handles::elements(window, frame, scale)
+        };
+        elements.extend(handles.into_iter().chain(outline).map(Element::from));
+
+        // Behind a fullscreen window, the whole output is black.
+        if let Some(backdrop) = output_size
+            .and_then(|size| fullscreen::backdrop_element(window, output, size, scale, frame_alpha))
+        {
+            elements.push(backdrop.into());
+        }
+    };
 
     // A fullscreen window, and whatever is stacked above it, goes over the top layer.
     let order = draw_order(space, marks);
     let cover = fullscreen::cover_start(order.iter().copied(), output).unwrap_or(order.len());
     let (under_panels, over_panels) = order.split_at(cover);
+    // Where the space has a window, and how opaque it is.
+    let placed = |window: &Window| {
+        let location = space.element_location(window)?;
+        let opacity = marks.opacities.iter().find(|(fading, _)| fading == window);
+        Some((location, opacity.map_or(1.0, |(_, opacity)| *opacity)))
+    };
     for window in over_panels.iter().rev() {
-        push_window(&mut elements, renderer, window);
+        if let Some((location, alpha)) = placed(window) {
+            push_window(&mut elements, renderer, window, location, alpha);
+        }
     }
     elements.extend(layer_elements(renderer, output, &[Layer::Top], scale));
+    elements.extend(taskbar);
+    // The windows of the layout that went fade out over the one that came.
+    for (window, location, alpha) in marks.leaving.iter().rev() {
+        push_window(&mut elements, renderer, window, *location, *alpha);
+    }
     for window in under_panels.iter().rev() {
-        push_window(&mut elements, renderer, window);
+        if let Some((location, alpha)) = placed(window) {
+            push_window(&mut elements, renderer, window, location, alpha);
+        }
     }
 
     elements.extend(layer_elements(renderer, output, &BELOW_WINDOWS, scale));
@@ -511,7 +555,7 @@ fn layer_elements(
 }
 
 /// Keyboard focus isn't enough here, because a window's open menu takes it from the window.
-fn is_activated(window: &Window) -> bool {
+pub(crate) fn is_activated(window: &Window) -> bool {
     window.toplevel().is_some_and(|toplevel| {
         toplevel.with_pending_state(|state| state.states.contains(xdg_toplevel::State::Activated))
     })

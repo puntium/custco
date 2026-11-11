@@ -530,13 +530,19 @@ impl SwitcherPainter {
 }
 
 /// What an app's icon is kept under.
-fn icon_key(app_id: Option<&str>, process: &str) -> String {
+pub(crate) fn icon_key(app_id: Option<&str>, process: &str) -> String {
     format!("{}\0{process}", app_id.unwrap_or_default())
 }
 
 /// Blends `icon` onto the canvas with its top-left corner at (`left`, `top`), with its colours
 /// put through `tint` if there is one.
-fn draw_icon(canvas: &mut Canvas, icon: &Icon, left: i32, top: i32, tint: Option<fn(Rgb) -> Rgb>) {
+pub(crate) fn draw_icon(
+    canvas: &mut Canvas,
+    icon: &Icon,
+    left: i32,
+    top: i32,
+    tint: Option<fn(Rgb) -> Rgb>,
+) {
     for y in 0..icon.height {
         for x in 0..icon.width {
             let [r, g, b, a] = icon.pixels[(y * icon.width + x) as usize];

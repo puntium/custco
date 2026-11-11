@@ -297,7 +297,9 @@ impl TitlebarPainter {
         }
     }
 
-    /// `window`'s title bar, filling `bar`, whose height is always the title bar's own.
+    /// `window`'s title bar, filling `bar`, whose height is always the title bar's own,
+    /// `alpha` opaque.
+    #[allow(clippy::too_many_arguments)]
     pub fn element(
         &mut self,
         renderer: &mut GlesRenderer,
@@ -306,6 +308,7 @@ impl TitlebarPainter {
         look: Look,
         close: CloseButton,
         scale: f64,
+        alpha: f32,
     ) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
         let (title, app_id) = toplevel_names(window);
         let process = process_name_of(window);
@@ -338,7 +341,7 @@ impl TitlebarPainter {
             renderer,
             bar.loc.to_physical_precise_round::<_, i32>(scale).to_f64(),
             buffer,
-            None,
+            Some(alpha),
             None,
             None,
             Kind::Unspecified,
