@@ -14,7 +14,10 @@ use smithay::{
     },
 };
 
-use crate::state::{State, SurfaceHit, WindowPart};
+use crate::{
+    state::{State, SurfaceHit, WindowPart},
+    switcher::StripPart,
+};
 
 /// The layers drawn over windows, topmost first.
 pub const ABOVE_WINDOWS: [Layer; 2] = [Layer::Overlay, Layer::Top];
@@ -25,6 +28,8 @@ pub const BELOW_WINDOWS: [Layer; 2] = [Layer::Bottom, Layer::Background];
 pub enum Under {
     Window(Window, WindowPart),
     Layer(LayerSurface, SurfaceHit),
+    /// The window switcher's strip, which is over everything else while it's up.
+    Switcher(StripPart),
 }
 
 impl Under {
@@ -32,7 +37,7 @@ impl Under {
     pub fn into_surface(self) -> Option<SurfaceHit> {
         match self {
             Under::Window(_, WindowPart::Surface(hit)) | Under::Layer(_, hit) => Some(hit),
-            Under::Window(..) => None,
+            Under::Window(..) | Under::Switcher(_) => None,
         }
     }
 }
@@ -43,13 +48,16 @@ pub fn is_above_windows(layer: &LayerSurface) -> bool {
 
 impl State {
     /// Finds what's at `pos`, in the order the scene is drawn. A fullscreen window, and what's
-    /// stacked above it, comes over the top layer but under the overlay.
+    /// stacked above it, comes over the top layer but under the overlay. The window switcher's
+    /// strip comes over all of it.
     pub fn under(&self, pos: Point<f64, Logical>) -> Option<Under> {
         let window_under = |over_panels| {
             self.window_under(pos, over_panels)
                 .map(|(window, part)| Under::Window(window, part))
         };
-        self.layer_under(&[Layer::Overlay], pos)
+        self.switcher_under(pos)
+            .map(Under::Switcher)
+            .or_else(|| self.layer_under(&[Layer::Overlay], pos))
             .or_else(|| window_under(true))
             .or_else(|| self.layer_under(&[Layer::Top], pos))
             .or_else(|| window_under(false))

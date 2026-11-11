@@ -411,6 +411,7 @@ impl State {
         let current = self.pointer_location();
         if let Some(target) = self.constrain_pointer(current, current + event.delta()) {
             self.move_pointer(target, event.time_msec());
+            self.switcher_pointer_moved(target);
         }
     }
 
@@ -447,7 +448,9 @@ impl State {
         // The host keeps reporting motion past the window edge during a drag. Clamping keeps
         // the grabbed part of the title bar on screen.
         let pos = event.position_transformed(geometry.size) + geometry.loc.to_f64();
-        self.move_pointer(clamp_to(pos, geometry), event.time_msec());
+        let pos = clamp_to(pos, geometry);
+        self.move_pointer(pos, event.time_msec());
+        self.switcher_pointer_moved(pos);
     }
 
     fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
@@ -459,10 +462,30 @@ impl State {
         let mut frame_press = None;
         let was_grabbed = pointer.is_grabbed();
 
+        // The client never saw this button go down, so it doesn't see it come up either.
+        if state == ButtonState::Released {
+            if let Some(index) = self.swallowed_buttons.iter().position(|b| *b == button) {
+                self.swallowed_buttons.swap_remove(index);
+                return;
+            }
+        }
+
         if state == ButtonState::Pressed && !was_grabbed {
-            // A click picks a window itself, so the switcher has nothing left to do.
-            self.cancel_switch();
-            match self.under(pointer.current_location()) {
+            let under = self.under(pointer.current_location());
+            // A click anywhere but on the switcher picks a window itself, so the switcher has
+            // nothing left to do.
+            if !matches!(under, Some(Under::Switcher(_))) {
+                self.cancel_switch();
+            }
+            match under {
+                // A click on the switcher's strip is the switcher's, and goes no further.
+                Some(Under::Switcher(part)) => {
+                    if button == BTN_LEFT {
+                        self.click_switcher(part);
+                    }
+                    self.swallowed_buttons.push(button);
+                    return;
+                }
                 Some(Under::Window(window, part)) => {
                     self.focus_window(&window, serial);
                     match part {

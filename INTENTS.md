@@ -99,6 +99,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - The switcher's popover is a horizontal list of the windows' icons.
 - While the switcher is up, the chosen window looks normal and is drawn on top of all the others. Every other window is faded, desaturated and transparent, so the selection pops.
 - Windows transition between the two looks as the user tabs from one to the next, rather than snapping.
+- Clicking an icon in the switcher's popover raises that window.
+- Moving the mouse over an icon selects that window and temporarily raises it, but only if the mouse moves. A mouse that happens to be right over the popover doesn't select an entry when the user didn't intentionally move it there.
 
 ### Always on top and window rules
 
@@ -307,3 +309,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Widened what a click on the shell allows: within the time window after it, any raise is allowed, "token or not", so a token with no serial works too, where only stale-serial ones did. To be made more restrictive when more apps support the proper protocol.
 - Reported that the `browser-picker` window opens in the middle of the screen on other desktops but not in custco, and asked for whatever lets apps say where they go to be implemented.
 - Decided against special-casing unresizable windows for now, as too coarse a signal, and asked for windows with a parent to be placed by their parent instead.
+- Asked for the mouse to work in the Alt+Tab icon display: clicking an icon raises its window, and moving the mouse over an icon selects and temporarily raises it, but only when the mouse actually moves, so a mouse that happens to be sitting over the popover doesn't select anything.

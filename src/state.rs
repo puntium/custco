@@ -120,6 +120,9 @@ pub struct State {
     pub close_pressed: Option<Window>,
     /// The last press on a title bar, which a second one soon after makes a double click.
     pub titlebar_press: Option<TitlebarPress>,
+    /// The buttons whose presses custco kept from the clients, and whose releases it has to
+    /// keep from them too.
+    pub swallowed_buttons: Vec<u32>,
     /// The last click on a panel, a notification or the like, which lets an app that it sets
     /// off bring its window to the front.
     pub shell_click: ShellClick,
@@ -233,6 +236,7 @@ impl State {
             scroll: None,
             close_pressed: None,
             titlebar_press: None,
+            swallowed_buttons: Vec::new(),
             shell_click: ShellClick::default(),
             quit_requested: None,
             backlight: Backlight::default(),
@@ -627,6 +631,16 @@ impl State {
             },
         );
         pointer.frame(self);
+    }
+
+    /// Tells whatever is under the pointer now that it is, for when things have changed under
+    /// a pointer that hasn't moved. A drag keeps the pointer to itself until it's over.
+    pub fn refresh_pointer_focus(&mut self) {
+        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        if !pointer.is_grabbed() {
+            let time = self.start_time.elapsed().as_millis() as u32;
+            self.move_pointer(pointer.current_location(), time);
+        }
     }
 
     /// Opens the config file's terminal.

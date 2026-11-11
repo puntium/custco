@@ -323,6 +323,8 @@ impl State {
             }
             // A panel over the windows takes the click, so no target is in reach.
             Some(Under::Layer(layer, _)) if is_above_windows(&layer) => return None,
+            // So does the window switcher's strip.
+            Some(Under::Switcher(_)) => return None,
             _ => {}
         }
 
