@@ -1,7 +1,8 @@
 //! Where a new window opens. Wayland gives a client no way to ask for a position, so this is
 //! all custco's doing, going by what the window says about itself. One that names another
-//! window as its parent, as a dialog does, opens in the middle of that window. Every other
-//! window keeps its place in the cascade.
+//! window as its parent, as a dialog does, opens in the middle of that window. One that says
+//! it's modal and has no parent to go over opens in the middle of the screen the pointer is
+//! on. Every other window keeps its place in the cascade.
 //!
 //! A window's parent and size aren't known when the client first makes it, so this is decided
 //! as the window appears, which is when it first has something drawn. It hasn't been seen
@@ -14,7 +15,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Size},
 };
 
-use crate::{fullscreen, snap, state::State, titlebar};
+use crate::{dialogs, fullscreen, snap, state::State, titlebar};
 
 /// Whether a window has appeared, and so been placed, kept in its user data.
 #[derive(Default)]
@@ -35,33 +36,32 @@ impl State {
             return;
         }
         // A parent that isn't on screen, a minimized one say, gives nothing to go over.
-        let Some(parent) = self.parent_of(window) else {
-            return;
-        };
-        let Some(parent_frame) = self.window_frame(&parent) else {
-            return;
+        let over_parent = self.parent_of(window).and_then(|parent| {
+            let parent_frame = self.window_frame(&parent)?;
+            Some((parent_frame, self.usable_area_of(&parent)))
+        });
+        let (under, area) = match over_parent {
+            Some(over_parent) => over_parent,
+            None if dialogs::is_modal(window) => {
+                let area = self.usable_area_at(self.pointer_location());
+                (area, area)
+            }
+            None => return,
         };
         let titlebar = titlebar::height(window);
         let frame_size = Size::from((size.w, size.h + titlebar));
-        let area = self.usable_area_of(&parent);
-        let frame = kept_in(area, centered_over(parent_frame, frame_size));
+        let frame = kept_in(area, centered_over(under, frame_size));
         self.map_window(window, frame.loc + Point::from((0, titlebar)), false);
-    }
-
-    /// The window `window`'s client named as its parent, if it's one of custco's windows.
-    fn parent_of(&self, window: &Window) -> Option<Window> {
-        let parent = window.toplevel()?.parent()?;
-        self.window_for_surface(&parent)
     }
 }
 
-/// A frame of `size` in the middle of `parent`, hanging over its sides when it's the bigger.
+/// A frame of `size` in the middle of `under`, hanging over its sides when it's the bigger.
 fn centered_over(
-    parent: Rectangle<i32, Logical>,
+    under: Rectangle<i32, Logical>,
     size: Size<i32, Logical>,
 ) -> Rectangle<i32, Logical> {
-    let x = parent.loc.x + (parent.size.w - size.w) / 2;
-    let y = parent.loc.y + (parent.size.h - size.h) / 2;
+    let x = under.loc.x + (under.size.w - size.w) / 2;
+    let y = under.loc.y + (under.size.h - size.h) / 2;
     Rectangle::new((x, y).into(), size)
 }
 

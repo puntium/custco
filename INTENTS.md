@@ -65,7 +65,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - A window that names another window as its parent, as a dialog does, opens centred over that parent.
 - Windows that can't be resized aren't special-cased for now. That's too coarse a signal to place windows by.
-- The `browser-picker` window opens in the middle of the screen on other desktops, and the user noticed that it doesn't in custco. Nothing in custco centres it yet: it sets no parent, and the unresizable signal is ruled out for now.
+- A window that says it's modal and names no parent, as the `browser-picker` window does, opens centred on the current screen, as it does on other desktops.
 
 ### Fitting windows on the screen
 
@@ -101,6 +101,12 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Windows transition between the two looks as the user tabs from one to the next, rather than snapping.
 - Clicking an icon in the switcher's popover raises that window.
 - Moving the mouse over an icon selects that window and temporarily raises it, but only if the mouse moves. A mouse that happens to be right over the popover doesn't select an entry when the user didn't intentionally move it there.
+
+### Dialogs and their parents
+
+- A window with a parent stays stacked above that parent.
+- Clicking or switching to a window that has a modal dialog raises and focuses the dialog.
+- This follows how mutter handles it, which was checked in mutter's source first.
 
 ### Always on top and window rules
 
@@ -310,3 +316,5 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Reported that the `browser-picker` window opens in the middle of the screen on other desktops but not in custco, and asked for whatever lets apps say where they go to be implemented.
 - Decided against special-casing unresizable windows for now, as too coarse a signal, and asked for windows with a parent to be placed by their parent instead.
 - Asked for the mouse to work in the Alt+Tab icon display: clicking an icon raises its window, and moving the mouse over an icon selects and temporarily raises it, but only when the mouse actually moves, so a mouse that happens to be sitting over the popover doesn't select anything.
+- Asked for a modal window with no parent, which is what the `browser-picker` window is, to open centred on the current screen, after confirming that custco didn't do that.
+- Asked whether a modal window should block input to its parent. After hearing that apps do that themselves and that the gap was stacking, asked for mutter's handling to be verified and then implemented: a window with a parent stays above it, and clicking or switching to a window with a modal dialog raises and focuses the dialog.

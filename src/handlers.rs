@@ -9,7 +9,8 @@ use smithay::{
     delegate_idle_inhibit, delegate_idle_notify, delegate_kde_decoration,
     delegate_keyboard_shortcuts_inhibit, delegate_layer_shell, delegate_output,
     delegate_pointer_gestures, delegate_presentation, delegate_seat, delegate_shm,
-    delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_dialog,
+    delegate_xdg_shell,
     desktop::{
         find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output, LayerSurface,
         PopupKeyboardGrab, PopupKind, PopupPointerGrab, PopupUngrabStrategy, Window,
@@ -65,8 +66,8 @@ use smithay::{
                 Layer, LayerSurface as WlrLayerSurface, WlrLayerShellHandler, WlrLayerShellState,
             },
             xdg::{
-                decoration::XdgDecorationHandler, PopupSurface, PositionerState, ToplevelSurface,
-                XdgShellHandler, XdgShellState,
+                decoration::XdgDecorationHandler, dialog::XdgDialogHandler, PopupSurface,
+                PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
             },
         },
         shm::{ShmHandler, ShmState},
@@ -233,6 +234,12 @@ impl XdgShellHandler for State {
         self.map_window(&window, location, true);
         self.list_window(&window);
         self.focus_window(&window, SERIAL_COUNTER.next_serial());
+    }
+
+    /// A window stays above its parent, so one that names a new parent may have to come up.
+    fn parent_changed(&mut self, _surface: ToplevelSurface) {
+        self.settle_stack();
+        self.queue_redraw();
     }
 
     fn title_changed(&mut self, surface: ToplevelSurface) {
@@ -426,6 +433,11 @@ impl XdgShellHandler for State {
         }
     }
 }
+
+/// Smithay keeps whether a window is modal, and it's read when it matters: as the window
+/// appears, to place it, and as its parent is focused. So there's nothing to do when it
+/// changes.
+impl XdgDialogHandler for State {}
 
 /// Windows get custco's title bar unless the client asks to draw its own. Clients that never
 /// ask about decorations at all draw their own too, as the protocol has it.
@@ -779,4 +791,5 @@ delegate_shm!(State);
 delegate_viewporter!(State);
 delegate_xdg_activation!(State);
 delegate_xdg_decoration!(State);
+delegate_xdg_dialog!(State);
 delegate_xdg_shell!(State);

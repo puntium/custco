@@ -5,6 +5,7 @@ mod capture;
 mod config;
 mod cursor;
 mod devices;
+mod dialogs;
 mod fade;
 mod fit;
 mod fullscreen;

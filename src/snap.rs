@@ -230,9 +230,7 @@ impl State {
             self.move_to_place(window, here, Some(place));
         }
         // Placing a window raises it, so this puts the stack back the way it was.
-        for window in &stack {
-            self.raise_window(window, false);
-        }
+        self.restore_stack(&stack);
     }
 
     /// Takes `window`'s snap away, without telling the client, for it to go fullscreen.

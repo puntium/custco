@@ -41,7 +41,9 @@ use smithay::{
         shell::{
             kde::decoration::KdeDecorationState,
             wlr_layer::WlrLayerShellState,
-            xdg::{decoration::XdgDecorationState, PopupSurface, XdgShellState},
+            xdg::{
+                decoration::XdgDecorationState, dialog::XdgDialogState, PopupSurface, XdgShellState,
+            },
         },
         shm::ShmState,
         socket::ListeningSocketSource,
@@ -162,6 +164,7 @@ pub struct State {
     _presentation_state: PresentationState,
     _viewporter_state: ViewporterState,
     _xdg_decoration_state: XdgDecorationState,
+    _xdg_dialog_state: XdgDialogState,
 }
 
 impl State {
@@ -278,6 +281,8 @@ impl State {
             _presentation_state: PresentationState::new::<Self>(&dh, Monotonic::ID as u32),
             _viewporter_state: ViewporterState::new::<Self>(&dh),
             _xdg_decoration_state: XdgDecorationState::new::<Self>(&dh),
+            // How a window says it's modal, which is one of the things it's placed by.
+            _xdg_dialog_state: XdgDialogState::new::<Self>(&dh),
         }
     }
 
@@ -449,7 +454,11 @@ impl State {
         }
     }
 
+    /// Brings `window` to the front and gives it the keyboard. When a modal dialog is in its
+    /// way, the dialog gets both instead, over the window.
     pub fn focus_window(&mut self, window: &Window, serial: Serial) {
+        let dialog = self.modal_dialog_of(window);
+        let window = dialog.as_ref().unwrap_or(window);
         self.raise_window(window, true);
         switcher::note_focused(window);
         let surface = window.toplevel().map(|t| t.wl_surface().clone());
