@@ -38,12 +38,12 @@ use smithay::{
             Client, Resource, WEnum,
         },
     },
-    utils::{Logical, Point, Serial, SERIAL_COUNTER},
+    utils::{Logical, Point, Serial, Transform, SERIAL_COUNTER},
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            get_parent, is_sync_subsurface, CompositorClientState, CompositorHandler,
-            CompositorState,
+            get_parent, is_sync_subsurface, send_surface_state, with_states, CompositorClientState,
+            CompositorHandler, CompositorState,
         },
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         idle_inhibit::IdleInhibitHandler,
@@ -98,6 +98,15 @@ impl CompositorHandler for State {
 
     fn new_surface(&mut self, surface: &WlSurface) {
         layers::allow_commits_after_layer_destroyed(surface);
+        // The scale of the screen the pointer is on, which is where a new window opens, so
+        // that the client can draw at it from its first frame. It's put right after each
+        // frame, for a surface that turns out to be somewhere else.
+        if let Some(output) = self.output_at(self.pointer_location()) {
+            let scale = output.current_scale().integer_scale();
+            with_states(surface, |states| {
+                send_surface_state(surface, states, scale, Transform::Normal);
+            });
+        }
     }
 
     fn commit(&mut self, surface: &WlSurface) {

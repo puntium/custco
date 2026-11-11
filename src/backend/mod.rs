@@ -29,8 +29,11 @@ use smithay::{
         wayland_server::{protocol::wl_surface::WlSurface, Resource},
     },
     render_elements,
-    utils::{Logical, Point, Rectangle, Scale},
-    wayland::{compositor::SurfaceData, shell::wlr_layer::Layer},
+    utils::{Logical, Point, Rectangle, Scale, Transform},
+    wayland::{
+        compositor::{send_surface_state, SurfaceData},
+        shell::wlr_layer::Layer,
+    },
 };
 
 use crate::{
@@ -219,8 +222,18 @@ impl State {
                 Some(Duration::ZERO),
                 |_, _| Some(output.clone()),
             );
+            // A window on two screens draws for the sharper one.
+            let scale = outputs
+                .iter()
+                .chain([output])
+                .map(|output| output.current_scale().integer_scale())
+                .max()
+                .unwrap_or(1);
+            window.with_surfaces(|surface, states| send_scale(surface, states, scale));
         }
+        let scale = output.current_scale().integer_scale();
         for layer in layer_map_for_output(output).layers() {
+            layer.with_surfaces(|surface, states| send_scale(surface, states, scale));
             layer.send_frame(
                 output,
                 self.start_time.elapsed(),
@@ -233,6 +246,15 @@ impl State {
         layer_map_for_output(output).cleanup();
         self.popups.cleanup();
     }
+}
+
+/// Tells a surface's client the scale to draw it at, if that's news to it. Without this a
+/// client has to work the scale out from the screens its surface is on, and Qt 6.12 gets that
+/// wrong when a screen's scale changes under a surface it already has: it draws at the new
+/// scale while still calling its buffers the old one, so the surface comes out the wrong size.
+/// custco never asks clients to turn their buffers, whichever way up the screen is.
+fn send_scale(surface: &WlSurface, states: &SurfaceData, scale: i32) {
+    send_surface_state(surface, states, scale, Transform::Normal);
 }
 
 /// Takes the presentation feedback that clients asked for from the surfaces drawn into a frame

@@ -249,7 +249,9 @@ impl State {
             capture,
             windows_opened: 0,
 
-            compositor_state: CompositorState::new::<Self>(&dh),
+            // Version 6 has custco tell each surface what scale to draw at (`send_scale` in
+            // `crate::backend`), rather than leave the client to work it out from the screens.
+            compositor_state: CompositorState::new_v6::<Self>(&dh),
             // No window menu, which Smithay's default would offer.
             xdg_shell_state: XdgShellState::new_with_capabilities::<Self>(
                 &dh,
