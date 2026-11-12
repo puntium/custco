@@ -9,7 +9,8 @@
 //! listen open at a size that fits to begin with.
 //!
 //! Fullscreen windows cover their screen, and snapped and maximized ones have places worked
-//! out from the same room, so none of those are touched here. Nor is a window in the middle
+//! out from the same room, as do the windows a layout puts in place (`crate::layouts`), so
+//! none of those are touched here. Nor is a window in the middle
 //! of a drag, which is the user's to place.
 
 use std::cell::Cell;
@@ -129,6 +130,10 @@ impl State {
 
     fn fit_window_in(&mut self, window: &Window, area: Rectangle<i32, Logical>) {
         if fullscreen::is_fullscreen(window) || snap::is_snapped(window) {
+            return;
+        }
+        // A layout has already found room for the windows it places.
+        if self.is_placed_by_layout(window) {
             return;
         }
         // A window that hasn't drawn yet is fitted when it appears.

@@ -1,19 +1,31 @@
-//! Layouts, which stand where workspaces do on other desktops. A prototype.
+//! Layouts, which stand where workspaces do on other desktops.
 //!
-//! Every window is in every layout, and in most layouts most windows aren't shown. A window
-//! has its own place in each layout it's shown in: where it is, how it's snapped, where it
-//! comes in the stack, and whether it's always on top. Switching layouts takes the windows the new one doesn't show off the
-//! screen, puts the ones it does show where it has them, and glides the ones both show from
-//! one place to the other.
+//! Every window that isn't a terminal gets a layout of its own as it opens, which it's the
+//! primary window of. A terminal opened with Win+Enter joins the layout that's up instead, as
+//! a sub window of it, and only gets a layout of its own when it's asked for one with
+//! Win+Shift+Enter or there's no layout for it to join. Either way that's the layout the
+//! window lives in. A window can also be summoned into other layouts, as a guest, to have it
+//! side by side with what's there, and it goes on living in its own.
 //!
-//! A new window is shown in one layout and no other: the one that was up when the command
-//! behind it was started, which isn't always the one that's up by the time it opens. The task bar (`crate::taskbar`)
-//! is the way to show a window in more layouts. Minimizing a window takes it out of the
-//! current one, and so does the task bar.
+//! Where a layout's windows go isn't the user's to say: `crate::arrange` works it out from
+//! the sizes the windows would like, whenever the layout comes up and whenever what it shows
+//! changes. A window can still be dragged about, but it's back in its place the next time
+//! that happens.
 //!
-//! A window that no layout is showing right now is out of the `Space`, so it
-//! isn't drawn, can't be clicked and gets no frame callbacks. `Layouts::windows` has
-//! every window there is, on screen or off.
+//! Two kinds of window are outside all this. One that names a parent, as a dialog does, is
+//! shown wherever its parent is. One that's modal with no parent, or that a window rule makes
+//! always on top, like a picture-in-picture window, is shown whatever layout is up. Both are
+//! left where they open.
+//!
+//! When a layout's primary window closes, the first of its sub windows becomes the primary
+//! one. With none, the layout goes, and its guests go on living where they did.
+//!
+//! The layouts are numbered in the order the bar (`crate::bar`) lists them, which is the order
+//! they were made in until the user drags them into another.
+//!
+//! A window that isn't shown right now is out of the `Space`, so it isn't drawn, can't be
+//! clicked and gets no frame callbacks. `Layouts::windows` has every window there is, on
+//! screen or off.
 
 use std::{
     cell::{Cell, RefCell},
@@ -22,22 +34,23 @@ use std::{
 
 use smithay::{
     desktop::Window,
-    utils::{IsAlive, Logical, Point, SERIAL_COUNTER},
+    output::Output,
+    utils::{IsAlive, Logical, Point, Rectangle, Size, SERIAL_COUNTER},
 };
 
 use crate::{
+    arrange::arrange,
     backend::is_activated,
-    fullscreen, launch,
-    snap::Kept,
+    bar::{BarEntry, BarView},
+    config::WindowNames,
+    dialogs, fullscreen, launch,
+    squeeze::inset_for_moves,
     state::State,
-    taskbar::{BarPart, Entry, TaskbarView},
-    transition,
+    titlebar, transition,
 };
 
-/// The most layouts there can be, which is one for each of Super+1 to Super+9.
-pub const COUNT: usize = 9;
-/// How many layouts there are to start with. The task bar's + adds more.
-const AT_START: usize = 4;
+/// Which layout, whatever its number is at the moment.
+pub type LayoutId = u64;
 
 /// How long a window takes to fade in as its layout comes up, or out as it goes.
 const FADE: Duration = Duration::from_millis(180);
@@ -47,17 +60,51 @@ const FADE: Duration = Duration::from_millis(180);
 /// anyway, like a daemon, and its window is taken for something the user has just asked for.
 const SLOWEST_LAUNCH: Duration = Duration::from_secs(5 * 60);
 
-/// What a layout has of a window.
-#[derive(Clone, Copy, Default)]
-struct Spot {
-    /// Whether the layout shows the window.
-    shown: bool,
-    /// Where the window was when the layout last showed it.
-    kept: Option<Kept>,
-    /// When the window was last used with this layout up.
-    used: Option<Instant>,
-    /// Whether the window is always on top while this layout is up.
-    on_top: bool,
+/// How long after Win+Shift+Enter a terminal that opens is taken for the one it asked for.
+const OWN_LAYOUT_WAIT: Duration = Duration::from_secs(10);
+
+/// The size a window would like, title bar included, when no window rule gives one.
+const APP_SIZE: (i32, i32) = (1400, 900);
+/// The same for a terminal, which is a sub window more often than not.
+const TERMINAL_SIZE: (i32, i32) = (800, 560);
+/// Ghostty's app ID, which makes a window a terminal whatever the config file's `terminal` is.
+const GHOSTTY: &str = "com.mitchellh.ghostty";
+
+struct Layout {
+    id: LayoutId,
+    primary: Window,
+    /// The other windows that live here, which are terminals, in the order they joined.
+    subs: Vec<Window>,
+    /// The windows summoned here from the layouts they live in.
+    guests: Vec<Window>,
+    /// The windows on screen from bottom to top, as they were when this was last up.
+    stack: Vec<Window>,
+    /// The screen it was made on, which is where its windows go while that screen is there.
+    output: Option<Output>,
+}
+
+impl Layout {
+    fn lives_here(&self, window: &Window) -> bool {
+        self.primary == *window || self.subs.contains(window)
+    }
+
+    fn shows(&self, window: &Window) -> bool {
+        self.lives_here(window) || self.guests.contains(window)
+    }
+}
+
+/// How a window stands with the layouts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Role {
+    /// Too new to say: its client hasn't said enough about it yet.
+    #[default]
+    New,
+    /// Lives in a layout, which puts it in its place.
+    Tiled,
+    /// Shown wherever its parent is.
+    Child,
+    /// Shown whatever layout is up.
+    Everywhere,
 }
 
 /// A window's opacity on its way from one value to another.
@@ -83,7 +130,13 @@ impl Ramp {
 /// What the layouts have of a window, kept in its user data.
 #[derive(Default)]
 struct InLayouts {
-    spots: RefCell<[Spot; COUNT]>,
+    role: Cell<Role>,
+    /// The layout that was up when the command behind the window was started.
+    launched_in: Cell<Option<LayoutId>>,
+    /// The layouts in which the window is always on top.
+    on_top: RefCell<Vec<LayoutId>>,
+    /// Whether it's always on top whatever layout is up.
+    on_top_everywhere: Cell<bool>,
     /// Where the window was when it last went off screen.
     hidden_at: Cell<Option<Point<i32, Logical>>>,
     /// Fading in or out. A window that never has is fully opaque.
@@ -94,12 +147,8 @@ fn in_layouts(window: &Window) -> &InLayouts {
     window.user_data().get_or_insert(InLayouts::default)
 }
 
-fn spot(window: &Window, layout: usize) -> Spot {
-    in_layouts(window).spots.borrow()[layout]
-}
-
-fn with_spot<T>(window: &Window, layout: usize, change: impl FnOnce(&mut Spot) -> T) -> T {
-    change(&mut in_layouts(window).spots.borrow_mut()[layout])
+fn role(window: &Window) -> Role {
+    in_layouts(window).role.get()
 }
 
 fn opacity(window: &Window, now: Instant) -> f32 {
@@ -119,14 +168,23 @@ fn fade_to(window: &Window, target: f32, now: Instant) {
     }));
 }
 
-/// The layout that shows `window` in which it was most recently used, if any layout shows it.
-/// Between layouts it was never used in, the lowest numbered.
-fn home_layout(window: &Window) -> Option<usize> {
-    let spots = in_layouts(window).spots.borrow();
-    (0..COUNT)
-        .rev()
-        .filter(|&layout| spots[layout].shown)
-        .max_by_key(|&layout| spots[layout].used)
+/// Has a window that isn't on screen yet fade in when it gets there, like the windows around
+/// it.
+fn start_hidden(window: &Window, location: Point<i32, Logical>) {
+    let hidden = in_layouts(window);
+    hidden.hidden_at.set(Some(location));
+    hidden.opacity.set(Some(Ramp {
+        from: 0.0,
+        to: 0.0,
+        since: Instant::now(),
+    }));
+}
+
+/// Whether `window` is always on top with `current` up.
+fn is_on_top_in(window: &Window, current: Option<LayoutId>) -> bool {
+    let data = in_layouts(window);
+    data.on_top_everywhere.get()
+        || current.is_some_and(|current| data.on_top.borrow().contains(&current))
 }
 
 /// A window that's fading out where it was, having gone off screen.
@@ -138,38 +196,41 @@ struct Leaving {
 /// Super+Tab going through the layouts, while Super is held.
 struct Cycle {
     /// The layouts as they were ordered when it started, most recently used first.
-    order: Vec<usize>,
+    order: Vec<LayoutId>,
     index: usize,
 }
 
 pub struct Layouts {
-    /// How many layouts there are so far.
-    count: usize,
-    /// The layout that's up.
-    current: usize,
+    next_id: LayoutId,
+    /// The layouts in the order they're numbered and listed in.
+    order: Vec<Layout>,
+    /// The layout that's up, when there are any.
+    current: Option<LayoutId>,
     /// The layouts that have been up, most recently first.
-    recent: Vec<usize>,
+    recent: Vec<LayoutId>,
     /// Every window, in the order they opened.
     windows: Vec<Window>,
-    /// Each layout's windows from bottom to top, as they were when it was last up.
-    stacks: [Vec<Window>; COUNT],
     leaving: Vec<Leaving>,
     cycle: Option<Cycle>,
-    /// Each layout that has been up and when it came up, as a time since boot, oldest first.
-    history: Vec<(Duration, usize)>,
+    /// What was up and since when, as a time since boot, oldest first.
+    history: Vec<(Duration, Option<LayoutId>)>,
+    /// When Win+Shift+Enter last asked for a terminal with a layout of its own, until one
+    /// opens.
+    own_layout_asked: Option<Instant>,
 }
 
 impl Layouts {
     pub fn new() -> Self {
         Self {
-            count: AT_START,
-            current: 0,
-            recent: vec![0],
+            next_id: 0,
+            order: Vec::new(),
+            current: None,
+            recent: Vec::new(),
             windows: Vec::new(),
-            stacks: Default::default(),
             leaving: Vec::new(),
             cycle: None,
-            history: vec![(Duration::ZERO, 0)],
+            history: vec![(Duration::ZERO, None)],
+            own_layout_asked: None,
         }
     }
 
@@ -178,32 +239,77 @@ impl Layouts {
         &self.windows
     }
 
-    fn touch(&mut self, layout: usize) {
+    /// Has the next terminal to open, if it's soon, get a layout of its own.
+    pub fn ask_for_own_layout(&mut self) {
+        self.own_layout_asked = Some(Instant::now());
+    }
+
+    fn take_own_layout_ask(&mut self) -> bool {
+        self.own_layout_asked
+            .take()
+            .is_some_and(|asked| asked.elapsed() < OWN_LAYOUT_WAIT)
+    }
+
+    fn get(&self, id: LayoutId) -> Option<&Layout> {
+        self.order.iter().find(|layout| layout.id == id)
+    }
+
+    fn get_mut(&mut self, id: LayoutId) -> Option<&mut Layout> {
+        self.order.iter_mut().find(|layout| layout.id == id)
+    }
+
+    fn current_layout(&self) -> Option<&Layout> {
+        self.get(self.current?)
+    }
+
+    /// The layout `window` lives in.
+    fn home_of(&self, window: &Window) -> Option<LayoutId> {
+        let home = self.order.iter().find(|layout| layout.lives_here(window));
+        home.map(|layout| layout.id)
+    }
+
+    fn touch(&mut self, layout: LayoutId) {
         self.recent.retain(|other| *other != layout);
         self.recent.insert(0, layout);
     }
 
-    /// The layout that was up at `when`, a time since boot.
-    fn up_at(&self, when: Duration) -> usize {
+    /// What was up at `when`, a time since boot.
+    fn up_at(&self, when: Duration) -> Option<LayoutId> {
         let later = self.history.partition_point(|(since, _)| *since <= when);
         self.history[later.saturating_sub(1)].1
     }
 
-    fn shows_any(&self, layout: usize) -> bool {
-        self.windows.iter().any(|window| spot(window, layout).shown)
+    /// Puts the layout `id` at `index` in the order, which renumbers the ones it passes.
+    fn move_to(&mut self, id: LayoutId, index: usize) -> bool {
+        let Some(from) = self.order.iter().position(|layout| layout.id == id) else {
+            return false;
+        };
+        let index = index.min(self.order.len() - 1);
+        if from == index {
+            return false;
+        }
+        let layout = self.order.remove(from);
+        self.order.insert(index, layout);
+        true
     }
 }
 
 impl State {
-    /// The layout a new window should open in. `pid` is the process of the client it belongs
-    /// to, and `first` is whether it's that client's first window.
-    ///
-    /// That's the layout that was up when the command behind the window was started, so that
-    /// a program that's slow to start opens where it was asked for, wherever the user has
-    /// gone since. A client that has had a window before is opening this one because of
+    /// Call for a new window, before anything is known about it but the process it belongs
+    /// to. `first` is whether it's that client's first window. It isn't shown anywhere until
+    /// `admit_window` has seen what it is.
+    pub fn track_window(&mut self, window: &Window, pid: Option<i32>, first: bool) {
+        let launched_in = self.launch_layout(pid, first);
+        in_layouts(window).launched_in.set(launched_in);
+        self.layouts.windows.push(window.clone());
+    }
+
+    /// The layout that was up when the command behind a new window was started, so that a
+    /// terminal that's slow to start joins the layout it was asked for in, wherever the user
+    /// has gone since. A client that has had a window before is opening this one because of
     /// something that happened just now, and so is a process that has been running a long
-    /// while, and those open in the layout that's up.
-    pub fn layout_for_new_window(&self, pid: Option<i32>, first: bool) -> usize {
+    /// while, and for those it's the layout that's up.
+    fn launch_layout(&self, pid: Option<i32>, first: bool) -> Option<LayoutId> {
         let current = self.layouts.current;
         if !first {
             return current;
@@ -214,120 +320,350 @@ impl State {
         if launch::since_boot().saturating_sub(started) > SLOWEST_LAUNCH {
             return current;
         }
-        self.layouts.up_at(started)
+        self.layouts.up_at(started).or(current)
     }
 
-    /// Call for a new window, which `layout` shows and the others don't. It opens at
-    /// `location`, focused, if that's the layout that's up. Otherwise it stays off screen
-    /// until that layout comes up, and is left out of the focus until then.
-    pub fn open_in_layout(
-        &mut self,
-        window: &Window,
-        layout: usize,
-        location: Point<i32, Logical>,
-    ) {
-        self.layouts.windows.push(window.clone());
-        with_spot(window, layout, |spot| spot.shown = true);
-        if layout == self.layouts.current {
+    /// Call when a new window's client first commits, which is when it has said what the
+    /// window is and before it's told what size to be. This decides how the window stands
+    /// with the layouts, and shows it if it belongs on screen.
+    pub fn admit_window(&mut self, window: &Window) {
+        let data = in_layouts(window);
+        if data.role.get() != Role::New {
+            return;
+        }
+        if self.parent_of(window).is_some() {
+            data.role.set(Role::Child);
+            self.open_floating(window);
+            return;
+        }
+        let on_top = self.window_properties_of(window).always_on_top;
+        if on_top || dialogs::is_modal(window) {
+            data.role.set(Role::Everywhere);
+            data.on_top_everywhere.set(on_top);
+            self.open_floating(window);
+            return;
+        }
+
+        data.role.set(Role::Tiled);
+        let own = !self.is_terminal(window) || self.layouts.take_own_layout_ask();
+        let launched_in = data.launched_in.get();
+        let host = launched_in
+            .filter(|id| self.layouts.get(*id).is_some())
+            .or(self.layouts.current);
+        match host.filter(|_| !own) {
+            Some(host) => {
+                if let Some(layout) = self.layouts.get_mut(host) {
+                    layout.subs.push(window.clone());
+                }
+                if self.layouts.current == Some(host) {
+                    self.sync_screen(None);
+                    self.focus_window(window, SERIAL_COUNTER.next_serial());
+                } else {
+                    start_hidden(window, Point::default());
+                    self.queue_redraw();
+                }
+            }
+            None => {
+                let id = self.layouts.next_id;
+                self.layouts.next_id += 1;
+                let output = self.output_at(self.pointer_location()).cloned();
+                self.layouts.order.push(Layout {
+                    id,
+                    primary: window.clone(),
+                    subs: Vec::new(),
+                    guests: Vec::new(),
+                    stack: Vec::new(),
+                    output,
+                });
+                self.layouts.cycle = None;
+                self.show_layout(Some(id), true);
+                self.layouts.touch(id);
+            }
+        }
+    }
+
+    /// Shows a new window that no layout puts in its place, if it belongs on screen now.
+    fn open_floating(&mut self, window: &Window) {
+        let location = self.next_window_location();
+        if self.belongs_on_screen(window) {
             self.map_window(window, location, true);
+            let on_top = is_on_top_in(window, self.layouts.current);
+            self.set_always_on_top(window, on_top);
             self.focus_window(window, SERIAL_COUNTER.next_serial());
         } else {
-            let hidden = in_layouts(window);
-            hidden.hidden_at.set(Some(location));
-            // So that it fades in when its layout comes up, like the windows around it.
-            hidden.opacity.set(Some(Ramp {
-                from: 0.0,
-                to: 0.0,
-                since: Instant::now(),
-            }));
-            self.queue_redraw();
+            start_hidden(window, location);
         }
+        self.queue_redraw();
     }
 
-    /// Where `window` will be when it's next on screen, for one that's off it.
-    pub fn hidden_location(&self, window: &Window) -> Option<Point<i32, Logical>> {
-        in_layouts(window).hidden_at.get()
+    /// What the config file's window rules give `window`, as it is now.
+    pub fn window_properties_of(&self, window: &Window) -> crate::config::WindowProperties {
+        let (title, app_id) = titlebar::toplevel_names(window);
+        let app_id = app_id.unwrap_or_default();
+        let command = titlebar::command_of(window);
+        self.config.window_properties(&WindowNames {
+            title: &title,
+            app_id: &app_id,
+            command: &command,
+        })
     }
 
-    /// Call for a window that has closed.
-    pub fn forget_in_layouts(&mut self, window: &Window) {
-        let layouts = &mut self.layouts;
-        layouts.windows.retain(|other| other != window);
-        layouts.leaving.retain(|leaving| leaving.window != *window);
-        for stack in &mut layouts.stacks {
-            stack.retain(|other| other != window);
+    /// Whether `window` is a terminal: Ghostty, or whatever the config file's `terminal` runs.
+    fn is_terminal(&self, window: &Window) -> bool {
+        let (_, app_id) = titlebar::toplevel_names(window);
+        if app_id.as_deref() == Some(GHOSTTY) {
+            return true;
         }
-    }
-
-    /// Makes `window` always on top in the current layout if it isn't there, and not if it
-    /// is. The other layouts keep it as they have it.
-    pub fn toggle_always_on_top(&mut self, window: &Window) {
-        let on_top = with_spot(window, self.layouts.current, |spot| {
-            spot.on_top = !spot.on_top;
-            spot.on_top
+        let process = titlebar::process_name_of(window);
+        let terminal = self.config.terminal.first().map(|program| {
+            let name = program.rsplit('/').next().unwrap_or(program);
+            name.to_owned()
         });
-        self.set_always_on_top(window, on_top);
+        !process.is_empty() && terminal.as_deref() == Some(&process)
     }
 
-    /// Makes `window` always on top in every layout, as a window rule does.
-    pub fn set_always_on_top_everywhere(&mut self, window: &Window) {
-        for spot in in_layouts(window).spots.borrow_mut().iter_mut() {
-            spot.on_top = true;
+    /// The size `window` would like, title bar included: what a window rule's
+    /// `preferred-size` gives it, or else a size for the kind of window it is.
+    fn wanted_size(&self, window: &Window) -> Size<i32, Logical> {
+        let from_rule = self.window_properties_of(window).preferred_size;
+        let size = from_rule.unwrap_or(if self.is_terminal(window) {
+            TERMINAL_SIZE
+        } else {
+            APP_SIZE
+        });
+        size.into()
+    }
+
+    /// Whether the layout that's up says where `window` goes.
+    pub fn is_placed_by_layout(&self, window: &Window) -> bool {
+        role(window) == Role::Tiled && self.belongs_on_screen(window)
+    }
+
+    /// Whether `window` should be on screen with the layout that's up.
+    fn belongs_on_screen(&self, window: &Window) -> bool {
+        let mut window = window.clone();
+        // No more parents deep than there are windows, should a client name them in a ring.
+        for _ in 0..=self.layouts.windows.len() {
+            match role(&window) {
+                Role::New => return false,
+                Role::Everywhere => return true,
+                Role::Tiled => {
+                    let current = self.layouts.current_layout();
+                    return current.is_some_and(|layout| layout.shows(&window));
+                }
+                Role::Child => match self.parent_of(&window) {
+                    Some(parent) => window = parent,
+                    // Its parent has closed, and there's nowhere else it would be found.
+                    None => return true,
+                },
+            }
         }
-        self.set_always_on_top(window, true);
+        false
     }
 
-    /// Call when `window` is focused, which is what using it in the current layout means.
-    /// Layouts that Super+Tab is only passing through don't count.
-    pub fn note_used_in_layout(&self, window: &Window) {
-        if self.layouts.cycle.is_none() {
-            with_spot(window, self.layouts.current, |spot| {
-                spot.used = Some(Instant::now());
-            });
+    /// The window that `window` goes with: itself, or for a dialog, the window at the top of
+    /// its line of parents.
+    fn root_of(&self, window: &Window) -> Window {
+        let mut root = window.clone();
+        for _ in 0..=self.layouts.windows.len() {
+            match self.parent_of(&root).filter(|_| role(&root) == Role::Child) {
+                Some(parent) => root = parent,
+                None => break,
+            }
         }
+        root
     }
 
-    pub fn is_on_screen(&self, window: &Window) -> bool {
-        self.space.element_location(window).is_some()
+    /// Where the windows the current layout puts in place go, each with its frame, in the
+    /// order they'd be stacked from the bottom if they overlapped.
+    fn arrangement(&self) -> Vec<(Window, Rectangle<i32, Logical>)> {
+        let Some(layout) = self.layouts.current_layout() else {
+            return Vec::new();
+        };
+        let output = layout
+            .output
+            .as_ref()
+            .filter(|output| self.space.output_geometry(output).is_some());
+        let area = match output {
+            Some(output) => self.usable_area(output),
+            None => self.usable_area_at(self.pointer_location()),
+        };
+        if area.size.is_empty() {
+            return Vec::new();
+        }
+        let margin = self.config.window_margin;
+        let room = inset_for_moves(area, margin);
+
+        let mains: Vec<&Window> = std::iter::once(&layout.primary)
+            .chain(&layout.guests)
+            .collect();
+        let sizes = |windows: &[&Window]| -> Vec<Size<i32, Logical>> {
+            windows.iter().map(|w| self.wanted_size(w)).collect()
+        };
+        let subs: Vec<&Window> = layout.subs.iter().collect();
+        let arranged = arrange(room, margin, &sizes(&mains), &sizes(&subs));
+
+        let placed = |windows: &[&Window], frames: &[Rectangle<i32, Logical>]| {
+            let pairs = windows.iter().zip(frames);
+            pairs
+                .map(|(window, frame)| ((*window).clone(), *frame))
+                .collect::<Vec<_>>()
+        };
+        let mut all = placed(&subs, &arranged.subs);
+        all.extend(placed(&mains[1..], &arranged.mains[1..]));
+        all.extend(placed(&mains[..1], &arranged.mains[..1]));
+        all
     }
 
-    /// Super+1 and so on: brings `layout` up, if there is such a layout yet.
-    pub fn go_to_layout(&mut self, layout: usize) {
-        if layout >= self.layouts.count {
+    /// Puts the current layout's windows back where they belong, for when the room for them
+    /// or what they'd like has changed.
+    pub fn arrange_layout(&mut self) {
+        self.sync_screen(None);
+    }
+
+    /// Makes the screen what the layout that's up has it: takes off the windows that don't
+    /// belong, puts on the ones that do, and glides each window the layout places to where it
+    /// goes. `stack` is the order to leave the windows in, from the bottom, with any it doesn't
+    /// have on top. Without one they stay in the order they're in.
+    fn sync_screen(&mut self, stack: Option<Vec<Window>>) {
+        let now = Instant::now();
+        let before: Vec<Window> = self.space.elements().cloned().collect();
+        let all = self.layouts.windows.clone();
+        let current = self.layouts.current;
+
+        for window in &all {
+            if self.is_on_screen(window) && !self.belongs_on_screen(window) {
+                self.take_off_screen(window, now);
+            }
+        }
+
+        for (window, frame) in self.arrangement() {
+            let on_screen = self.is_on_screen(&window);
+            // A fullscreen window is fullscreen whatever the layout, on the screen it was on.
+            if fullscreen::is_fullscreen(&window) {
+                if !on_screen {
+                    let hidden_at = in_layouts(&window).hidden_at.get();
+                    self.map_window(&window, hidden_at.unwrap_or_default(), false);
+                    self.refit_fullscreen(&window);
+                    self.fade_in(&window, now);
+                }
+                continue;
+            }
+            let titlebar = titlebar::height(&window);
+            let target = Rectangle::new(
+                (frame.loc.x, frame.loc.y + titlebar).into(),
+                (frame.size.w.max(1), (frame.size.h - titlebar).max(1)).into(),
+            );
+            if !on_screen {
+                self.put_at(&window, target);
+                self.fade_in(&window, now);
+            } else if !self.is_at(&window, target) {
+                self.glide(&window, |state| state.put_at(&window, target));
+            }
+        }
+
+        // The windows that no layout places come back where they were.
+        for window in &all {
+            let floats = matches!(role(window), Role::Child | Role::Everywhere);
+            if !floats || self.is_on_screen(window) || !self.belongs_on_screen(window) {
+                continue;
+            }
+            let hidden_at = in_layouts(window).hidden_at.get();
+            let location = hidden_at.unwrap_or_else(|| self.next_window_location());
+            self.map_window(window, location, false);
+            if fullscreen::is_fullscreen(window) {
+                self.refit_fullscreen(window);
+            } else {
+                self.fit_window(window);
+            }
+            self.fade_in(window, now);
+        }
+
+        // Placing a window raises it, so the stack is put right last.
+        let on_screen: Vec<Window> = self.space.elements().cloned().collect();
+        let had = stack.unwrap_or(before);
+        let mut order: Vec<Window> = had
+            .into_iter()
+            .filter(|window| on_screen.contains(window))
+            .collect();
+        let new: Vec<Window> = on_screen
+            .iter()
+            .filter(|window| !order.contains(window))
+            .cloned()
+            .collect();
+        order.extend(new);
+        for window in &order {
+            crate::stack::set_on_top_quietly(window, is_on_top_in(window, current));
+        }
+        self.restore_stack(&order);
+
+        self.refresh_pointer_focus();
+        self.queue_redraw();
+    }
+
+    /// Takes whatever is up down and brings `target` up. Returns whether it did, which it
+    /// doesn't in the middle of a drag unless it's made to with `force`.
+    fn show_layout(&mut self, target: Option<LayoutId>, force: bool) -> bool {
+        if target == self.layouts.current {
+            return false;
+        }
+        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        if pointer.is_grabbed() && !force {
+            return false;
+        }
+        self.cancel_switch();
+
+        let stack: Vec<Window> = self.space.elements().cloned().collect();
+        if let Some(from) = self.layouts.current {
+            if let Some(layout) = self.layouts.get_mut(from) {
+                layout.stack = stack;
+            }
+        }
+        self.layouts.current = target;
+        self.layouts.history.push((launch::since_boot(), target));
+
+        let had = self.layouts.current_layout().map(|l| l.stack.clone());
+        self.sync_screen(Some(had.unwrap_or_default()));
+        self.focus_topmost_window(SERIAL_COUNTER.next_serial());
+        self.refresh_pointer_focus();
+        true
+    }
+
+    /// Brings the layout `id` up, as the one in use from now on.
+    fn go_to(&mut self, id: LayoutId) {
+        if self.layouts.get(id).is_none() {
             return;
         }
         self.layouts.cycle = None;
-        if self.switch_layout(layout) {
-            self.layouts.touch(layout);
+        if self.show_layout(Some(id), false) {
+            self.layouts.touch(id);
         }
     }
 
-    /// The task bar's +: makes a new layout, which shows nothing yet, and brings it up.
-    pub fn add_layout(&mut self) {
-        if self.layouts.count < COUNT {
-            self.layouts.count += 1;
-            self.go_to_layout(self.layouts.count - 1);
-            self.queue_redraw();
+    /// Super+1 and so on: brings up the layout with that number, counting from 0, if there
+    /// is one.
+    pub fn go_to_layout(&mut self, index: usize) {
+        if let Some(id) = self.layouts.order.get(index).map(|layout| layout.id) {
+            self.go_to(id);
         }
     }
 
     /// Super+Tab: brings up the layout that was up before this one, and with Super still held,
-    /// the one before that, and so on round. Shift goes the other way. Layouts that show
-    /// nothing are passed over.
+    /// the one before that, and so on round. Shift goes the other way.
     pub fn cycle_layouts(&mut self, backwards: bool) {
         if self.layouts.cycle.is_none() {
-            let current = self.layouts.current;
-            let order: Vec<usize> = self
-                .layouts
-                .recent
-                .iter()
-                .copied()
-                .filter(|&layout| layout == current || self.layouts.shows_any(layout))
-                .collect();
+            let mut order = self.layouts.recent.clone();
+            // Every layout has been up, since each comes up as it's made, but in case.
+            for layout in &self.layouts.order {
+                if !order.contains(&layout.id) {
+                    order.push(layout.id);
+                }
+            }
             if order.len() < 2 {
                 return;
             }
-            let index = order.iter().position(|&layout| layout == current);
+            let current = self.layouts.current;
+            let index = order.iter().position(|id| Some(*id) == current);
             self.layouts.cycle = Some(Cycle {
                 order,
                 index: index.unwrap_or(0),
@@ -340,7 +676,7 @@ impl State {
         let step = if backwards { -1 } else { 1 };
         let index = (cycle.index as isize + step).rem_euclid(len) as usize;
         let target = cycle.order[index];
-        if self.switch_layout(target) {
+        if self.show_layout(Some(target), false) {
             if let Some(cycle) = &mut self.layouts.cycle {
                 cycle.index = index;
             }
@@ -356,78 +692,95 @@ impl State {
         if self.layouts.cycle.take().is_none() {
             return;
         }
-        self.layouts.touch(self.layouts.current);
-        if let Some(window) = self.topmost_window() {
-            self.note_used_in_layout(&window);
+        if let Some(current) = self.layouts.current {
+            self.layouts.touch(current);
         }
     }
 
-    /// Takes the current layout down and brings `target` up. Returns whether it did, which it
-    /// doesn't in the middle of a drag.
-    fn switch_layout(&mut self, target: usize) -> bool {
-        if target >= COUNT || target == self.layouts.current {
-            return false;
-        }
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
-        if pointer.is_grabbed() {
-            return false;
-        }
-        self.cancel_switch();
-        let now = Instant::now();
-
-        // What the layout on its way out has of the windows on screen.
-        let from = self.layouts.current;
-        let stack: Vec<Window> = self.space.elements().cloned().collect();
-        for window in &stack {
-            self.keep_spot(window, from);
-        }
-        self.layouts.stacks[from] = stack.clone();
-        self.layouts.current = target;
-        self.layouts.history.push((launch::since_boot(), target));
-
-        for window in &stack {
-            if !spot(window, target).shown {
-                self.take_off_screen(window, now);
+    /// Takes `window` out of every layout. One it was the primary window of gets the first of
+    /// its sub windows as its primary instead, and with none, goes. If that was the layout
+    /// that's up, the one that was up before it comes up.
+    fn evict(&mut self, window: &Window) {
+        let layouts = &mut self.layouts;
+        let mut gone = Vec::new();
+        for layout in &mut layouts.order {
+            layout.subs.retain(|other| other != window);
+            layout.guests.retain(|other| other != window);
+            layout.stack.retain(|other| other != window);
+            if layout.primary == *window {
+                if layout.subs.is_empty() {
+                    gone.push(layout.id);
+                } else {
+                    layout.primary = layout.subs.remove(0);
+                }
             }
         }
-        let arriving: Vec<Window> = self
-            .layouts
-            .windows
-            .iter()
-            .filter(|window| spot(window, target).shown)
-            .cloned()
-            .collect();
-        for window in &arriving {
-            self.put_in_spot(window, target, now);
+        if !gone.is_empty() {
+            layouts.order.retain(|layout| !gone.contains(&layout.id));
+            layouts.recent.retain(|id| !gone.contains(id));
+            layouts.cycle = None;
         }
-
-        // Placing a window raises it, so the stack is put right last: the way this layout had
-        // it, with anything it hasn't had on screen before on top.
-        let had = &self.layouts.stacks[target];
-        let mut order: Vec<Window> = had
-            .iter()
-            .filter(|window| arriving.contains(window))
-            .cloned()
-            .collect();
-        let new: Vec<Window> = arriving
-            .iter()
-            .filter(|window| !order.contains(window))
-            .cloned()
-            .collect();
-        order.extend(new);
-        self.restore_stack(&order);
-
-        self.focus_topmost_window(SERIAL_COUNTER.next_serial());
-        self.refresh_pointer_focus();
-        self.queue_redraw();
-        true
+        let current_gone = layouts.current.is_some_and(|id| gone.contains(&id));
+        if current_gone {
+            layouts.current = None;
+            layouts.history.push((launch::since_boot(), None));
+            let recent = layouts.recent.first().copied();
+            let next = recent.or_else(|| layouts.order.last().map(|layout| layout.id));
+            if let Some(next) = next {
+                self.show_layout(Some(next), true);
+                self.layouts.touch(next);
+                return;
+            }
+        }
+        self.sync_screen(None);
     }
 
-    /// Has `layout` keep where `window` is now, if it's on screen.
-    fn keep_spot(&self, window: &Window, layout: usize) {
-        if let Some(kept) = self.kept(window) {
-            with_spot(window, layout, |spot| spot.kept = Some(kept));
+    /// Call for a window that has closed.
+    pub fn forget_in_layouts(&mut self, window: &Window) {
+        self.layouts.windows.retain(|other| other != window);
+        self.layouts.leaving.retain(|l| l.window != *window);
+        self.evict(window);
+    }
+
+    /// Has `window` shown whatever layout is up and always on top, as a window rule asks. One
+    /// that had a layout of its own by then, because it took its title late, gives it up.
+    pub fn show_everywhere_on_top(&mut self, window: &Window) {
+        let data = in_layouts(window);
+        data.on_top_everywhere.set(true);
+        if data.role.get() == Role::Tiled {
+            data.role.set(Role::Everywhere);
+            self.evict(window);
         }
+        if self.is_on_screen(window) {
+            self.set_always_on_top(window, true);
+        }
+    }
+
+    /// Makes `window` always on top in the current layout if it isn't there, and not if it
+    /// is. The other layouts keep it as they have it.
+    pub fn toggle_always_on_top(&mut self, window: &Window) {
+        let data = in_layouts(window);
+        match self
+            .layouts
+            .current
+            .filter(|_| role(window) != Role::Everywhere)
+        {
+            Some(current) => {
+                let mut on_top = data.on_top.borrow_mut();
+                if on_top.contains(&current) {
+                    on_top.retain(|id| *id != current);
+                } else {
+                    on_top.push(current);
+                }
+            }
+            None => data.on_top_everywhere.set(!data.on_top_everywhere.get()),
+        }
+        let on_top = is_on_top_in(window, self.layouts.current);
+        self.set_always_on_top(window, on_top);
+    }
+
+    pub fn is_on_screen(&self, window: &Window) -> bool {
+        self.space.element_location(window).is_some()
     }
 
     /// Takes `window` off the screen, leaving it to fade out where it was.
@@ -459,43 +812,6 @@ impl State {
         });
     }
 
-    /// Puts `window` where `layout` has it, always on top if that's how the layout has it:
-    /// gliding there if it's on screen already, and fading in there if it isn't.
-    fn put_in_spot(&mut self, window: &Window, layout: usize, now: Instant) {
-        self.set_always_on_top(window, spot(window, layout).on_top);
-        let on_screen = self.is_on_screen(window);
-        let hidden_at = in_layouts(window).hidden_at.get();
-
-        // A fullscreen window is fullscreen whatever the layout, on the screen it was on.
-        if fullscreen::is_fullscreen(window) {
-            if !on_screen {
-                self.map_window(window, hidden_at.unwrap_or_default(), false);
-                self.refit_fullscreen(window);
-                self.fade_in(window, now);
-            }
-            return;
-        }
-
-        match (on_screen, spot(window, layout).kept) {
-            (true, Some(kept)) => {
-                if self.kept(window) != Some(kept) {
-                    self.glide(window, |state| state.put_back(window, kept));
-                }
-            }
-            (true, None) => {}
-            (false, Some(kept)) => {
-                self.put_back(window, kept);
-                self.fade_in(window, now);
-            }
-            (false, None) => {
-                let location = hidden_at.unwrap_or_else(|| self.next_window_location());
-                self.map_window(window, location, false);
-                self.fit_window(window);
-                self.fade_in(window, now);
-            }
-        }
-    }
-
     fn fade_in(&mut self, window: &Window, now: Instant) {
         self.layouts
             .leaving
@@ -504,111 +820,113 @@ impl State {
     }
 
     /// Brings `window` to the front, wherever it is: straight away if it's on screen, and
-    /// otherwise by bringing up the layout it was most recently used in. A window that no layout shows joins the current one.
+    /// otherwise by bringing up the layout it lives in, or for a dialog, the one its parent
+    /// does.
     pub fn reveal_window(&mut self, window: &Window) {
+        if !self.is_on_screen(window) {
+            let root = self.root_of(window);
+            if let Some(home) = self.layouts.home_of(&root) {
+                self.go_to(home);
+            }
+        }
         if self.is_on_screen(window) {
             self.focus_window(window, SERIAL_COUNTER.next_serial());
-        } else if let Some(layout) = home_layout(window) {
-            self.go_to_layout(layout);
-            if self.is_on_screen(window) {
-                self.focus_window(window, SERIAL_COUNTER.next_serial());
-            }
-        } else {
-            self.add_to_current_layout(window);
         }
     }
 
-    /// Has the current layout show `window`, which comes up focused. It goes where this layout
-    /// last had it, or failing that where it is in the layout it was most recently used in.
-    pub fn add_to_current_layout(&mut self, window: &Window) {
-        let current = self.layouts.current;
-        if !self.is_on_screen(window) {
-            let elsewhere = {
-                let spots = in_layouts(window).spots.borrow();
-                let mut others: Vec<&Spot> = spots.iter().filter(|s| s.kept.is_some()).collect();
-                others.sort_by_key(|spot| spot.used);
-                others.last().and_then(|spot| spot.kept)
-            };
-            with_spot(window, current, |spot| {
-                spot.shown = true;
-                spot.kept = spot.kept.or(elsewhere);
-            });
-            self.put_in_spot(window, current, Instant::now());
-        }
-        self.focus_window(window, SERIAL_COUNTER.next_serial());
-        self.refresh_pointer_focus();
-        self.queue_redraw();
+    /// Whether `window` could be summoned into the layout that's up: it lives in a layout,
+    /// and this one doesn't show it already.
+    pub fn can_summon(&self, window: &Window) -> bool {
+        let current = self.layouts.current_layout();
+        role(window) == Role::Tiled
+            && window.alive()
+            && current.is_some_and(|layout| !layout.shows(window))
     }
 
-    /// Has the current layout stop showing `window`, keeping where it was in case it's shown
-    /// here again.
-    pub fn remove_from_current_layout(&mut self, window: &Window) {
-        if !self.is_on_screen(window) {
+    /// Has the layout that's up show `window` as well, beside what it has, and focuses it. It
+    /// goes on living in its own layout. With no layout up, its own comes up instead.
+    pub fn summon(&mut self, window: &Window) {
+        if !self.can_summon(window) {
+            self.reveal_window(window);
             return;
         }
-        let current = self.layouts.current;
-        self.keep_spot(window, current);
-        with_spot(window, current, |spot| spot.shown = false);
+        let current = self.layouts.current.and_then(|id| self.layouts.get_mut(id));
+        if let Some(layout) = current {
+            layout.guests.push(window.clone());
+        }
+        self.sync_screen(None);
+        self.focus_window(window, SERIAL_COUNTER.next_serial());
+    }
 
-        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
-        let focused = keyboard.current_focus().is_some_and(|surface| {
-            window
-                .toplevel()
-                .is_some_and(|toplevel| *toplevel.wl_surface() == surface)
-        });
-        self.take_off_screen(window, Instant::now());
-        if focused {
+    /// Sends `window` back from the layout that's up, if it's only a guest there. Returns
+    /// whether it was. A window in the layout it lives in stays.
+    pub fn dismiss(&mut self, window: &Window) -> bool {
+        let current = self.layouts.current.and_then(|id| self.layouts.get_mut(id));
+        let Some(layout) = current.filter(|layout| layout.guests.contains(window)) else {
+            return false;
+        };
+        layout.guests.retain(|other| other != window);
+        let was_focused = is_activated(window);
+        self.sync_screen(None);
+        if was_focused {
             self.focus_topmost_window(SERIAL_COUNTER.next_serial());
         }
-        self.refresh_pointer_focus();
-        self.queue_redraw();
+        true
     }
 
-    /// A click on the task bar. On a window's entry it brings the window to the front, by
-    /// bringing up another layout if this one doesn't show it. With Super held it changes what
-    /// this layout shows instead: a window it shows is taken out of it, and one it doesn't is
-    /// put in it.
-    pub fn click_taskbar(&mut self, part: BarPart, with_super: bool) {
-        match part {
-            BarPart::Layout(layout) => self.go_to_layout(layout),
-            BarPart::NewLayout => self.add_layout(),
-            BarPart::Entry(index) => {
-                let Some(entry) = self.taskbar_view().entries.into_iter().nth(index) else {
-                    return;
-                };
-                match (entry.here, with_super) {
-                    (true, false) | (false, false) => self.reveal_window(&entry.window),
-                    (true, true) => self.remove_from_current_layout(&entry.window),
-                    (false, true) => self.add_to_current_layout(&entry.window),
-                }
-            }
-            BarPart::Bar => {}
+    /// What the X in custco's title bars does: a window that's a guest in the layout that's
+    /// up goes back to its own, and any other is asked to close.
+    pub fn close_or_dismiss(&mut self, window: &Window) {
+        if self.dismiss(window) {
+            return;
+        }
+        if let Some(toplevel) = window.toplevel() {
+            toplevel.send_close();
         }
     }
 
-    /// What the task bar shows: the windows on screen first, then all the others, each lot in
-    /// the order they opened.
-    pub fn taskbar_view(&self) -> TaskbarView {
-        let entry = |window: &Window, here: bool| Entry {
-            window: window.clone(),
-            here,
-            focused: here && is_activated(window),
-            home: home_layout(window),
+    /// The primary window of the layout `id`.
+    pub fn primary_of(&self, id: LayoutId) -> Option<Window> {
+        self.layouts.get(id).map(|layout| layout.primary.clone())
+    }
+
+    /// Puts the layout `id` at `index` in the bar's order, which renumbers the layouts.
+    pub fn move_layout(&mut self, id: LayoutId, index: usize) {
+        if self.layouts.move_to(id, index) {
+            self.queue_redraw();
+        }
+    }
+
+    /// A click on a layout's entry in the bar: brings the layout up, or with Super held,
+    /// summons its primary window into the one that's up.
+    pub fn click_layout(&mut self, id: LayoutId, with_super: bool) {
+        match self.primary_of(id).filter(|_| with_super) {
+            Some(primary) => self.summon(&primary),
+            None => self.go_to(id),
+        }
+    }
+
+    /// What the bar shows: the layouts in order, each with its number while there are keys
+    /// for it.
+    pub fn bar_view(&self) -> BarView {
+        let current = self.layouts.current;
+        let entry = |(index, layout): (usize, &Layout)| BarEntry {
+            id: layout.id,
+            window: layout.primary.clone(),
+            number: (index < 9).then_some(index + 1),
+            others: layout.subs.len() + layout.guests.len(),
+            current: Some(layout.id) == current,
         };
-        let windows = &self.layouts.windows;
-        let here = windows.iter().filter(|window| self.is_on_screen(window));
-        let others = windows.iter().filter(|window| !self.is_on_screen(window));
-        let layouts = 0..self.layouts.count;
-        let occupied = layouts.map(|layout| self.layouts.shows_any(layout));
-        TaskbarView {
-            entries: here
-                .map(|window| entry(window, true))
-                .chain(others.map(|window| entry(window, false)))
-                .collect(),
-            current: self.layouts.current,
-            occupied: occupied.collect(),
-            can_add: self.layouts.count < COUNT,
+        BarView {
+            entries: self.layouts.order.iter().enumerate().map(entry).collect(),
         }
+    }
+
+    /// The number of the layout `window` lives in, counting from 1.
+    pub fn home_number(&self, window: &Window) -> Option<usize> {
+        let home = self.layouts.home_of(window)?;
+        let index = self.layouts.order.iter().position(|l| l.id == home)?;
+        Some(index + 1)
     }
 
     /// Call each frame: forgets the windows that have finished fading out.
@@ -682,17 +1000,17 @@ mod tests {
         layouts.touch(2);
         layouts.touch(4);
         layouts.touch(2);
-        assert_eq!(layouts.recent, [2, 4, 0]);
+        assert_eq!(layouts.recent, [2, 4]);
     }
 
     #[test]
-    fn the_layout_up_at_a_time_is_the_last_one_to_come_up_before_it() {
+    fn what_was_up_at_a_time_is_the_last_thing_to_come_up_before_it() {
         let mut layouts = Layouts::new();
-        layouts.history.push((Duration::from_secs(100), 2));
-        layouts.history.push((Duration::from_secs(200), 1));
-        assert_eq!(layouts.up_at(Duration::from_secs(50)), 0);
-        assert_eq!(layouts.up_at(Duration::from_secs(100)), 2);
-        assert_eq!(layouts.up_at(Duration::from_secs(150)), 2);
-        assert_eq!(layouts.up_at(Duration::from_secs(250)), 1);
+        layouts.history.push((Duration::from_secs(100), Some(2)));
+        layouts.history.push((Duration::from_secs(200), Some(1)));
+        assert_eq!(layouts.up_at(Duration::from_secs(50)), None);
+        assert_eq!(layouts.up_at(Duration::from_secs(100)), Some(2));
+        assert_eq!(layouts.up_at(Duration::from_secs(150)), Some(2));
+        assert_eq!(layouts.up_at(Duration::from_secs(250)), Some(1));
     }
 }

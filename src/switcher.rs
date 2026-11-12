@@ -1,7 +1,7 @@
 //! The window switcher. Alt+Tab steps through the windows from the most recently used, with
 //! a strip of their icons across the screen and every window but the chosen one faded, and
 //! letting go of Alt lands on the chosen one. The windows the current layout shows come first,
-//! as they do in the task bar, and the rest come after them. Landing on one of the rest brings
+//! first, and the rest come after them. Landing on one of the rest brings
 //! up the layout it was most recently used in.
 //!
 //! The pointer works the strip too. Moving it over an icon chooses that window, and clicking

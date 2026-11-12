@@ -54,19 +54,20 @@ use smithay::{
 
 use crate::{
     backend::{Backend, Painters},
+    bar::{self, BarPainter},
     brightness::{self, Backlight},
     config::{Config, Xkb},
     fade::FadeProgram,
     fullscreen, handles,
     input::TitlebarPress,
     layers::Under,
-    layouts::Layouts,
+    layouts::{LayoutId, Layouts},
     locale1,
     scroll_move::Scroll,
     shell_click::ShellClick,
+    summon::Summoning,
     super_hover::Zone,
     switcher::{self, Switcher, SwitcherPainter},
-    taskbar::TaskbarPainter,
     titlebar::{self, ButtonLook, TitleButton, TitlebarPainter, TITLEBAR_HEIGHT},
 };
 
@@ -111,6 +112,12 @@ pub struct State {
     pub switcher: Option<Switcher>,
     /// The layouts, and what each one shows of the windows.
     pub layouts: Layouts,
+    /// The press on a layout's button in the bar that's still down.
+    pub bar_press: Option<BarPress>,
+    /// The list of windows to summon, while Win+S has it up.
+    pub summoning: Summoning,
+    /// Where a list of windows to summon sends what was picked from it.
+    pub summon_sender: channel::Sender<crate::summon::Picked>,
     pub active_resize: Option<(Window, ResizeEdge)>,
     /// The edge a click would start resizing, or that's being resized.
     pub resize_edge_in_reach: Option<ResizeEdge>,
@@ -210,6 +217,15 @@ impl State {
             .expect("the event loop takes a channel");
         locale1::watch(sender);
         seat.add_pointer();
+        let (summon_sender, receiver) = channel::channel();
+        event_loop
+            .handle()
+            .insert_source(receiver, |event, _, state: &mut Self| {
+                if let channel::Event::Msg(picked) = event {
+                    state.summon_picked(picked);
+                }
+            })
+            .expect("the event loop takes a channel");
 
         let (dmabuf_state, dmabuf_global) = init_dmabuf(&dh, backend.renderer());
         let fade = FadeProgram::compile(backend.renderer()).expect("the fade shader compiles");
@@ -230,12 +246,15 @@ impl State {
             painters: Painters {
                 titlebar: TitlebarPainter::new(),
                 switcher: SwitcherPainter::new(),
-                taskbar: TaskbarPainter::new(),
+                bar: BarPainter::new(),
                 fade,
                 cursor: crate::cursor::Cursor::new(cursor_look),
             },
             switcher: None,
             layouts: Layouts::new(),
+            bar_press: None,
+            summoning: Summoning::default(),
+            summon_sender,
             active_resize: None,
             resize_edge_in_reach: None,
             handles_updated: std::time::Instant::now(),
@@ -479,12 +498,10 @@ impl State {
             return;
         }
         match pressed {
-            (window, TitleButton::Close) => {
-                if let Some(toplevel) = window.toplevel() {
-                    toplevel.send_close();
-                }
+            (window, TitleButton::Close) => self.close_or_dismiss(&window),
+            (window, TitleButton::Minimize) => {
+                self.dismiss(&window);
             }
-            (window, TitleButton::Minimize) => self.remove_from_current_layout(&window),
         }
     }
 
@@ -495,13 +512,12 @@ impl State {
         let window = dialog.as_ref().unwrap_or(window);
         self.raise_window(window, true);
         switcher::note_focused(window);
-        self.note_used_in_layout(window);
         let surface = window.toplevel().map(|t| t.wl_surface().clone());
         self.set_keyboard_focus(surface, serial);
     }
 
-    /// Brings `window` to the front and focuses it, by bringing up a layout that shows it if
-    /// the current one doesn't.
+    /// Brings `window` to the front and focuses it, by bringing up the layout it lives in if
+    /// the current one doesn't show it.
     pub fn show_window(&mut self, window: &Window) {
         self.reveal_window(window);
     }
@@ -598,6 +614,7 @@ impl State {
             self.refit_fullscreen_windows();
             self.rescue_windows();
             self.refit_windows();
+            self.arrange_layout();
         }
     }
 
@@ -720,8 +737,56 @@ impl State {
         self.spawn(command);
     }
 
-    /// Runs `command` as one of custco's clients.
-    pub fn spawn(&self, mut command: Command) {
+    /// Opens the config file's terminal with a layout of its own, rather than as a sub window
+    /// of the layout that's up.
+    pub fn spawn_terminal_layout(&mut self) {
+        self.layouts.ask_for_own_layout();
+        self.spawn_terminal();
+    }
+
+    /// A press on the button of the layout this far along the bar.
+    pub fn press_bar_entry(&mut self, index: usize, with_super: bool) {
+        let entry = self.bar_view().entries.into_iter().nth(index);
+        self.bar_press = entry.map(|entry| BarPress {
+            layout: entry.id,
+            start_x: self.pointer_location().x,
+            dragging: false,
+            with_super,
+        });
+    }
+
+    /// Call when the pointer moves. With the button down on a layout's button in the bar,
+    /// going far enough along the bar drags the layout to where the pointer is in the order.
+    pub fn bar_pointer_moved(&mut self, location: Point<f64, Logical>) {
+        let Some(press) = &mut self.bar_press else {
+            return;
+        };
+        if !press.dragging && (location.x - press.start_x).abs() < bar::DRAG_FROM {
+            return;
+        }
+        press.dragging = true;
+        let layout = press.layout;
+        let geometry = self
+            .output_at(location)
+            .and_then(|output| self.space.output_geometry(output));
+        let Some(geometry) = geometry else {
+            return;
+        };
+        let x = location.x - f64::from(geometry.loc.x);
+        let index = self.bar_view().index_at(geometry.size, x);
+        self.move_layout(layout, index);
+    }
+
+    /// Call when the button comes back up after a press on the bar. A press that didn't drag
+    /// the layout anywhere was a click on it.
+    pub fn release_bar_press(&mut self) {
+        if let Some(press) = self.bar_press.take().filter(|press| !press.dragging) {
+            self.click_layout(press.layout, press.with_super);
+        }
+    }
+
+    /// Sets `command` up to run as one of custco's clients.
+    pub fn as_client(&self, command: &mut Command) {
         command.env("WAYLAND_DISPLAY", &self.socket_name);
 
         // These describe the session custco was started from, not custco's own. The dev shell's
@@ -734,7 +799,11 @@ impl State {
         if self.backend.is_session() {
             command.envs(self.painters.cursor.look().environment());
         }
+    }
 
+    /// Runs `command` as one of custco's clients.
+    pub fn spawn(&self, mut command: Command) {
+        self.as_client(&mut command);
         match command.stdin(Stdio::null()).spawn() {
             Ok(mut child) => {
                 std::thread::spawn(move || child.wait());
@@ -760,6 +829,17 @@ impl State {
         );
         self.spawn(command);
     }
+}
+
+/// A press on a layout's button in the bar, until the mouse button comes back up.
+pub struct BarPress {
+    layout: LayoutId,
+    /// Where the pointer was along the screens when the button went down.
+    start_x: f64,
+    /// Whether the pointer has gone far enough to be dragging the layout along the bar.
+    dragging: bool,
+    /// Whether Win was held, which makes a click summon the layout's primary window.
+    with_super: bool,
 }
 
 fn overlap_area(a: Rectangle<i32, Logical>, b: Rectangle<i32, Logical>) -> i32 {

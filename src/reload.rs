@@ -196,8 +196,8 @@ impl State {
         let Config {
             // Only ever run once, at startup.
             spawn_at_startup: _,
-            // Read each time the binding is pressed.
-            terminal: _,
+            // Read each time the binding is pressed. It also says which windows are terminals.
+            terminal,
             launcher: _,
             brightness_command: _,
             window_margin,
@@ -206,8 +206,10 @@ impl State {
             touchpad,
             mouse,
             devices,
-            // Read as each window appears. Windows already open keep what they got.
-            window_rules: _,
+            // Whether a window is always on top is read as it appears, and windows already
+            // open keep what they got. The sizes windows would like are read as they're
+            // arranged.
+            window_rules,
         } = &self.config;
         let keymap_changed = *xkb != old.keyboard.xkb;
         let pointers_changed =
@@ -215,6 +217,8 @@ impl State {
         // Moves read the margin as they go.
         let margin_changed = *window_margin != old.window_margin;
         let cursor_changed = *cursor != old.cursor;
+        let arrangement_changed =
+            margin_changed || *window_rules != old.window_rules || *terminal != old.terminal;
         let look = Look::new(cursor);
 
         if keymap_changed {
@@ -226,6 +230,9 @@ impl State {
         }
         if margin_changed {
             self.refit_windows();
+        }
+        if arrangement_changed {
+            self.arrange_layout();
         }
         // Clients that ask for cursors by name get the new ones straight away. Those that draw
         // their own keep what they started with, and programs started from now on get the

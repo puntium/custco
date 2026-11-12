@@ -43,6 +43,12 @@ pub fn is_always_on_top(window: &Window) -> bool {
     always_on_top_of(window).0.get()
 }
 
+/// Sets whether `window` is always on top without putting the stack right, for a caller
+/// that's about to.
+pub fn set_on_top_quietly(window: &Window, on: bool) {
+    always_on_top_of(window).0.set(on);
+}
+
 impl State {
     /// Sets whether `window` stays above the windows that aren't always on top. It keeps its
     /// place among the other windows of the tier it joins: turned off, it's above every other

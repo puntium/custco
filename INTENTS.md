@@ -109,17 +109,28 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 ### Layouts
 
-- A prototype of a workspace system that has 'layouts' in place of traditional workspaces. Every window is technically in every layout, but in most layouts most windows aren't visible. A window can have different visibility and positioning in each layout.
+- A workspace system that has 'layouts' in place of traditional workspaces. The first prototype's model, with a task bar listing every window, was lived with for a day and doesn't work. The model below replaces it, and moves towards more automated window layout.
+- Each app, except for terminals, gets its own layout when it's launched. That layout is the window's primary layout.
+- In its layout the window is sized automatically, from a preferred size setting for that window in the config file. If the screen it's on is too small for that, the window is maximized automatically. Otherwise it's placed in the centre of the screen, as close as possible to its target setting.
+- Layouts are per window, not per app: every top-level window gets its own layout.
+- For now, layout is strictly automatic, as something to try: the arrangement of a layout's windows isn't a starting point that manual moves then override.
+- When a layout's primary window closes while other windows remain in it, one of them is promoted to primary. Fine for now.
+- Super+1 to 9 call up the first nine layouts. The rest are reached by click and Super+Tab, and reordering decides which ones have numbers.
+- Windows from other layouts can be "summoned" into the current one, for when the user needs a side by side. A summoned window still lives in its own dedicated layout too.
+- Super+S brings up a type-ahead for summoning a window. Super+clicking an entry in the layout list summons too.
+- Terminals are a special case, optimized around Ghostty for now. Starting a terminal with Super+Enter in a non-terminal app's layout doesn't create a new layout for it, for now: the terminal's window is added to the current layout, and the windows are rearranged automatically. Terminals are treated as "sub" windows, which tend to get a smaller allocated size and placement.
+- Super+Shift+Enter creates a new layout where a terminal can be the primary app.
+- Closing a window in a layout that isn't its primary one shouldn't kill it, since it also lives in another layout. Closing a window in its primary layout actually closes the app's window. The user doesn't know whether this is possible, or how it interacts with apps that draw their own title bar, where the question is whether the close click can be intercepted.
 - Switching layouts makes the windows that aren't in the target layout disappear and the windows that are in it appear, and windows that were already visible move to their place in the target layout, animated.
 - Super+1, 2, 3 and so on switch layouts. Super+Tab switches layouts in most-recently-used order.
-- For now there's a task bar at the bottom, with a way of showing all the windows that prioritizes the ones visible in the current layout.
-- When switching layouts, the reordering of the task bar's buttons is animated. Buttons that are moving fly in front of the ones staying where they are, not behind them.
-- The task bar shows 4 layouts to start with, not 9, and has a + button that creates a new one.
-- The task bar's buttons have slightly less padding and slightly thinner borders than the first version's, and more padding around the icon.
-- Clicking a task bar entry for a window visible in the current layout raises and focuses it. Clicking an entry for a window that isn't in the current layout switches to the layout where that window was most recently used.
-- Super+clicking a task bar entry for a window visible in the current layout removes it from the layout, which records it as hidden there. Super+clicking an entry for a window that isn't in the current layout makes it visible in the current layout, instead of switching to a layout where it's visible.
-- A window opens in the layout that was up when its command was started, not the one that's up by the time the window appears. This is for commands run from a terminal that take a while to show a window, after the user has switched to another layout.
-- The prototype runs nested, for the user to mess around with.
+- A window opens in the layout that was up when its command was started, not the one that's up by the time the window appears. This is for commands run from a terminal that take a while to show a window, after the user has switched to another layout. (Asked for under the first prototype's model.)
+
+### Layout list
+
+- In place of the task bar at the bottom, there's a list of layouts. Each entry shows the layout's number and its primary app, and something like a "(+1)" when other windows have been summoned into that app's layout.
+- The list adapts to screen real estate. On a large 5K or 6K display, where the main windows likely won't fill the screen, it can be double height with large icons. On a 13 inch laptop screen it needs to be smaller.
+- From the list the user can click to the right app, and can easily see which Super+number combo calls that app up.
+- The entries can be reordered by dragging them, which changes their number assignments.
 
 ### Dialogs and their parents
 
@@ -359,3 +370,11 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for a split divider in the Alt+Tab popover between the current layout's windows and the others.
 - Reported that a command launched from a terminal in one layout, when it takes a while to show a window, has its window added to whichever layout is up by then. Asked for the window to be shown in the layout that was up when the command was started.
 - Reported that copying a password from 1Password doesn't work, and asked for the data-control protocols it needs to be implemented.
+
+### 2026-11-12
+
+- After living with the layouts prototype for a day, said the task bar and layout implementation doesn't work, and set out a new model aimed at more automated window layout. Each app except terminals gets its own layout when launched, where its window is sized from a preferred size setting in the config file: maximized if the screen is too small, otherwise centred as close to the target as possible. Windows can be summoned from other layouts into the current one for a side by side, while still living in their own layout.
+- Replaced the task bar at the bottom with a list of layouts, each showing its number, its primary app and something like "(+1)" for summoned windows. It adapts to the screen, double height with large icons on a 5K or 6K display and smaller on a 13 inch laptop; entries can be clicked, show which Super+number calls them up, and can be reordered, which renumbers them. This replaces the task bar intents from 2026-11-11: the list of all windows with the current layout's first, the animated reordering of its buttons, the 4 layouts to start with and the + button, the button padding and borders, and what clicking and Super+clicking an entry does.
+- Made terminals a special case, optimized around Ghostty for now: Super+Enter in a non-terminal app's layout adds the terminal to the current layout as a smaller "sub" window, with the windows rearranged automatically, rather than creating a layout for it. Asked for Super+Shift+Enter to create a new layout where a terminal can be the primary app.
+- Said that closing a window outside its primary layout shouldn't kill it, and that closing it in its primary layout should really close it, without knowing whether that's possible or how it works with apps that draw their own title bar.
+- Settled the open questions on the new model: layouts are per window; when a primary closes with other windows left in its layout, promoting one of them is fine for now; Super+1 to 9 for the first nine layouts, with the rest by click and Super+Tab; strictly automatic layout to try for now, rather than manual moves sticking; summoning through a Super+S type-ahead and through Super+click on the layout list; and reordering the list by dragging.

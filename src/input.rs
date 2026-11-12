@@ -21,6 +21,7 @@ use smithay::{
 };
 
 use crate::{
+    bar::BarPart,
     brightness,
     config::DeviceId,
     grabs::BTN_LEFT,
@@ -42,6 +43,10 @@ enum Action {
     /// A key that means nothing while the switcher is up, and shouldn't reach the client.
     Swallow,
     OpenTerminal,
+    /// Win+Shift+Enter: a terminal with a layout of its own.
+    OpenTerminalLayout,
+    /// Win+S: the list of windows to summon.
+    Summon,
     OpenLauncher,
     Snap(Direction),
     /// Win+1 and so on.
@@ -88,6 +93,11 @@ fn brightness_key_change(keysym: u32) -> Option<i32> {
 /// Whether `modifiers` are Win on its own, the modifier for custco's own shortcuts.
 fn win_alone(modifiers: &ModifiersState) -> bool {
     modifiers.logo && !modifiers.shift && !modifiers.ctrl && !modifiers.alt
+}
+
+/// Whether `modifiers` are Win and Shift and nothing else.
+fn win_shift(modifiers: &ModifiersState) -> bool {
+    modifiers.logo && modifiers.shift && !modifiers.ctrl && !modifiers.alt
 }
 
 /// Whether `modifiers` are the ones that move windows.
@@ -369,6 +379,12 @@ impl State {
                 if win_alone(modifiers) && sym == keysyms::KEY_Return {
                     return FilterResult::Intercept(Action::OpenTerminal);
                 }
+                if win_shift(modifiers) && sym == keysyms::KEY_Return {
+                    return FilterResult::Intercept(Action::OpenTerminalLayout);
+                }
+                if win_alone(modifiers) && sym == keysyms::KEY_s {
+                    return FilterResult::Intercept(Action::Summon);
+                }
                 if win_alone(modifiers) && sym == keysyms::KEY_space {
                     return FilterResult::Intercept(Action::OpenLauncher);
                 }
@@ -414,6 +430,8 @@ impl State {
             Some(Action::CancelSwitch) => self.cancel_switch(),
             Some(Action::Swallow) => {}
             Some(Action::OpenTerminal) => self.spawn_terminal(),
+            Some(Action::OpenTerminalLayout) => self.spawn_terminal_layout(),
+            Some(Action::Summon) => self.open_summon_picker(),
             Some(Action::OpenLauncher) => self.spawn_launcher(),
             Some(Action::Snap(direction)) => self.snap_focused_window(direction),
             Some(Action::GoToLayout(layout)) => self.go_to_layout(layout),
@@ -446,6 +464,7 @@ impl State {
         if let Some(target) = self.constrain_pointer(current, current + event.delta()) {
             self.move_pointer(target, event.time_msec());
             self.switcher_pointer_moved(target);
+            self.bar_pointer_moved(target);
         }
     }
 
@@ -485,6 +504,7 @@ impl State {
         let pos = clamp_to(pos, geometry);
         self.move_pointer(pos, event.time_msec());
         self.switcher_pointer_moved(pos);
+        self.bar_pointer_moved(pos);
     }
 
     fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
@@ -500,6 +520,9 @@ impl State {
         if state == ButtonState::Released {
             if let Some(index) = self.swallowed_buttons.iter().position(|b| *b == button) {
                 self.swallowed_buttons.swap_remove(index);
+                if button == BTN_LEFT {
+                    self.release_bar_press();
+                }
                 return;
             }
         }
@@ -520,12 +543,12 @@ impl State {
                     self.swallowed_buttons.push(button);
                     return;
                 }
-                // So is a click on the task bar. With Win held it changes what the layout
-                // shows.
-                Some(Under::Taskbar(part)) => {
-                    if button == BTN_LEFT {
+                // So is a press on the bar. What it does waits for the button to come back
+                // up, since it may be the start of dragging a layout along the bar.
+                Some(Under::Bar(part)) => {
+                    if let (BTN_LEFT, BarPart::Entry(index)) = (button, part) {
                         let with_super = self.win_held();
-                        self.click_taskbar(part, with_super);
+                        self.press_bar_entry(index, with_super);
                     }
                     self.swallowed_buttons.push(button);
                     return;
@@ -541,7 +564,9 @@ impl State {
                         (Some(Zone::Button(pressed)), _) => {
                             match pressed {
                                 HoverButton::OnTop => self.toggle_always_on_top(&window),
-                                HoverButton::Minimize => self.remove_from_current_layout(&window),
+                                HoverButton::Minimize => {
+                                    self.dismiss(&window);
+                                }
                             }
                             self.swallowed_buttons.push(button);
                             return;

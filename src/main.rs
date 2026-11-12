@@ -1,5 +1,7 @@
 mod accel;
+mod arrange;
 mod backend;
+mod bar;
 mod brightness;
 mod capture;
 mod config;
@@ -30,9 +32,9 @@ mod snap;
 mod squeeze;
 mod stack;
 mod state;
+mod summon;
 mod super_hover;
 mod switcher;
-mod taskbar;
 mod titlebar;
 mod toplevels;
 mod transition;

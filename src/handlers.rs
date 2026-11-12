@@ -134,15 +134,14 @@ impl CompositorHandler for State {
         if let Some(window) = self.window_for_surface(surface) {
             let toplevel = window.toplevel().filter(|t| !t.is_initial_configure_sent());
             if let Some(toplevel) = toplevel {
-                // The client picks the window's size, and this says what fits on the screen
-                // the window is opening on.
-                let location = self
-                    .space
-                    .element_location(&window)
-                    .or_else(|| self.hidden_location(&window));
-                if let Some(location) = location {
-                    self.set_bounds(&window, self.usable_area_at(location.to_f64()));
-                }
+                // By now the client has said what the window is, which decides the layout it
+                // goes in and with that the size it's asked to be.
+                self.admit_window(&window);
+                // For a window whose size is left to its client, this says what fits on the
+                // screen it's opening on.
+                let location = self.space.element_location(&window);
+                let location = location.map_or_else(|| self.pointer_location(), |l| l.to_f64());
+                self.set_bounds(&window, self.usable_area_at(location));
                 toplevel.send_configure();
             }
         }
@@ -266,9 +265,7 @@ impl XdgShellHandler for State {
             .is_some_and(|data| !data.has_had_a_window.swap(true, Ordering::Relaxed));
         let window = Window::new_wayland_window(surface);
         titlebar::remember_process(&window, pid);
-        let layout = self.layout_for_new_window(pid, first);
-        let location = self.next_window_location();
-        self.open_in_layout(&window, layout, location);
+        self.track_window(&window, pid, first);
         self.list_window(&window);
     }
 
@@ -281,6 +278,8 @@ impl XdgShellHandler for State {
     fn title_changed(&mut self, surface: ToplevelSurface) {
         if let Some(window) = self.window_for_surface(surface.wl_surface()) {
             self.relist_window(&window);
+            // A window rule may give the window another size to be under its new title.
+            self.arrange_layout();
         }
     }
 
@@ -295,6 +294,7 @@ impl XdgShellHandler for State {
                 title,
                 "a window set its app ID"
             );
+            self.arrange_layout();
         }
     }
 
@@ -404,11 +404,12 @@ impl XdgShellHandler for State {
         }
     }
 
-    /// Minimizing takes the window out of the current layout, as the minimize button in
-    /// custco's own title bars does. The task bar brings it back.
+    /// Minimizing sends a window that was summoned into the current layout back to its own,
+    /// as the minimize button in custco's own title bars does. A window in the layout it
+    /// lives in stays.
     fn minimize_request(&mut self, surface: ToplevelSurface) {
         if let Some(window) = self.window_for_surface(surface.wl_surface()) {
-            self.remove_from_current_layout(&window);
+            self.dismiss(&window);
         }
     }
 
@@ -481,14 +482,17 @@ impl XdgDialogHandler for State {}
 impl XdgDecorationHandler for State {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
         set_decoration_mode(&toplevel, DecorationMode::ServerSide);
+        self.arrange_layout();
     }
 
     fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
         set_decoration_mode(&toplevel, mode);
+        self.arrange_layout();
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
         set_decoration_mode(&toplevel, DecorationMode::ServerSide);
+        self.arrange_layout();
     }
 }
 
@@ -510,6 +514,7 @@ impl KdeDecorationHandler for State {
 
     fn new_decoration(&mut self, surface: &WlSurface, _decoration: &OrgKdeKwinServerDecoration) {
         titlebar::set_kde_server_side(surface, true);
+        self.arrange_layout();
     }
 
     fn request_mode(
@@ -521,11 +526,13 @@ impl KdeDecorationHandler for State {
         if let WEnum::Value(mode) = mode {
             titlebar::set_kde_server_side(surface, mode == KdeMode::Server);
             decoration.mode(mode);
+            self.arrange_layout();
         }
     }
 
     fn release(&mut self, _decoration: &OrgKdeKwinServerDecoration, surface: &WlSurface) {
         titlebar::set_kde_server_side(surface, false);
+        self.arrange_layout();
     }
 }
 

@@ -37,6 +37,7 @@ use smithay::{
 };
 
 use crate::{
+    bar::{BarPainter, BarView},
     config::Config,
     cursor::Cursor,
     fade::{self, FadeProgram, Faded},
@@ -46,7 +47,6 @@ use crate::{
     state::State,
     super_hover::{self, HoverButton, Zone},
     switcher::{SwitcherPainter, SwitcherView},
-    taskbar::{TaskbarPainter, TaskbarView},
     titlebar::{self, ButtonLook, Look, TitleButton, TitlebarPainter},
     transition,
 };
@@ -69,7 +69,7 @@ render_elements! {
 pub struct Painters {
     pub titlebar: TitlebarPainter,
     pub switcher: SwitcherPainter,
-    pub taskbar: TaskbarPainter,
+    pub bar: BarPainter,
     pub fade: FadeProgram,
     pub cursor: Cursor,
 }
@@ -148,8 +148,8 @@ pub struct Marks {
     fades: Vec<(Window, f32)>,
     /// The window switcher, while it's up.
     switcher: Option<SwitcherView>,
-    /// What the task bar shows.
-    taskbar: TaskbarView,
+    /// What the bar shows.
+    bar: BarView,
     /// How opaque each window is, leaving out the ones that fully are, which is all of them
     /// but the ones fading in as their layout comes up.
     opacities: Vec<(Window, f32)>,
@@ -191,7 +191,7 @@ impl State {
                 .elements()
                 .any(|window| fade::is_fading(window, now) || transition::is_running(window))
             || self.layouts_animating(now)
-            || self.painters.taskbar.is_moving(now)
+            || self.painters.bar.is_moving(now)
             || self.painters.cursor.is_animated(&cursor, scale)
     }
 
@@ -205,7 +205,7 @@ impl State {
             config_notice: self.config_notice_showing(),
             fades: self.window_fades(Instant::now()),
             switcher: self.switcher_view(),
-            taskbar: self.taskbar_view(),
+            bar: self.bar_view(),
             opacities: self.window_opacities(Instant::now()),
             leaving: self.leaving_windows(Instant::now()),
             time: self.start_time.elapsed(),
@@ -353,12 +353,10 @@ pub fn scene_elements(
     }
     elements.extend(layer_elements(renderer, output, &[Layer::Overlay], scale));
     // Painted here, while the painters are free, to go in under the top layer.
-    let taskbar = geometry.map_or_else(Vec::new, |geometry| {
-        let Painters {
-            titlebar, taskbar, ..
-        } = &mut *painters;
-        let (view, now) = (&marks.taskbar, Instant::now());
-        taskbar.elements(renderer, titlebar, view, geometry.size, scale, now)
+    let bar = geometry.map_or_else(Vec::new, |geometry| {
+        let Painters { titlebar, bar, .. } = &mut *painters;
+        let (view, now) = (&marks.bar, Instant::now());
+        bar.elements(renderer, titlebar, view, geometry.size, scale, now)
     });
     let origin = geometry.map_or_else(Point::default, |geometry| geometry.loc);
     let output_size = geometry.map(|geometry| geometry.size);
@@ -523,7 +521,7 @@ pub fn scene_elements(
         }
     }
     elements.extend(layer_elements(renderer, output, &[Layer::Top], scale));
-    elements.extend(taskbar);
+    elements.extend(bar);
     // The windows of the layout that went fade out over the one that came.
     for (window, location, alpha) in marks.leaving.iter().rev() {
         push_window(&mut elements, renderer, window, *location, *alpha);

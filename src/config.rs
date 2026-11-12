@@ -124,14 +124,18 @@ impl Config {
             if let Some(always_on_top) = rule.always_on_top {
                 properties.always_on_top = always_on_top;
             }
+            if rule.preferred_size.is_some() {
+                properties.preferred_size = rule.preferred_size;
+            }
         }
         properties
     }
 }
 
 /// A rule for the windows it matches, from a node in the `window-rules` block like
-/// `window title="^Picture in picture$" command="chrome" { always-on-top; }`. A window matches
-/// when every pattern the rule gives matches it.
+/// `window title="^Picture in picture$" command="chrome" { always-on-top; }` or
+/// `window title="." app-id="^firefox$" { preferred-size 1600 1000; }`. A window matches when
+/// every pattern the rule gives matches it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowRule {
     pub title: Pattern,
@@ -141,6 +145,9 @@ pub struct WindowRule {
     pub command: Option<Pattern>,
     /// Whether the window is always on top, when the rule says either way.
     pub always_on_top: Option<bool>,
+    /// How wide and tall the window would like to be in a layout, title bar included, in
+    /// logical pixels, when the rule says.
+    pub preferred_size: Option<(i32, i32)>,
 }
 
 impl WindowRule {
@@ -171,6 +178,9 @@ pub struct WindowNames<'a> {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct WindowProperties {
     pub always_on_top: bool,
+    /// The size the window would like to be in a layout, title bar included, if any rule
+    /// gives one.
+    pub preferred_size: Option<(i32, i32)>,
 }
 
 /// A regular expression from the config file, in the `regex` crate's syntax. As in niri, it
@@ -690,10 +700,12 @@ fn window_rule(
     )?;
 
     let mut always_on_top = None;
+    let mut preferred_size = None;
     for setting in node.children().map_or(&[][..], |block| block.nodes()) {
         let line = line_of(text, setting.span().offset());
         let result = match setting.name().value() {
             "always-on-top" => flag(setting).map(|on| always_on_top = Some(on)),
+            "preferred-size" => size(setting).map(|size| preferred_size = Some(size)),
             name => Err(format!(
                 "custco doesn't know `window-rules {{ window {{ {name} }} }}`"
             )),
@@ -707,7 +719,38 @@ fn window_rule(
         app_id,
         command,
         always_on_top,
+        preferred_size,
     })
+}
+
+/// A setting that takes a width and a height in logical pixels, like
+/// `preferred-size 1400 900`.
+fn size(node: &KdlNode) -> Result<(i32, i32), String> {
+    let name = node.name().value();
+    if node.children().is_some() {
+        return Err(format!("`{name}` doesn't take a block"));
+    }
+    let pixels = |entry: &kdl::KdlEntry| {
+        let whole = entry
+            .value()
+            .as_integer()
+            .filter(|_| entry.name().is_none());
+        whole
+            .and_then(|pixels| i32::try_from(pixels).ok())
+            .filter(|pixels| *pixels > 0)
+            .ok_or_else(|| {
+                format!(
+                    "`{name}` takes a width and a height in whole pixels, each more than 0, \
+                     and `{entry}` isn't one"
+                )
+            })
+    };
+    match node.entries() {
+        [width, height] => Ok((pixels(width)?, pixels(height)?)),
+        _ => Err(format!(
+            "`{name}` takes a width and a height, like `{name} 1400 900`"
+        )),
+    }
 }
 
 /// The regular expression given as `name="..."`.
@@ -1955,6 +1998,49 @@ mod tests {
                 Some(13),
                 Some(15)
             ]
+        );
+    }
+
+    #[test]
+    fn a_window_rule_can_give_the_size_a_window_would_like() {
+        let config = ok(r#"
+            window-rules {
+                window title="." app-id="^firefox$" {
+                    preferred-size 1600 1000
+                }
+                window title="^Library$" app-id="^firefox$" {
+                    preferred-size 900 600
+                }
+            }
+            "#);
+        let size = |title, app_id| {
+            config
+                .window_properties(&names(title, app_id, ""))
+                .preferred_size
+        };
+        assert_eq!(size("Inbox", "firefox"), Some((1600, 1000)));
+        // A later rule's size replaces an earlier one's.
+        assert_eq!(size("Library", "firefox"), Some((900, 600)));
+        assert_eq!(size("Inbox", "mpv"), None);
+    }
+
+    #[test]
+    fn a_bad_preferred_size_turns_the_file_down() {
+        assert_eq!(
+            lines(
+                "window-rules {\n\
+                 \x20   window title=\"a\" {\n\
+                 \x20       preferred-size 1400\n\
+                 \x20       preferred-size 1400 0\n\
+                 \x20       preferred-size 1400.5 900\n\
+                 \x20       preferred-size \"big\" 900\n\
+                 \x20       preferred-size width=1400 900\n\
+                 \x20       preferred-size 1400 900 { }\n\
+                 \x20       preferred-size 1400 900\n\
+                 \x20   }\n\
+                 }\n",
+            ),
+            [Some(3), Some(4), Some(5), Some(6), Some(7), Some(8)]
         );
     }
 

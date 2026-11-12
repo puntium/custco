@@ -128,8 +128,7 @@ type WindowSnap = RefCell<Option<Snapped>>;
 /// A window's snap, set aside while it's fullscreen, to go back to afterwards.
 pub struct SetAside(Option<Snapped>);
 
-/// Where a window is and how it's snapped, for a layout to keep while the window is somewhere
-/// else, and to put it back by.
+/// Where a window is and how it's snapped.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Kept {
     /// The window's geometry, title bar left out.
@@ -236,9 +235,9 @@ impl State {
         }
     }
 
-    /// Where `window` is and how it's snapped, to put it back by later. Nothing for a window
-    /// that's off screen, or fullscreen, which isn't a place a window is kept in.
-    pub fn kept(&self, window: &Window) -> Option<Kept> {
+    /// Where `window` is and how it's snapped. Nothing for a window that's off screen, or
+    /// fullscreen, which isn't a place a window is kept in.
+    fn kept(&self, window: &Window) -> Option<Kept> {
         if fullscreen::is_fullscreen(window) {
             return None;
         }
@@ -255,21 +254,24 @@ impl State {
         })
     }
 
-    /// Puts `window` where `kept` has it, snapped the same way, on screen if it wasn't. A
-    /// snapped place is worked out afresh, for the screen as it is now. Returns where the
-    /// window went and the configure asking for its size, as `glide` wants them.
-    pub fn put_back(
+    /// Puts `window` at `target`, title bar left out, as a window that isn't snapped, on
+    /// screen if it wasn't. Returns where it went and the configure asking for its size, as
+    /// `glide` wants them.
+    pub fn put_at(
         &mut self,
         window: &Window,
-        kept: Kept,
+        target: Rectangle<i32, Logical>,
     ) -> (Rectangle<i32, Logical>, Option<Serial>) {
-        *snap_of(window).borrow_mut() = kept.snapped;
-        let center = kept.rect.loc + kept.rect.size.downscale(2).to_point();
-        let area = self.usable_area_at(center.to_f64());
-        let place = kept.snapped.map(|snapped| snapped.place);
-        let target = self.target_in(window, place, kept.rect, area);
-        let maximized = place == Some(Place::Maximized);
-        (target, self.place_window(window, target, maximized))
+        *snap_of(window).borrow_mut() = None;
+        (target, self.place_window(window, target, false))
+    }
+
+    /// Whether `window` is at `target`, title bar left out, or on its way to being, and isn't
+    /// snapped.
+    pub fn is_at(&self, window: &Window, target: Rectangle<i32, Logical>) -> bool {
+        self.kept(window).is_some_and(|kept| {
+            kept.snapped.is_none() && kept.rect == target && !is_shown_maximized(window)
+        })
     }
 
     /// Puts every snapped and maximized window back in its place, for when the margin
@@ -352,6 +354,13 @@ impl State {
 /// Whether `window` is snapped anywhere, maximized included.
 pub fn is_snapped(window: &Window) -> bool {
     snap_of(window).borrow().is_some()
+}
+
+/// Whether `window`'s client has been told it's maximized.
+fn is_shown_maximized(window: &Window) -> bool {
+    window.toplevel().is_some_and(|toplevel| {
+        toplevel.with_pending_state(|state| state.states.contains(xdg_toplevel::State::Maximized))
+    })
 }
 
 /// Whether `window` is maximized.
