@@ -8,10 +8,10 @@ use smithay::{
         allocator::dmabuf::Dmabuf,
         renderer::{utils::on_commit_buffer_handler, ImportDma},
     },
-    delegate_compositor, delegate_cursor_shape, delegate_data_device, delegate_dmabuf,
-    delegate_idle_inhibit, delegate_idle_notify, delegate_kde_decoration,
-    delegate_keyboard_shortcuts_inhibit, delegate_layer_shell, delegate_output,
-    delegate_pointer_gestures, delegate_presentation, delegate_seat, delegate_shm,
+    delegate_compositor, delegate_cursor_shape, delegate_data_control, delegate_data_device,
+    delegate_dmabuf, delegate_ext_data_control, delegate_idle_inhibit, delegate_idle_notify,
+    delegate_kde_decoration, delegate_keyboard_shortcuts_inhibit, delegate_layer_shell,
+    delegate_output, delegate_pointer_gestures, delegate_presentation, delegate_seat, delegate_shm,
     delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_dialog,
     delegate_xdg_shell,
     desktop::{
@@ -61,7 +61,7 @@ use smithay::{
                 set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
                 ServerDndGrabHandler,
             },
-            SelectionHandler,
+            ext_data_control, wlr_data_control, SelectionHandler,
         },
         shell::{
             kde::decoration::{KdeDecorationHandler, KdeDecorationState},
@@ -225,6 +225,22 @@ impl SelectionHandler for State {
 impl DataDeviceHandler for State {
     fn data_device_state(&self) -> &DataDeviceState {
         &self.data_device_state
+    }
+}
+
+// Data control lets a client read and set the clipboard without having a focused window, which
+// is how clipboard managers and password managers (1Password, `wl-copy`) work. There are two
+// protocols for it, the standard one and the wlroots one it grew out of, and apps vary in which
+// they speak.
+impl ext_data_control::DataControlHandler for State {
+    fn data_control_state(&self) -> &ext_data_control::DataControlState {
+        &self.ext_data_control_state
+    }
+}
+
+impl wlr_data_control::DataControlHandler for State {
+    fn data_control_state(&self) -> &wlr_data_control::DataControlState {
+        &self.wlr_data_control_state
     }
 }
 
@@ -798,8 +814,10 @@ fn click_grab_start_data(
 
 delegate_compositor!(State);
 delegate_cursor_shape!(State);
+delegate_data_control!(State);
 delegate_data_device!(State);
 delegate_dmabuf!(State);
+delegate_ext_data_control!(State);
 delegate_idle_inhibit!(State);
 delegate_idle_notify!(State);
 delegate_kde_decoration!(State);

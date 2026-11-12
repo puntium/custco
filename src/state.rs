@@ -37,7 +37,7 @@ use smithay::{
         output::OutputManagerState,
         pointer_gestures::PointerGesturesState,
         presentation::PresentationState,
-        selection::data_device::DataDeviceState,
+        selection::{data_device::DataDeviceState, ext_data_control, wlr_data_control},
         shell::{
             kde::decoration::KdeDecorationState,
             wlr_layer::WlrLayerShellState,
@@ -152,6 +152,8 @@ pub struct State {
     pub shm_state: ShmState,
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
+    pub ext_data_control_state: ext_data_control::DataControlState,
+    pub wlr_data_control_state: wlr_data_control::DataControlState,
     pub dmabuf_state: DmabufState,
     pub foreign_toplevel_list_state: ForeignToplevelListState,
     pub kde_decoration_state: KdeDecorationState,
@@ -268,6 +270,17 @@ impl State {
             shm_state: ShmState::new::<Self>(&dh, vec![]),
             seat_state,
             data_device_state: DataDeviceState::new::<Self>(&dh),
+            // Open to every client. There's no primary selection for them to control yet.
+            ext_data_control_state: ext_data_control::DataControlState::new::<Self, _>(
+                &dh,
+                None,
+                |_| true,
+            ),
+            wlr_data_control_state: wlr_data_control::DataControlState::new::<Self, _>(
+                &dh,
+                None,
+                |_| true,
+            ),
             dmabuf_state,
             foreign_toplevel_list_state: ForeignToplevelListState::new::<Self>(&dh),
             kde_decoration_state: KdeDecorationState::new::<Self>(&dh, KdeDecorationMode::Server),
