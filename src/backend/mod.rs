@@ -142,6 +142,8 @@ pub struct Marks {
     super_hover: Option<(Window, Zone)>,
     /// Whether to show the prompt to press Ctrl+Alt+Backspace again to quit.
     quit_prompt: bool,
+    /// The window to show the size of, because it's being resized or just was.
+    showing_size: Option<Window>,
     /// What to say about the config file.
     config_notice: Option<ConfigNotice>,
     /// How faded each window is, leaving out the ones that aren't.
@@ -179,6 +181,7 @@ impl State {
         let scale = output.current_scale().fractional_scale();
         self.config_notice.is_some()
             || self.quit_requested.is_some()
+            || self.resize_ended.is_some()
             || self.switcher.is_some()
             || self.handles_moving
             || self
@@ -202,6 +205,7 @@ impl State {
             title_button: self.title_button_look(),
             super_hover: self.super_hover(),
             quit_prompt: self.quit_prompt_showing(),
+            showing_size: self.window_showing_size(),
             config_notice: self.config_notice_showing(),
             fades: self.window_fades(Instant::now()),
             switcher: self.switcher_view(),
@@ -330,6 +334,27 @@ pub fn scene_elements(
         {
             Ok(element) => elements.push(element.into()),
             Err(error) => tracing::error!(?error, "failed to draw the quit prompt"),
+        }
+    }
+    let sized = marks.showing_size.as_ref().and_then(|window| {
+        let location = space.element_location(window)?;
+        let titlebar = titlebar::height(window);
+        let size = window.geometry().size;
+        let frame = Rectangle::new(
+            (location.x, location.y - titlebar).into(),
+            (size.w, size.h + titlebar).into(),
+        );
+        // Where it is on this output, if it's on it at all.
+        let origin = geometry.filter(|geometry| geometry.overlaps(frame))?.loc;
+        Some(Rectangle::new(frame.loc - origin, frame.size))
+    });
+    if let Some(frame) = sized {
+        match painters
+            .titlebar
+            .resize_size_element(renderer, frame, scale)
+        {
+            Ok(element) => elements.push(element.into()),
+            Err(error) => tracing::error!(?error, "failed to draw a window's size"),
         }
     }
     if let Some(notice) = &marks.config_notice {

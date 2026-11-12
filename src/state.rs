@@ -119,6 +119,8 @@ pub struct State {
     /// Where a list of windows to summon sends what was picked from it.
     pub summon_sender: channel::Sender<crate::summon::Picked>,
     pub active_resize: Option<(Window, ResizeEdge)>,
+    /// The window whose resize last ended, and when, for its size to stay up a moment.
+    pub resize_ended: Option<(Window, std::time::Instant)>,
     /// The edge a click would start resizing, or that's being resized.
     pub resize_edge_in_reach: Option<ResizeEdge>,
     pub handles_updated: std::time::Instant,
@@ -256,6 +258,7 @@ impl State {
             summoning: Summoning::default(),
             summon_sender,
             active_resize: None,
+            resize_ended: None,
             resize_edge_in_reach: None,
             handles_updated: std::time::Instant::now(),
             handles_moving: false,

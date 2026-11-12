@@ -64,6 +64,8 @@ pub(crate) const fn rgb(hex: u32) -> Rgb {
 pub(crate) const INK: Rgb = rgb(0x0d0d0d);
 /// A window that scrolling would move right now.
 const SCROLL_MOVABLE: Rgb = rgb(0xff7a1a);
+/// The least room the size of a window being resized is given, however narrow the window.
+const RESIZE_SIZE_MIN_WIDTH: i32 = 160;
 /// Bar colours, picked by app. None of them is close to the scroll orange.
 const PALETTE: [Rgb; 8] = [
     rgb(0xc4b5ff),
@@ -271,6 +273,8 @@ pub struct TitlebarPainter {
     quit_prompt: Option<Slab>,
     /// The notice about the config file, as last painted.
     config_notice: Option<Slab>,
+    /// The size of the window being resized, as last painted.
+    resize_size: Option<Slab>,
 }
 
 /// A line of text on a slab of colour outlined in black, like the quit prompt.
@@ -295,6 +299,7 @@ struct SlabLook {
 enum SlabSlot {
     QuitPrompt,
     ConfigNotice,
+    ResizeSize,
 }
 
 /// Text, weight, size and tracking.
@@ -313,6 +318,7 @@ impl TitlebarPainter {
             slashes: HashMap::new(),
             quit_prompt: None,
             config_notice: None,
+            resize_size: None,
         }
     }
 
@@ -409,11 +415,36 @@ impl TitlebarPainter {
         slab_element(renderer, location, &buffer, scale)
     }
 
+    /// How big a window being resized is, in the middle of its `frame`, which is its area
+    /// with its title bar. It's the frame's size in logical pixels, which is what a window
+    /// rule's `preferred-size` takes.
+    pub fn resize_size_element(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        frame: Rectangle<i32, Logical>,
+        scale: f64,
+    ) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
+        let look = SlabLook {
+            text: format!("{} × {}", frame.size.w, frame.size.h),
+            color: SCROLL_MOVABLE.map(f32::to_bits),
+            buffer_scale: scale.ceil() as i32,
+            max_width: frame.size.w.max(RESIZE_SIZE_MIN_WIDTH),
+        };
+        let (size, buffer) = self.slab(SlabSlot::ResizeSize, look);
+        let location = frame.loc
+            + Point::<i32, Logical>::from((
+                (frame.size.w - size.w) / 2,
+                (frame.size.h - size.h) / 2,
+            ));
+        slab_element(renderer, location, &buffer, scale)
+    }
+
     /// The slab in `slot`, painted again only if it has to look different.
     fn slab(&mut self, slot: SlabSlot, look: SlabLook) -> (Size<i32, Logical>, MemoryRenderBuffer) {
         let cached = match slot {
             SlabSlot::QuitPrompt => &self.quit_prompt,
             SlabSlot::ConfigNotice => &self.config_notice,
+            SlabSlot::ResizeSize => &self.resize_size,
         };
         if let Some(slab) = cached.as_ref().filter(|slab| slab.look == look) {
             return (slab.size, slab.buffer.clone());
@@ -422,6 +453,7 @@ impl TitlebarPainter {
         let cached = match slot {
             SlabSlot::QuitPrompt => &mut self.quit_prompt,
             SlabSlot::ConfigNotice => &mut self.config_notice,
+            SlabSlot::ResizeSize => &mut self.resize_size,
         };
         *cached = Some(Slab {
             look,

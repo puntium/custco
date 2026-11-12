@@ -1,9 +1,12 @@
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     desktop::Window,
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::{self, ResizeEdge},
-    utils::{Logical, Point, Serial, Size},
+    utils::{IsAlive, Logical, Point, Serial, Size},
     wayland::{
         compositor::with_states,
         shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData},
@@ -14,6 +17,8 @@ use crate::{fullscreen, state::State, titlebar};
 
 /// Smallest size for windows that don't ask for one, so a title bar always has room.
 const MIN_SIZE: (i32, i32) = (96, 48);
+/// How long a window's size stays up after it's been resized, to be read.
+const SIZE_LINGERS: Duration = Duration::from_secs(3);
 
 pub fn touches_left(edge: ResizeEdge) -> bool {
     matches!(
@@ -178,8 +183,24 @@ impl State {
         })
     }
 
+    /// The window to show the size of: the one being resized, or the one that just was.
+    pub fn window_showing_size(&mut self) -> Option<Window> {
+        if let Some((window, _)) = &self.active_resize {
+            return Some(window.clone());
+        }
+        let lingering = self
+            .resize_ended
+            .take_if(|(window, ended)| ended.elapsed() >= SIZE_LINGERS || !window.alive())
+            .is_none();
+        self.resize_ended
+            .as_ref()
+            .filter(|_| lingering)
+            .map(|(window, _)| window.clone())
+    }
+
     pub fn finish_resize(&mut self, window: &Window) {
         self.active_resize = None;
+        self.resize_ended = Some((window.clone(), Instant::now()));
 
         let final_serial = window
             .toplevel()

@@ -114,6 +114,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - In its layout the window is sized automatically, from a preferred size setting for that window in the config file. If the screen it's on is too small for that, the window is maximized automatically. Otherwise it's placed in the centre of the screen, as close as possible to its target setting.
 - Layouts are per window, not per app: every top-level window gets its own layout.
 - For now, layout is strictly automatic, as something to try: the arrangement of a layout's windows isn't a starting point that manual moves then override.
+- A window the user has resized stays that way while nothing is switched. It doesn't snap back to the automatic arrangement because of something unrelated, like pressing Enter in a terminal.
+- While a window is being resized, its size is displayed, so the user can read off sizes to give as preferred sizes.
 - When a layout's primary window closes while other windows remain in it, one of them is promoted to primary. Fine for now.
 - Super+1 to 9 call up the first nine layouts. The rest are reached by click and Super+Tab, and reordering decides which ones have numbers.
 - Windows from other layouts can be "summoned" into the current one, for when the user needs a side by side. A summoned window still lives in its own dedicated layout too.
@@ -378,3 +380,6 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Made terminals a special case, optimized around Ghostty for now: Super+Enter in a non-terminal app's layout adds the terminal to the current layout as a smaller "sub" window, with the windows rearranged automatically, rather than creating a layout for it. Asked for Super+Shift+Enter to create a new layout where a terminal can be the primary app.
 - Said that closing a window outside its primary layout shouldn't kill it, and that closing it in its primary layout should really close it, without knowing whether that's possible or how it works with apps that draw their own title bar.
 - Settled the open questions on the new model: layouts are per window; when a primary closes with other windows left in its layout, promoting one of them is fine for now; Super+1 to 9 for the first nine layouts, with the rest by click and Super+Tab; strictly automatic layout to try for now, rather than manual moves sticking; summoning through a Super+S type-ahead and through Super+click on the layout list; and reordering the list by dragging.
+- Asked for a Chrome window's hand-set size to be written into the config as its preferred size.
+- Reported that a resized window keeps snapping back to the automatic layout without anything being switched, even on pressing Enter in a terminal, and asked for that to be fixed.
+- Asked for a display of a window's size while it's being resized, to read sizes off for the config.

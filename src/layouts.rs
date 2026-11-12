@@ -217,6 +217,9 @@ pub struct Layouts {
     /// When Win+Shift+Enter last asked for a terminal with a layout of its own, until one
     /// opens.
     own_layout_asked: Option<Instant>,
+    /// Where the windows were last put, title bars left out, to tell when the arrangement
+    /// has changed.
+    placed: Vec<(Window, Rectangle<i32, Logical>)>,
 }
 
 impl Layouts {
@@ -231,6 +234,7 @@ impl Layouts {
             cycle: None,
             history: vec![(Duration::ZERO, None)],
             own_layout_asked: None,
+            placed: Vec::new(),
         }
     }
 
@@ -515,10 +519,26 @@ impl State {
         all
     }
 
-    /// Puts the current layout's windows back where they belong, for when the room for them
-    /// or what they'd like has changed.
+    /// Where the current layout puts each of its windows, title bar left out.
+    fn placements(&self) -> Vec<(Window, Rectangle<i32, Logical>)> {
+        let below_titlebar = |(window, frame): (Window, Rectangle<i32, Logical>)| {
+            let titlebar = titlebar::height(&window);
+            let target = Rectangle::new(
+                (frame.loc.x, frame.loc.y + titlebar).into(),
+                (frame.size.w.max(1), (frame.size.h - titlebar).max(1)).into(),
+            );
+            (window, target)
+        };
+        self.arrangement().into_iter().map(below_titlebar).collect()
+    }
+
+    /// Call when the room for the current layout's windows or what they'd like may have
+    /// changed, to put them where they belong now if that's somewhere else. When nothing has
+    /// changed, the windows stay wherever the user has since taken them.
     pub fn arrange_layout(&mut self) {
-        self.sync_screen(None);
+        if self.placements() != self.layouts.placed {
+            self.sync_screen(None);
+        }
     }
 
     /// Makes the screen what the layout that's up has it: takes off the windows that don't
@@ -537,7 +557,9 @@ impl State {
             }
         }
 
-        for (window, frame) in self.arrangement() {
+        let placements = self.placements();
+        self.layouts.placed = placements.clone();
+        for (window, target) in placements {
             let on_screen = self.is_on_screen(&window);
             // A fullscreen window is fullscreen whatever the layout, on the screen it was on.
             if fullscreen::is_fullscreen(&window) {
@@ -549,11 +571,6 @@ impl State {
                 }
                 continue;
             }
-            let titlebar = titlebar::height(&window);
-            let target = Rectangle::new(
-                (frame.loc.x, frame.loc.y + titlebar).into(),
-                (frame.size.w.max(1), (frame.size.h - titlebar).max(1)).into(),
-            );
             if !on_screen {
                 self.put_at(&window, target);
                 self.fade_in(&window, now);
