@@ -202,6 +202,18 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Any client can capture the screen, since a client asking to capture can't be reliably identified. Instead, a thin red border round the edge of a screen shows while it's being captured, and for about 2 seconds after the last captured frame.
 - Captures show exactly what's on screen, custco's own transient visuals included (resize grab targets, the orange scroll-move title bar, the switcher, prompts). The one exception is the capture border, which is left out of captured frames. The cursor is included only when the client asks for it.
 
+### Screenshots
+
+- Basic screenshot functionality is built into custco, invoked by Print Screen.
+- The screen dims, and the user drags the mouse to highlight a region of the screen. Releasing the drag takes the shot.
+- While dragging, the cursor shows a crosshair and the pixel dimensions of the screenshot.
+- Holding Space while dragging translates the current box.
+- Instead of dragging, Super+click on a window screenshots the whole window. That works when the window is partially obscured.
+- While Super is held, moving the mouse over a partially obscured window temporarily renders it on top, so its contents can be seen, without actually raising the window. When the mouse moves over a window that's in front of the obscured one, the temporary preview disappears.
+- Screenshots are placed in `~/Screenshots`, which is configurable in the config file.
+- A screenshot also ends up in the clipboard.
+- Taking a screenshot sends a notification.
+
 ### Process
 
 - `INTENTS.md` stores all of the user's decisions and the things they said they want, including a log of changes, and no agent-made decisions. `CLAUDE.md` indicates this.
@@ -372,6 +384,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for a split divider in the Alt+Tab popover between the current layout's windows and the others.
 - Reported that a command launched from a terminal in one layout, when it takes a while to show a window, has its window added to whichever layout is up by then. Asked for the window to be shown in the layout that was up when the command was started.
 - Reported that copying a password from 1Password doesn't work, and asked for the data-control protocols it needs to be implemented.
+- Asked for basic screenshot functionality: Print Screen dims the screen and a mouse drag highlights the region to capture, taken on release; the cursor shows a crosshair and the screenshot's pixel dimensions while dragging; holding Space while dragging translates the box; Super+click on a window screenshots the whole window, partially obscured or not; while Super is held, a partially obscured window under the mouse is temporarily rendered on top without being raised, until the mouse moves over a window in front of it; screenshots go in `~/Screenshots`, configurable in the config file.
+- Asked for screenshots to end up in the clipboard as well, and for a notification to be sent when one is taken.
 
 ### 2026-11-12
 

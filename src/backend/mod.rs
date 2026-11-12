@@ -44,6 +44,7 @@ use crate::{
     fullscreen, handles,
     layers::BELOW_WINDOWS,
     reload::ConfigNotice,
+    screenshot::{ScreenshotPainter, ScreenshotView},
     state::State,
     super_hover::{self, HoverButton, Zone},
     switcher::{SwitcherPainter, SwitcherView},
@@ -70,6 +71,7 @@ pub struct Painters {
     pub titlebar: TitlebarPainter,
     pub switcher: SwitcherPainter,
     pub bar: BarPainter,
+    pub screenshot: ScreenshotPainter,
     pub fade: FadeProgram,
     pub cursor: Cursor,
 }
@@ -152,6 +154,8 @@ pub struct Marks {
     switcher: Option<SwitcherView>,
     /// What the bar shows.
     bar: BarView,
+    /// The overlay of a screenshot being set up.
+    screenshot: Option<ScreenshotView>,
     /// How opaque each window is, leaving out the ones that fully are, which is all of them
     /// but the ones fading in as their layout comes up.
     opacities: Vec<(Window, f32)>,
@@ -160,6 +164,14 @@ pub struct Marks {
     leaving: Vec<(Window, Point<i32, Logical>, f32)>,
     /// When this frame is drawn, since custco started.
     time: Duration,
+}
+
+impl Marks {
+    /// The same, but for the screenshot overlay, which is how a screenshot sees the screen.
+    pub(crate) fn without_screenshot(mut self) -> Self {
+        self.screenshot = None;
+        self
+    }
 }
 
 impl State {
@@ -199,7 +211,7 @@ impl State {
     }
 
     /// What to show in the frame about to be drawn.
-    fn marks(&mut self) -> Marks {
+    pub(crate) fn marks(&mut self) -> Marks {
         Marks {
             scroll_movable: self.scroll_movable_window(),
             title_button: self.title_button_look(),
@@ -210,6 +222,7 @@ impl State {
             fades: self.window_fades(Instant::now()),
             switcher: self.switcher_view(),
             bar: self.bar_view(),
+            screenshot: self.screenshot_view(),
             opacities: self.window_opacities(Instant::now()),
             leaving: self.leaving_windows(Instant::now()),
             time: self.start_time.elapsed(),
@@ -327,6 +340,19 @@ pub fn scene_elements(
 ) -> Vec<Element> {
     let mut elements = Vec::new();
     let geometry = space.output_geometry(output);
+    // The screenshot overlay is in front of everything: what marks out the region, then the
+    // window being shown whole, which goes in further down, then the dimming.
+    let mut raised_at = 0;
+    if let Some((geometry, view)) = geometry.zip(marks.screenshot.as_ref()) {
+        let Painters {
+            titlebar,
+            screenshot,
+            ..
+        } = &mut *painters;
+        elements.extend(screenshot.box_elements(renderer, titlebar, view, output, geometry, scale));
+        raised_at = elements.len();
+        elements.extend(screenshot.dim_elements(view, output));
+    }
     if let Some(geometry) = geometry.filter(|_| marks.quit_prompt) {
         match painters
             .titlebar
@@ -540,6 +566,13 @@ pub fn scene_elements(
         let opacity = marks.opacities.iter().find(|(fading, _)| fading == window);
         Some((location, opacity.map_or(1.0, |(_, opacity)| *opacity)))
     };
+    if let Some(window) = raised_for_screenshot(marks) {
+        if let Some((location, alpha)) = placed(window) {
+            let mut raised = Vec::new();
+            push_window(&mut raised, renderer, window, location, alpha);
+            elements.splice(raised_at..raised_at, raised);
+        }
+    }
     for window in over_panels.iter().rev() {
         if let Some((location, alpha)) = placed(window) {
             push_window(&mut elements, renderer, window, location, alpha);
@@ -561,11 +594,21 @@ pub fn scene_elements(
     elements
 }
 
+/// The window that's drawn in front of everything, the screenshot overlay's dimming included,
+/// while a screenshot is being set up and a click would take that window.
+fn raised_for_screenshot(marks: &Marks) -> Option<&Window> {
+    marks.screenshot.as_ref()?.raised.as_ref()
+}
+
 /// The windows from bottom to top as they're drawn. While the switcher is up, the chosen
 /// window is drawn on top of the others, which are see-through, without its place in the
-/// stack changing until it's chosen for good.
+/// stack changing until it's chosen for good. The window that a screenshot is showing whole
+/// is left out, since it's drawn over more than the windows.
 fn draw_order<'a>(space: &'a Space<Window>, marks: &Marks) -> Vec<&'a Window> {
     let mut windows: Vec<&Window> = space.elements().collect();
+    if let Some(raised) = raised_for_screenshot(marks) {
+        windows.retain(|window| *window != raised);
+    }
     if let Some(chosen) = marks.switcher.as_ref().and_then(SwitcherView::chosen) {
         if let Some(index) = windows.iter().position(|window| *window == chosen) {
             let chosen = windows.remove(index);

@@ -63,6 +63,7 @@ use crate::{
     layers::Under,
     layouts::{LayoutId, Layouts},
     locale1,
+    screenshot::{Screenshot, ScreenshotPainter, Taken},
     scroll_move::Scroll,
     shell_click::ShellClick,
     summon::Summoning,
@@ -110,6 +111,10 @@ pub struct State {
     pub painters: Painters,
     /// The window switcher, while Alt+Tab has it up.
     pub switcher: Option<Switcher>,
+    /// The screenshot being set up, from Print Screen until it's taken or called off.
+    pub screenshot: Option<Screenshot>,
+    /// Where the threads that make PNGs of screenshots say they're done.
+    pub screenshots_taken: channel::Sender<Taken>,
     /// The layouts, and what each one shows of the windows.
     pub layouts: Layouts,
     /// The press on a layout's button in the bar that's still down.
@@ -218,6 +223,15 @@ impl State {
             })
             .expect("the event loop takes a channel");
         locale1::watch(sender);
+        let (screenshots_taken, receiver) = channel::channel();
+        event_loop
+            .handle()
+            .insert_source(receiver, |event, _, state: &mut Self| {
+                if let channel::Event::Msg(taken) = event {
+                    state.screenshot_taken(taken);
+                }
+            })
+            .expect("the event loop takes a channel");
         seat.add_pointer();
         let (summon_sender, receiver) = channel::channel();
         event_loop
@@ -249,10 +263,13 @@ impl State {
                 titlebar: TitlebarPainter::new(),
                 switcher: SwitcherPainter::new(),
                 bar: BarPainter::new(),
+                screenshot: ScreenshotPainter::new(),
                 fade,
                 cursor: crate::cursor::Cursor::new(cursor_look),
             },
             switcher: None,
+            screenshot: None,
+            screenshots_taken,
             layouts: Layouts::new(),
             bar_press: None,
             summoning: Summoning::default(),
@@ -359,8 +376,12 @@ impl State {
 
     /// The cursor to show, which says so when a click would start a resize, whatever the
     /// client under the pointer asked for. Over something of custco's own, like a title bar
-    /// or the empty desktop, it's the arrow, rather than whatever the last client set.
+    /// or the empty desktop, it's the arrow, rather than whatever the last client set. While
+    /// a screenshot is being set up it's a crosshair, wherever it is.
     pub fn cursor_image(&self) -> CursorImageStatus {
+        if self.is_screenshotting() {
+            return CursorImageStatus::Named(CursorIcon::Crosshair);
+        }
         if let Some(edge) = self.resize_edge_in_reach {
             return CursorImageStatus::Named(handles::cursor_icon(edge));
         }

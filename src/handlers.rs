@@ -1,5 +1,6 @@
 use std::{
-    sync::atomic::Ordering,
+    os::fd::OwnedFd,
+    sync::{atomic::Ordering, Arc},
     time::{Duration, Instant},
 };
 
@@ -61,7 +62,7 @@ use smithay::{
                 set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
                 ServerDndGrabHandler,
             },
-            ext_data_control, wlr_data_control, SelectionHandler,
+            ext_data_control, wlr_data_control, SelectionHandler, SelectionTarget,
         },
         shell::{
             kde::decoration::{KdeDecorationHandler, KdeDecorationState},
@@ -218,7 +219,20 @@ impl SeatHandler for State {
 impl TabletSeatHandler for State {}
 
 impl SelectionHandler for State {
-    type SelectionUserData = ();
+    /// What the clipboard holds when custco itself put it there, which is a screenshot, as a
+    /// PNG.
+    type SelectionUserData = Arc<[u8]>;
+
+    fn send_selection(
+        &mut self,
+        _ty: SelectionTarget,
+        _mime_type: String,
+        fd: OwnedFd,
+        _seat: Seat<Self>,
+        contents: &Self::SelectionUserData,
+    ) {
+        crate::screenshot::send_clipboard(fd, contents.clone());
+    }
 }
 
 impl DataDeviceHandler for State {

@@ -33,6 +33,8 @@ pub enum Under {
     Switcher(StripPart),
     /// The bar that lists the layouts, along the bottom of the screen.
     Bar(BarPart),
+    /// The overlay that's over everything while a screenshot is being set up.
+    Screenshot,
 }
 
 impl Under {
@@ -40,7 +42,7 @@ impl Under {
     pub fn into_surface(self) -> Option<SurfaceHit> {
         match self {
             Under::Window(_, WindowPart::Surface(hit)) | Under::Layer(_, hit) => Some(hit),
-            Under::Window(..) | Under::Switcher(_) | Under::Bar(_) => None,
+            Under::Window(..) | Under::Switcher(_) | Under::Bar(_) | Under::Screenshot => None,
         }
     }
 }
@@ -50,10 +52,20 @@ pub fn is_above_windows(layer: &LayerSurface) -> bool {
 }
 
 impl State {
-    /// Finds what's at `pos`, in the order the scene is drawn. A fullscreen window, and what's
-    /// stacked above it, comes over the top layer but under the overlay. The window switcher's
-    /// strip comes over all of it. The bar is just under the top layer.
+    /// Finds what's at `pos`, in the order the scene is drawn. While a screenshot is being set
+    /// up, that's its overlay, wherever `pos` is.
     pub fn under(&self, pos: Point<f64, Logical>) -> Option<Under> {
+        if self.is_screenshotting() {
+            return Some(Under::Screenshot);
+        }
+        self.scene_under(pos)
+    }
+
+    /// Finds what's at `pos` under the screenshot overlay, in the order the scene is drawn. A
+    /// fullscreen window, and what's stacked above it, comes over the top layer but under the
+    /// overlay layer. The window switcher's strip comes over all of it. The bar is just under
+    /// the top layer.
+    pub fn scene_under(&self, pos: Point<f64, Logical>) -> Option<Under> {
         let window_under = |over_panels| {
             self.window_under(pos, over_panels)
                 .map(|(window, part)| Under::Window(window, part))

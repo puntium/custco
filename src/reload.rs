@@ -200,6 +200,8 @@ impl State {
             terminal,
             launcher: _,
             brightness_command: _,
+            // Read each time a screenshot is saved.
+            screenshot_dir: _,
             window_margin,
             cursor,
             keyboard: Keyboard { xkb },

@@ -31,6 +31,9 @@ pub struct Config {
     /// `{change}` for how far to move its brightness, in percent, like `+5` or `-5`. Without one,
     /// custco sets the backlight itself.
     pub brightness_command: Option<Vec<String>>,
+    /// The folder screenshots are saved in, as a full path or one that starts with `~/`, for
+    /// the home directory.
+    pub screenshot_dir: String,
     /// The gap, in logical pixels, that snapped and maximized windows keep from the edges of
     /// the screen and from each other, and that moved windows keep from the sides and bottom.
     pub window_margin: i32,
@@ -57,6 +60,7 @@ impl Default for Config {
                 .to_vec(),
             launcher: vec!["fuzzel".to_owned()],
             brightness_command: None,
+            screenshot_dir: "~/Screenshots".to_owned(),
             window_margin: 10,
             cursor: CursorConfig::default(),
             keyboard: Keyboard::default(),
@@ -585,6 +589,7 @@ fn parse_document(text: &str) -> Result<(Parsed, Vec<Problem>), Vec<Problem>> {
             "brightness-command" => {
                 command(node).map(|command| parsed.config.brightness_command = Some(command))
             }
+            "screenshot-dir" => folder(node).map(|dir| parsed.config.screenshot_dir = dir),
             "window-margin" => margin(node).map(|margin| parsed.config.window_margin = margin),
             "cursor" => cursor(node, text, &mut parsed.config.cursor, &mut problems),
             "input" => input(node, text, &mut parsed, &mut problems),
@@ -1226,6 +1231,20 @@ fn string(node: &KdlNode) -> Result<String, String> {
     }
 }
 
+/// A setting that takes a folder, like `screenshot-dir "~/Screenshots"`, as a full path or one
+/// in the home directory. A path from wherever custco happened to be started is no use.
+fn folder(node: &KdlNode) -> Result<String, String> {
+    let name = node.name().value();
+    let folder = string(node)?;
+    if folder.starts_with('/') || folder == "~" || folder.starts_with("~/") {
+        Ok(folder)
+    } else {
+        Err(format!(
+            "`{name}` takes a full path, or one starting with `~/`, and `{folder}` is neither"
+        ))
+    }
+}
+
 /// A node like `spawn-at-startup "qs" "-c" "bar"`, whose arguments are a program and what to
 /// pass it.
 fn command(node: &KdlNode) -> Result<Vec<String>, String> {
@@ -1337,6 +1356,30 @@ mod tests {
             config.brightness_command.unwrap(),
             ["ddc-brightness", "{output}", "{change}"]
         );
+    }
+
+    #[test]
+    fn screenshots_go_in_the_home_directory_unless_set() {
+        assert_eq!(Config::default().screenshot_dir, "~/Screenshots");
+        let config = ok(r#"screenshot-dir "~/Pictures/Screenshots""#);
+        assert_eq!(config.screenshot_dir, "~/Pictures/Screenshots");
+        assert_eq!(
+            ok(r#"screenshot-dir "/tmp/shots""#).screenshot_dir,
+            "/tmp/shots"
+        );
+    }
+
+    #[test]
+    fn the_screenshot_folder_is_one_full_path() {
+        for text in [
+            "screenshot-dir",
+            "screenshot-dir 3",
+            r#"screenshot-dir "Screenshots""#,
+            r#"screenshot-dir "~someone/Screenshots""#,
+            r#"screenshot-dir "/a" "/b""#,
+        ] {
+            assert!(parse(text).is_err(), "{text}");
+        }
     }
 
     #[test]

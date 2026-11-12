@@ -26,6 +26,7 @@ mod placement;
 mod reload;
 mod resize;
 mod rules;
+mod screenshot;
 mod scroll_move;
 mod shell_click;
 mod snap;

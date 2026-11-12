@@ -3,6 +3,7 @@
 
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::atomic::{AtomicU32, Ordering},
 };
 
@@ -17,10 +18,16 @@ const EXPIRE_AFTER: i32 = 3000;
 /// Pops up a notification, from another thread so that a slow or missing daemon can't hold up
 /// the compositor. Failing to send one is only logged.
 pub fn send(summary: &'static str, body: String) {
+    send_with_image(summary, body, None);
+}
+
+/// Pops up a notification that shows the picture in the file at `image`, if there is one and
+/// the daemon shows pictures.
+pub fn send_with_image(summary: &'static str, body: String, image: Option<PathBuf>) {
     let spawned = std::thread::Builder::new()
         .name("notify".into())
         .spawn(move || {
-            if let Err(error) = notify(summary, &body) {
+            if let Err(error) = notify(summary, &body, image) {
                 tracing::warn!(%error, summary, "couldn't send a notification");
             }
         });
@@ -29,9 +36,14 @@ pub fn send(summary: &'static str, body: String) {
     }
 }
 
-fn notify(summary: &str, body: &str) -> zbus::Result<()> {
+fn notify(summary: &str, body: &str, image: Option<PathBuf>) -> zbus::Result<()> {
     let connection = Connection::session()?;
     let replaces = LAST_ID.load(Ordering::Relaxed);
+    let image = image.map(|path| path.to_string_lossy().into_owned());
+    let mut hints = HashMap::<&str, Value>::new();
+    if let Some(image) = &image {
+        hints.insert("image-path", Value::from(image.as_str()));
+    }
     let reply = connection.call_method(
         Some("org.freedesktop.Notifications"),
         "/org/freedesktop/Notifications",
@@ -44,7 +56,7 @@ fn notify(summary: &str, body: &str) -> zbus::Result<()> {
             summary,
             body,
             Vec::<&str>::new(),
-            HashMap::<&str, Value>::new(),
+            hints,
             EXPIRE_AFTER,
         ),
     )?;

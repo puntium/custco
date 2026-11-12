@@ -40,8 +40,16 @@ enum Action {
     },
     MoveSwitchCursor(isize),
     CancelSwitch,
-    /// A key that means nothing while the switcher is up, and shouldn't reach the client.
+    /// A key that means nothing while the switcher is up or a screenshot is being set up,
+    /// and shouldn't reach the client.
     Swallow,
+    /// Print Screen, which starts setting up a screenshot, or calls it off.
+    ToggleScreenshot,
+    CancelScreenshot,
+    /// Space going down or coming up while a screenshot is being set up.
+    ScreenshotSpace {
+        held: bool,
+    },
     OpenTerminal,
     /// Win+Shift+Enter: a terminal with a layout of its own.
     OpenTerminalLayout,
@@ -128,6 +136,33 @@ fn switcher_action(switching: bool, modifiers: &ModifiersState, keysym: u32) -> 
         keysyms::KEY_Right => Action::MoveSwitchCursor(1),
         _ => Action::Swallow,
     })
+}
+
+/// Whether `keysym` is a modifier key, like Shift or Win, rather than a key that modifiers
+/// modify.
+fn is_modifier(keysym: u32) -> bool {
+    (keysyms::KEY_Shift_L..=keysyms::KEY_Hyper_R).contains(&keysym)
+        || matches!(
+            keysym,
+            keysyms::KEY_ISO_Level3_Shift
+                | keysyms::KEY_ISO_Level5_Shift
+                | keysyms::KEY_Mode_switch
+                | keysyms::KEY_Num_Lock
+        )
+}
+
+/// What a key going down or coming up does while a screenshot is being set up, when the
+/// keyboard is for that. Nothing reaches the client but the modifiers, which it has to keep
+/// track of, and keys coming back up.
+fn screenshot_action(key_state: KeyState, keysym: u32) -> Option<Action> {
+    let pressed = key_state == KeyState::Pressed;
+    match keysym {
+        keysyms::KEY_space => Some(Action::ScreenshotSpace { held: pressed }),
+        _ if !pressed || is_modifier(keysym) => None,
+        keysyms::KEY_Escape => Some(Action::CancelScreenshot),
+        keysyms::KEY_Print => Some(Action::ToggleScreenshot),
+        _ => Some(Action::Swallow),
+    }
 }
 
 /// The layout that a key press asks for, which Win+1 to Win+9 do, counting from 0.
@@ -354,6 +389,7 @@ impl State {
             .and_then(|surface| self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface));
         let inhibited = inhibitor.as_ref().is_some_and(|i| i.is_active());
         let switching = self.is_switching();
+        let screenshotting = self.is_screenshotting();
 
         let action = keyboard.input(
             self,
@@ -362,10 +398,17 @@ impl State {
             SERIAL_COUNTER.next_serial(),
             event.time_msec(),
             |_, modifiers, keysym| {
+                let sym = keysym.modified_sym().raw();
+                // Like Win+Escape, this works whatever the client inhibits.
+                if screenshotting {
+                    return match screenshot_action(key_state, sym) {
+                        Some(action) => FilterResult::Intercept(action),
+                        None => FilterResult::Forward,
+                    };
+                }
                 if key_state != KeyState::Pressed {
                     return FilterResult::Forward;
                 }
-                let sym = keysym.modified_sym().raw();
                 if inhibitor.is_some() && toggles_shortcuts_inhibitor(modifiers, sym) {
                     return FilterResult::Intercept(Action::ToggleShortcutsInhibitor);
                 }
@@ -387,6 +430,10 @@ impl State {
                 }
                 if win_alone(modifiers) && sym == keysyms::KEY_space {
                     return FilterResult::Intercept(Action::OpenLauncher);
+                }
+                // With Win already down or not, since Win and a click is one way to go on.
+                if sym == keysyms::KEY_Print {
+                    return FilterResult::Intercept(Action::ToggleScreenshot);
                 }
                 if modifiers.ctrl && modifiers.alt && sym == keysyms::KEY_BackSpace {
                     return FilterResult::Intercept(Action::Quit);
@@ -429,6 +476,9 @@ impl State {
             Some(Action::MoveSwitchCursor(by)) => self.move_switch_cursor(by),
             Some(Action::CancelSwitch) => self.cancel_switch(),
             Some(Action::Swallow) => {}
+            Some(Action::ToggleScreenshot) => self.toggle_screenshot(),
+            Some(Action::CancelScreenshot) => self.end_screenshot(),
+            Some(Action::ScreenshotSpace { held }) => self.screenshot_space(held),
             Some(Action::OpenTerminal) => self.spawn_terminal(),
             Some(Action::OpenTerminalLayout) => self.spawn_terminal_layout(),
             Some(Action::Summon) => self.open_summon_picker(),
@@ -465,6 +515,7 @@ impl State {
             self.move_pointer(target, event.time_msec());
             self.switcher_pointer_moved(target);
             self.bar_pointer_moved(target);
+            self.screenshot_pointer_moved(target);
         }
     }
 
@@ -505,6 +556,7 @@ impl State {
         self.move_pointer(pos, event.time_msec());
         self.switcher_pointer_moved(pos);
         self.bar_pointer_moved(pos);
+        self.screenshot_pointer_moved(pos);
     }
 
     fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
@@ -515,6 +567,11 @@ impl State {
         let state = event.state();
         let mut frame_press = None;
         let was_grabbed = pointer.is_grabbed();
+
+        // While a screenshot is being set up, the buttons are for that.
+        if self.screenshot_button(button, state) {
+            return;
+        }
 
         // The client never saw this button go down, so it doesn't see it come up either.
         if state == ButtonState::Released {
@@ -589,6 +646,8 @@ impl State {
                     }
                 }
                 Some(Under::Layer(layer, _)) => self.focus_pressed_layer(&layer, serial),
+                // Its buttons never get this far.
+                Some(Under::Screenshot) => {}
                 None => self.focus_outside_windows(None, serial),
             }
         }
@@ -642,6 +701,10 @@ impl State {
     }
 
     fn on_pointer_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
+        // Nothing scrolls under the screenshot overlay, and no window moves.
+        if self.is_screenshotting() {
+            return;
+        }
         let source = event.source();
         let directions =
             [Axis::Horizontal, Axis::Vertical].map(|axis| event.relative_direction(axis));
@@ -811,6 +874,37 @@ mod tests {
             Some(Action::Swallow)
         ));
         assert!(switcher_action(false, &alt, keysyms::KEY_Escape).is_none());
+    }
+
+    #[test]
+    fn while_a_screenshot_is_set_up_the_keyboard_belongs_to_it() {
+        let (down, up) = (KeyState::Pressed, KeyState::Released);
+        assert!(matches!(
+            screenshot_action(down, keysyms::KEY_Escape),
+            Some(Action::CancelScreenshot)
+        ));
+        assert!(matches!(
+            screenshot_action(down, keysyms::KEY_Print),
+            Some(Action::ToggleScreenshot)
+        ));
+        assert!(matches!(
+            screenshot_action(down, keysyms::KEY_a),
+            Some(Action::Swallow)
+        ));
+        // Space is followed both ways, to know whether it's held.
+        assert!(matches!(
+            screenshot_action(down, keysyms::KEY_space),
+            Some(Action::ScreenshotSpace { held: true })
+        ));
+        assert!(matches!(
+            screenshot_action(up, keysyms::KEY_space),
+            Some(Action::ScreenshotSpace { held: false })
+        ));
+        // Clients keep track of the modifiers, and of keys coming back up.
+        assert!(screenshot_action(down, keysyms::KEY_Super_L).is_none());
+        assert!(screenshot_action(down, keysyms::KEY_Shift_R).is_none());
+        assert!(screenshot_action(up, keysyms::KEY_a).is_none());
+        assert!(screenshot_action(up, keysyms::KEY_Escape).is_none());
     }
 
     #[test]

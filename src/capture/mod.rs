@@ -1023,7 +1023,10 @@ fn window_border_area(
 }
 
 /// The four sides of a border `width` thick round the inside of `area`.
-fn border_rects(area: Rectangle<i32, Physical>, width: i32) -> [Rectangle<i32, Physical>; 4] {
+pub(crate) fn border_rects(
+    area: Rectangle<i32, Physical>,
+    width: i32,
+) -> [Rectangle<i32, Physical>; 4] {
     let Rectangle { loc, size } = area;
     let side_height = (size.h - 2 * width).max(0);
     let at =
