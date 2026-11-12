@@ -1,6 +1,38 @@
 # Toggling whether a window is always on top
 
-Status: idea, not started. Asked for 2026-11-09.
+Status: done 2026-11-11. Asked for 2026-11-09.
+
+## What shipped
+
+- **A button on the window, shown while Super is held over it.** It sits in the middle of the
+  window's own area, under the title bar, and a left press on it toggles whether the window
+  is always on top. Its box is filled in and the button is yellow while the window is. It
+  works on windows that draw their own title bar too, since it isn't part of custco's. The
+  button, its hit testing and its painting are in `src/super_hover.rs`, and the press is
+  handled in `src/input.rs`.
+- **Always on top is per layout.** Each layout keeps whether a window is always on top in it
+  (`Spot::on_top` in `src/layouts.rs`), and the button changes the current layout only
+  (`State::toggle_always_on_top`). What `src/stack.rs` keeps is how the window is on screen
+  now, set from the layout as it comes up, or as a window comes back from minimized.
+- **Window rules apply to every layout.** A rule's `always-on-top` turns it on in all of them
+  as the window appears (`State::set_always_on_top_everywhere`), and the button then changes
+  one layout at a time.
+- **Resize zones came with it.** The same Super hover shows bands along the sides and corners
+  where a drag or a two-finger scroll resizes the window. They aren't part of this write-up.
+
+## Left out
+
+- **An indicator.** Nothing shows that a window is always on top unless Super is held over
+  it, which is when the button shows its state.
+- **A key binding, and a request from outside** for a panel or a script. The button is the
+  only trigger.
+- **Tests for the per-layout state.** The zones' and button's hit testing is covered in
+  `src/super_hover.rs`, and the restacking in `src/stack.rs`, but nothing tests a layout
+  switch carrying the state.
+- Whether a window toggled off counts as used just then wasn't decided. Pressing the button
+  focuses the window either way, as any press on a window does.
+
+## The write-up before the work
 
 ## The problem
 

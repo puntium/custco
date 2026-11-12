@@ -65,6 +65,33 @@ impl Resize {
         toplevel.send_pending_configure();
     }
 
+    /// As much of `delta` as changes the size: none of it along a side that isn't being
+    /// dragged, and none of it past what the size can be.
+    pub fn limit(&self, delta: Point<f64, Logical>) -> Point<f64, Logical> {
+        let limit = |grow: f64, initial: i32, min: i32, max: i32| {
+            grow.clamp(
+                f64::from(min - initial),
+                f64::from(max.saturating_sub(initial)),
+            )
+        };
+        let (initial, min, max) = (self.initial_size, self.min_size, self.max_size);
+        let x = if touches_left(self.edge) {
+            -limit(-delta.x, initial.w, min.w, max.w)
+        } else if touches_right(self.edge) {
+            limit(delta.x, initial.w, min.w, max.w)
+        } else {
+            0.0
+        };
+        let y = if touches_top(self.edge) {
+            -limit(-delta.y, initial.h, min.h, max.h)
+        } else if touches_bottom(self.edge) {
+            limit(delta.y, initial.h, min.h, max.h)
+        } else {
+            0.0
+        };
+        (x, y).into()
+    }
+
     fn size_for(&self, delta: Point<f64, Logical>) -> Size<i32, Logical> {
         let grow_x = if touches_left(self.edge) {
             -delta.x
@@ -285,6 +312,20 @@ mod tests {
     fn a_side_ignores_motion_along_it() {
         assert_eq!(size(ResizeEdge::Right, 30.0, 500.0), (430, 300));
         assert_eq!(size(ResizeEdge::Top, 500.0, 30.0), (400, 270));
+    }
+
+    #[test]
+    fn travel_is_limited_to_what_changes_the_size() {
+        let limit = |edge, dx, dy| {
+            let limited = resize(edge).limit((dx, dy).into());
+            (limited.x, limited.y)
+        };
+        assert_eq!(limit(ResizeEdge::Right, 30.5, 500.0), (30.5, 0.0));
+        assert_eq!(limit(ResizeEdge::TopLeft, -10.0, -20.0), (-10.0, -20.0));
+        // 400 wide can lose 304 before it's at the minimum of 96.
+        assert_eq!(limit(ResizeEdge::Right, -1000.0, 0.0), (-304.0, 0.0));
+        assert_eq!(limit(ResizeEdge::Left, 1000.0, 0.0), (304.0, 0.0));
+        assert_eq!(limit(ResizeEdge::Top, 0.0, 1000.0), (0.0, 252.0));
     }
 
     #[test]

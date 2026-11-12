@@ -12,8 +12,10 @@
 //! all. Nothing else should call `Space::map_element` or `Space::raise_element`.
 //!
 //! Being always on top is a property of the window, kept with it, that can change at any time
-//! through `set_always_on_top`. A window rule in the config file can turn it on as the window
-//! appears (`crate::rules`).
+//! through `set_always_on_top`. What's kept here is how the window is on screen now. Each
+//! layout has its own say on it (`crate::layouts`), which is what the button that toggles it
+//! changes (`crate::super_hover`), and a window rule in the config file turns it on in every
+//! layout as the window appears (`crate::rules`).
 
 use std::cell::Cell;
 

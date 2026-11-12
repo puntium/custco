@@ -28,6 +28,7 @@ use crate::{
     scroll_move,
     snap::Direction,
     state::{State, WindowPart},
+    super_hover::Zone,
 };
 
 enum Action {
@@ -530,20 +531,31 @@ impl State {
                     return;
                 }
                 Some(Under::Window(window, part)) => {
+                    // With Win held, the left button is for the zone of the window it's in.
+                    let zone = self
+                        .super_hover()
+                        .filter(|(hovered, _)| button == BTN_LEFT && *hovered == window)
+                        .map(|(_, zone)| zone);
                     self.focus_window(&window, serial);
-                    match part {
-                        // With Win held, the left button drags the window from anywhere on it
-                        // but its resize handles. The move starts before the press goes on, so
-                        // the client under the pointer never gets it.
-                        WindowPart::Surface(_) | WindowPart::Titlebar | WindowPart::CloseButton
-                            if button == BTN_LEFT && self.win_held() =>
-                        {
+                    match (zone, part) {
+                        (Some(Zone::OnTopButton), _) => {
+                            self.toggle_always_on_top(&window);
+                            self.swallowed_buttons.push(button);
+                            return;
+                        }
+                        // A drag starts before the press goes on, so the client under the
+                        // pointer never gets it.
+                        (Some(Zone::Resize(edge)), _) => {
+                            let part = WindowPart::ResizeHandle(edge);
+                            self.start_frame_drag(window, part, button, serial);
+                        }
+                        (Some(Zone::Move), _) => {
                             self.start_frame_drag(window, WindowPart::Titlebar, button, serial);
                         }
-                        WindowPart::Surface(_) => {}
+                        (None, WindowPart::Surface(_)) => {}
                         _ if button != BTN_LEFT => {}
-                        WindowPart::CloseButton => self.close_pressed = Some(window),
-                        _ => frame_press = Some((window, part)),
+                        (None, WindowPart::CloseButton) => self.close_pressed = Some(window),
+                        (None, part) => frame_press = Some((window, part)),
                     }
                 }
                 Some(Under::Layer(layer, _)) => self.focus_pressed_layer(&layer, serial),

@@ -44,6 +44,7 @@ use crate::{
     layers::BELOW_WINDOWS,
     reload::ConfigNotice,
     state::State,
+    super_hover::{self, Zone},
     switcher::{SwitcherPainter, SwitcherView},
     taskbar::{TaskbarPainter, TaskbarView},
     titlebar::{self, CloseButton, Look, TitlebarPainter},
@@ -136,6 +137,9 @@ pub struct Marks {
     scroll_movable: Option<Window>,
     /// The close button the pointer is doing something to, and its window.
     close_button: Option<(Window, CloseButton)>,
+    /// The window showing its zones because Win is held over it, and the zone the pointer is
+    /// in.
+    super_hover: Option<(Window, Zone)>,
     /// Whether to show the prompt to press Ctrl+Alt+Backspace again to quit.
     quit_prompt: bool,
     /// What to say about the config file.
@@ -196,6 +200,7 @@ impl State {
         Marks {
             scroll_movable: self.scroll_movable_window(),
             close_button: self.close_button_look(),
+            super_hover: self.super_hover(),
             quit_prompt: self.quit_prompt_showing(),
             config_notice: self.config_notice_showing(),
             fades: self.window_fades(Instant::now()),
@@ -399,6 +404,22 @@ pub fn scene_elements(
                 element
             }
         };
+
+        // With Win held, the window under the pointer shows what the pointer can do to it from
+        // where, over everything of its own.
+        let hovered = marks.super_hover.as_ref();
+        if let Some((_, zone)) = hovered.filter(|(hovered, _)| hovered == window && alpha >= 1.0) {
+            // They're laid out over the window without its title bar.
+            let frame = Rectangle::new(location, shown.size);
+            let on_button = *zone == Zone::OnTopButton;
+            let text = &mut painters.titlebar;
+            match super_hover::button_element(renderer, text, window, frame, on_button, scale) {
+                Ok(element) => elements.push(element.into()),
+                Err(error) => tracing::error!(?error, "failed to draw the always on top button"),
+            }
+            let bands = super_hover::band_elements(window, frame, *zone, scale);
+            elements.extend(bands.into_iter().map(Element::from));
+        }
 
         let corner: Point<i32, _> = location.to_physical_precise_round(scale);
         if let Some(snapshot) = transition::snapshot_element(window, corner, shown.size, now) {

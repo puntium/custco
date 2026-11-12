@@ -56,6 +56,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Two-finger scrolling that starts with the mouse over a window's title bar moves the window around the screen. Holding Super while two-finger scrolling moves the window under the mouse from anywhere on it.
 - Two-finger dragging always moves the window along with the fingers, whether or not the user has natural scrolling on. There is no case where it moves the opposite way.
 - A window's title bar is orange while a two-finger scroll would move it, so it's clear whether scrolling again moves the same window.
+- Hovering over a window while holding Super also shows a button in the middle of the window that toggles whether the window is always on top (see Always on top and window rules), and zones along its edges that resize it (see Resizing).
 - Windows can be moved around with the keyboard (see Snapping and maximizing).
 - Moving a window keeps the same margin as snapping and maximizing: a window squeezes against the side margins rather than the screen edges, can't go below the margin above the bottom of the screen, and stops at the margin below the top of the screen or the panels there, growth from a squeeze included.
 - Experiment: a window moved against the left or right side squeezes up against it, and no part of it goes past that side. The further it's pushed, the narrower it gets, and it grows taller to keep its overall pixel area. The top and bottom of the screen don't squeeze windows.
@@ -92,6 +93,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Moving along a side bar towards a corner brings the corner target in gradually, so it has already appeared by the time the pointer reaches the end of the side bar, rather than one target abruptly swapping for the other.
 - The mouse cursor changes to show when the mouse is in the zone where a resize would start.
 - A drag started from anywhere on a corner's grab target resizes from that corner, not just from the very corner.
+- While Super is held over a window, zones appear along its edges, reaching 10% in from each edge. A click-drag or a two-finger swipe that starts in a zone resizes the window. The zones are an orange-ish colour, to match the title bar's treatment in this state. The zones don't overlap the title bar on the top side, and they have a reasonable minimum thickness, around 100px.
 
 ### Alt+Tab
 
@@ -127,7 +129,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - There's an always-on-top tier of windows, which stays above all the others.
 - Being always on top is a dynamic property of a window.
 - The config file has a section holding a list of window-matching patterns. A pattern is based on the window's title, optionally its app ID, and optionally a regex matched against its command. A window that matches gets the rule's properties applied automatically when it appears, and always on top is one of those properties.
-- A way to toggle whether a window is always on top is wanted later. It's written up in `follow-ups/`.
+- While Super is held over a window, a button appears in the middle of the window that toggles whether it's always on top.
+- Whether a window is always on top is a per-layout state.
 
 ### Touchpad and input devices
 
@@ -185,8 +188,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - `INTENTS.md` stores all of the user's decisions and the things they said they want, including a log of changes, and no agent-made decisions. `CLAUDE.md` indicates this.
 - `follow-ups/` holds a Markdown file per piece of future work to keep track of. When one has been implemented, its file moves to `follow-ups/done/`, its status line says when and in which commit, it gets a "What shipped" and a "Left out" section with the original write-up kept below, and anything left out that's still wanted gets its own follow-up. `CLAUDE.md` describes all this.
-- Open follow-ups: saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, built-in brightness for external monitors, custco as its own portal backend, screen brightness from the ambient light sensor, toggling whether a window is always on top, and remembering a window's size on each monitor.
-- Done follow-ups: Alt+Tab, config file reloading, maximize and fullscreen, custom acceleration curves per input device, support for the wp_viewporter protocol, replacing winit in nested mode, and screen capture.
+- Open follow-ups: saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, built-in brightness for external monitors, custco as its own portal backend, screen brightness from the ambient light sensor, and remembering a window's size on each monitor.
+- Done follow-ups: Alt+Tab, config file reloading, maximize and fullscreen, custom acceleration curves per input device, support for the wp_viewporter protocol, replacing winit in nested mode, screen capture, and toggling whether a window is always on top.
 - `follow-ups/` also holds a dated record of the survey of what mutter and niri support that custco doesn't, to refer to later: `follow-ups/2026-11-09-mutter-niri-comparison.md`.
 
 ## Change log
@@ -340,3 +343,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Reported that Quickshell was messed up after resizing the nested session, and asked why.
 - After trying the prototype, asked for the reordering of the task bar's buttons to animate when switching layouts; for 4 layouts to be shown to start with rather than 9, with a + button to create a new one; and for the task bar's buttons to have slightly less padding, slightly thinner borders and more padding around the icon.
 - Asked for task bar buttons that are animating to a new position to fly in front of the stationary buttons, not behind them.
+- Asked for more to happen when hovering over a window with Super held, in addition to the window moves: a button in the middle of the window that toggles whether it's always on top, and zones along the edges, 15% in from each edge, where a click-drag or a two-finger swipe starts a resize. This is the toggle that was written up for later on 2026-11-09. Asked to test it in a nested session.
+- Decided that whether a window is always on top is a per-layout state.
+- After trying it, changed the resize zones from 15% to 10% in from each edge, and asked for them to be a more orange-ish colour, to match the title bar's treatment in this state.
+- Asked for the zones not to overlap the title bar on the top side, and for them to have at least some reasonable minimum thickness, suggesting 100px.

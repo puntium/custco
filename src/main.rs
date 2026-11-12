@@ -30,6 +30,7 @@ mod snap;
 mod squeeze;
 mod stack;
 mod state;
+mod super_hover;
 mod switcher;
 mod taskbar;
 mod titlebar;

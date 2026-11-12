@@ -11,7 +11,7 @@ use smithay::{
     },
     desktop::{layer_map_for_output, PopupManager, Space, Window, WindowSurfaceType},
     input::{
-        pointer::{CursorImageStatus, MotionEvent},
+        pointer::{CursorIcon, CursorImageStatus, MotionEvent},
         Seat, SeatState,
     },
     output::Output,
@@ -65,6 +65,7 @@ use crate::{
     minimize::Minimized,
     scroll_move::Scroll,
     shell_click::ShellClick,
+    super_hover::Zone,
     switcher::{self, Switcher, SwitcherPainter},
     taskbar::TaskbarPainter,
     titlebar::{self, CloseButton, TitlebarPainter, TITLEBAR_HEIGHT},
@@ -330,6 +331,15 @@ impl State {
     pub fn cursor_image(&self) -> CursorImageStatus {
         if let Some(edge) = self.resize_edge_in_reach {
             return CursorImageStatus::Named(handles::cursor_icon(edge));
+        }
+        // With Win held, so does being where a drag would resize the window, or over its
+        // button.
+        match self.super_hover() {
+            Some((_, Zone::Resize(edge))) => {
+                return CursorImageStatus::Named(handles::cursor_icon(edge));
+            }
+            Some((_, Zone::OnTopButton)) => return CursorImageStatus::Named(CursorIcon::Pointer),
+            Some((_, Zone::Move)) | None => {}
         }
         let over_client = self
             .seat

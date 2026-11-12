@@ -40,7 +40,7 @@ impl State {
             "a window appeared"
         );
         if properties.always_on_top {
-            self.set_always_on_top(window, true);
+            self.set_always_on_top_everywhere(window);
         }
     }
 }

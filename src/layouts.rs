@@ -1,8 +1,8 @@
 //! Layouts, which stand where workspaces do on other desktops. A prototype.
 //!
 //! Every window is in every layout, and in most layouts most windows aren't shown. A window
-//! has its own place in each layout it's shown in: where it is, how it's snapped, and where it
-//! comes in the stack. Switching layouts takes the windows the new one doesn't show off the
+//! has its own place in each layout it's shown in: where it is, how it's snapped, where it
+//! comes in the stack, and whether it's always on top. Switching layouts takes the windows the new one doesn't show off the
 //! screen, puts the ones it does show where it has them, and glides the ones both show from
 //! one place to the other.
 //!
@@ -49,6 +49,8 @@ struct Spot {
     kept: Option<Kept>,
     /// When the window was last used with this layout up.
     used: Option<Instant>,
+    /// Whether the window is always on top while this layout is up.
+    on_top: bool,
 }
 
 /// A window's opacity on its way from one value to another.
@@ -196,11 +198,34 @@ impl State {
     /// Call for a window that has come back on screen by some other way than its layout
     /// coming up, as a minimized one does. The current layout shows it from then on.
     pub fn note_shown_here(&mut self, window: &Window) {
-        with_spot(window, self.layouts.current, |spot| spot.shown = true);
+        let on_top = with_spot(window, self.layouts.current, |spot| {
+            spot.shown = true;
+            spot.on_top
+        });
+        // Layouts may have come and gone while it was away.
+        self.set_always_on_top(window, on_top);
         self.layouts
             .leaving
             .retain(|leaving| leaving.window != *window);
         in_layouts(window).opacity.set(None);
+    }
+
+    /// Makes `window` always on top in the current layout if it isn't there, and not if it
+    /// is. The other layouts keep it as they have it.
+    pub fn toggle_always_on_top(&mut self, window: &Window) {
+        let on_top = with_spot(window, self.layouts.current, |spot| {
+            spot.on_top = !spot.on_top;
+            spot.on_top
+        });
+        self.set_always_on_top(window, on_top);
+    }
+
+    /// Makes `window` always on top in every layout, as a window rule does.
+    pub fn set_always_on_top_everywhere(&mut self, window: &Window) {
+        for spot in in_layouts(window).spots.borrow_mut().iter_mut() {
+            spot.on_top = true;
+        }
+        self.set_always_on_top(window, true);
     }
 
     /// Call when `window` is focused, which is what using it in the current layout means.
@@ -384,9 +409,10 @@ impl State {
         });
     }
 
-    /// Puts `window` where `layout` has it: gliding there if it's on screen already, and
-    /// fading in there if it isn't.
+    /// Puts `window` where `layout` has it, always on top if that's how the layout has it:
+    /// gliding there if it's on screen already, and fading in there if it isn't.
     fn put_in_spot(&mut self, window: &Window, layout: usize, now: Instant) {
+        self.set_always_on_top(window, spot(window, layout).on_top);
         let on_screen = self.is_on_screen(window);
         let hidden_at = in_layouts(window).hidden_at.get();
 
