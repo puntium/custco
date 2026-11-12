@@ -390,6 +390,7 @@ dependencies = [
  "cosmic-text",
  "input-sys",
  "kdl 6.7.1",
+ "libc",
  "png",
  "regex",
  "smithay",

@@ -6,7 +6,8 @@
 //! screen, puts the ones it does show where it has them, and glides the ones both show from
 //! one place to the other.
 //!
-//! A new window is shown in the layout it opens in and no other. The task bar (`crate::taskbar`)
+//! A new window is shown in one layout and no other: the one that was up when the command
+//! behind it was started, which isn't always the one that's up by the time it opens. The task bar (`crate::taskbar`)
 //! is the way to show a window in more layouts. Minimizing a window takes it out of the
 //! current one, and so does the task bar.
 //!
@@ -26,7 +27,7 @@ use smithay::{
 
 use crate::{
     backend::is_activated,
-    fullscreen,
+    fullscreen, launch,
     snap::Kept,
     state::State,
     taskbar::{BarPart, Entry, TaskbarView},
@@ -40,6 +41,11 @@ const AT_START: usize = 4;
 
 /// How long a window takes to fade in as its layout comes up, or out as it goes.
 const FADE: Duration = Duration::from_millis(180);
+
+/// How long a command can take to show a window and still have it open in the layout that was
+/// up when the command started. Past this the process is taken for something that was running
+/// anyway, like a daemon, and its window is taken for something the user has just asked for.
+const SLOWEST_LAUNCH: Duration = Duration::from_secs(5 * 60);
 
 /// What a layout has of a window.
 #[derive(Clone, Copy, Default)]
@@ -149,6 +155,8 @@ pub struct Layouts {
     stacks: [Vec<Window>; COUNT],
     leaving: Vec<Leaving>,
     cycle: Option<Cycle>,
+    /// Each layout that has been up and when it came up, as a time since boot, oldest first.
+    history: Vec<(Duration, usize)>,
 }
 
 impl Layouts {
@@ -161,6 +169,7 @@ impl Layouts {
             stacks: Default::default(),
             leaving: Vec::new(),
             cycle: None,
+            history: vec![(Duration::ZERO, 0)],
         }
     }
 
@@ -174,16 +183,70 @@ impl Layouts {
         self.recent.insert(0, layout);
     }
 
+    /// The layout that was up at `when`, a time since boot.
+    fn up_at(&self, when: Duration) -> usize {
+        let later = self.history.partition_point(|(since, _)| *since <= when);
+        self.history[later.saturating_sub(1)].1
+    }
+
     fn shows_any(&self, layout: usize) -> bool {
         self.windows.iter().any(|window| spot(window, layout).shown)
     }
 }
 
 impl State {
-    /// Call for a new window, which the current layout shows and the others don't.
-    pub fn add_to_layouts(&mut self, window: &Window) {
+    /// The layout a new window should open in. `pid` is the process of the client it belongs
+    /// to, and `first` is whether it's that client's first window.
+    ///
+    /// That's the layout that was up when the command behind the window was started, so that
+    /// a program that's slow to start opens where it was asked for, wherever the user has
+    /// gone since. A client that has had a window before is opening this one because of
+    /// something that happened just now, and so is a process that has been running a long
+    /// while, and those open in the layout that's up.
+    pub fn layout_for_new_window(&self, pid: Option<i32>, first: bool) -> usize {
+        let current = self.layouts.current;
+        if !first {
+            return current;
+        }
+        let Some(started) = pid.and_then(launch::command_started) else {
+            return current;
+        };
+        if launch::since_boot().saturating_sub(started) > SLOWEST_LAUNCH {
+            return current;
+        }
+        self.layouts.up_at(started)
+    }
+
+    /// Call for a new window, which `layout` shows and the others don't. It opens at
+    /// `location`, focused, if that's the layout that's up. Otherwise it stays off screen
+    /// until that layout comes up, and is left out of the focus until then.
+    pub fn open_in_layout(
+        &mut self,
+        window: &Window,
+        layout: usize,
+        location: Point<i32, Logical>,
+    ) {
         self.layouts.windows.push(window.clone());
-        with_spot(window, self.layouts.current, |spot| spot.shown = true);
+        with_spot(window, layout, |spot| spot.shown = true);
+        if layout == self.layouts.current {
+            self.map_window(window, location, true);
+            self.focus_window(window, SERIAL_COUNTER.next_serial());
+        } else {
+            let hidden = in_layouts(window);
+            hidden.hidden_at.set(Some(location));
+            // So that it fades in when its layout comes up, like the windows around it.
+            hidden.opacity.set(Some(Ramp {
+                from: 0.0,
+                to: 0.0,
+                since: Instant::now(),
+            }));
+            self.queue_redraw();
+        }
+    }
+
+    /// Where `window` will be when it's next on screen, for one that's off it.
+    pub fn hidden_location(&self, window: &Window) -> Option<Point<i32, Logical>> {
+        in_layouts(window).hidden_at.get()
     }
 
     /// Call for a window that has closed.
@@ -320,6 +383,7 @@ impl State {
         }
         self.layouts.stacks[from] = stack.clone();
         self.layouts.current = target;
+        self.layouts.history.push((launch::since_boot(), target));
 
         for window in &stack {
             if !spot(window, target).shown {
@@ -619,5 +683,16 @@ mod tests {
         layouts.touch(4);
         layouts.touch(2);
         assert_eq!(layouts.recent, [2, 4, 0]);
+    }
+
+    #[test]
+    fn the_layout_up_at_a_time_is_the_last_one_to_come_up_before_it() {
+        let mut layouts = Layouts::new();
+        layouts.history.push((Duration::from_secs(100), 2));
+        layouts.history.push((Duration::from_secs(200), 1));
+        assert_eq!(layouts.up_at(Duration::from_secs(50)), 0);
+        assert_eq!(layouts.up_at(Duration::from_secs(100)), 2);
+        assert_eq!(layouts.up_at(Duration::from_secs(150)), 2);
+        assert_eq!(layouts.up_at(Duration::from_secs(250)), 1);
     }
 }

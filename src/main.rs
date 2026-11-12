@@ -14,6 +14,7 @@ mod handlers;
 mod handles;
 mod icons;
 mod input;
+mod launch;
 mod layers;
 mod layouts;
 mod lid;

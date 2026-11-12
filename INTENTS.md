@@ -118,6 +118,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - The task bar's buttons have slightly less padding and slightly thinner borders than the first version's, and more padding around the icon.
 - Clicking a task bar entry for a window visible in the current layout raises and focuses it. Clicking an entry for a window that isn't in the current layout switches to the layout where that window was most recently used.
 - Super+clicking a task bar entry for a window visible in the current layout removes it from the layout, which records it as hidden there. Super+clicking an entry for a window that isn't in the current layout makes it visible in the current layout, instead of switching to a layout where it's visible.
+- A window opens in the layout that was up when its command was started, not the one that's up by the time the window appears. This is for commands run from a terminal that take a while to show a window, after the user has switched to another layout.
 - The prototype runs nested, for the user to mess around with.
 
 ### Dialogs and their parents
@@ -355,3 +356,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for a minimize option in the Super-hover UI in the middle of the window.
 - Asked for Alt+Tab to list windows the same way the task bar does: prioritize the current layout's windows, then show the other windows.
 - Asked for a split divider in the Alt+Tab popover between the current layout's windows and the others.
+- Reported that a command launched from a terminal in one layout, when it takes a while to show a window, has its window added to whichever layout is up by then. Asked for the window to be shown in the layout that was up when the command was started.

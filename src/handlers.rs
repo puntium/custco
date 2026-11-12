@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::{
@@ -133,7 +136,11 @@ impl CompositorHandler for State {
             if let Some(toplevel) = toplevel {
                 // The client picks the window's size, and this says what fits on the screen
                 // the window is opening on.
-                if let Some(location) = self.space.element_location(&window) {
+                let location = self
+                    .space
+                    .element_location(&window)
+                    .or_else(|| self.hidden_location(&window));
+                if let Some(location) = location {
                     self.set_bounds(&window, self.usable_area_at(location.to_f64()));
                 }
                 toplevel.send_configure();
@@ -232,18 +239,21 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        let pid = surface
-            .wl_surface()
-            .client()
+        let client = surface.wl_surface().client();
+        let pid = client
+            .as_ref()
             .and_then(|client| client.get_credentials(&self.display_handle).ok())
             .map(|credentials| credentials.pid);
+        let first = client
+            .as_ref()
+            .and_then(|client| client.get_data::<ClientState>())
+            .is_some_and(|data| !data.has_had_a_window.swap(true, Ordering::Relaxed));
         let window = Window::new_wayland_window(surface);
         titlebar::remember_process(&window, pid);
+        let layout = self.layout_for_new_window(pid, first);
         let location = self.next_window_location();
-        self.map_window(&window, location, true);
-        self.add_to_layouts(&window);
+        self.open_in_layout(&window, layout, location);
         self.list_window(&window);
-        self.focus_window(&window, SERIAL_COUNTER.next_serial());
     }
 
     /// A window stays above its parent, so one that names a new parent may have to come up.

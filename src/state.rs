@@ -1,7 +1,7 @@
 use std::{
     ffi::OsString,
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{atomic::AtomicBool, Arc},
 };
 
 use smithay::{
@@ -812,6 +812,8 @@ fn init_wayland_listener(display: Display<State>, event_loop: &mut EventLoop<Sta
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    /// Whether the client has opened a window yet, open still or not.
+    pub has_had_a_window: AtomicBool,
 }
 
 impl ClientData for ClientState {
