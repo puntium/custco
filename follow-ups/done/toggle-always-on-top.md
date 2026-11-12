@@ -1,6 +1,6 @@
 # Toggling whether a window is always on top
 
-Status: done 2026-11-11. Asked for 2026-11-09.
+Status: done 2026-11-11, in commit bc67881. Asked for 2026-11-09.
 
 ## What shipped
 
