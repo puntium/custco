@@ -153,6 +153,8 @@ pub struct BarEntry {
     pub id: LayoutId,
     /// The layout's primary window.
     pub window: Window,
+    /// What to call it: the window's title, or what a window rule says in its place.
+    pub title: String,
     /// The digit that brings it up with Win, for the layouts that have one.
     pub number: Option<usize>,
     /// How many windows it has besides its primary one.
@@ -413,9 +415,9 @@ impl BarPainter {
             button.slide.head_for(place, now);
 
             let (x, width) = button.slide.place(now);
-            let (title, app_id) = titlebar::toplevel_names(&entry.window);
+            let (_, app_id) = titlebar::toplevel_names(&entry.window);
             let look = ButtonLook {
-                title,
+                title: entry.title.clone(),
                 app_id,
                 process: titlebar::process_name_of(&entry.window),
                 number: entry.number,

@@ -6,7 +6,8 @@
 //! when its client first said what it was has it from then (`State::admit_window`).
 //!
 //! `preferred-size` is different: it's read each time a layout's windows are arranged
-//! (`crate::layouts`), so it follows the rules as they change.
+//! (`crate::layouts`), so it follows the rules as they change. So is `layout-title`, which is
+//! read each time the layout list is drawn.
 
 use std::cell::Cell;
 

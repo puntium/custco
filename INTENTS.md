@@ -133,6 +133,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - The list adapts to screen real estate. On a large 5K or 6K display, where the main windows likely won't fill the screen, it can be double height with large icons. On a 13 inch laptop screen it needs to be smaller.
 - From the list the user can click to the right app, and can easily see which Super+number combo calls that app up.
 - The entries can be reordered by dragging them, which changes their number assignments.
+- For Chrome windows, the titles in the layout list include the name of the Chrome profile the window belongs to, if that's possible.
+- A window rule can say what a window's title in the layout list should be (see Always on top and window rules).
 
 ### Dialogs and their parents
 
@@ -146,6 +148,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - There's an always-on-top tier of windows, which stays above all the others.
 - Being always on top is a dynamic property of a window.
 - The config file has a section holding a list of window-matching patterns. A pattern is based on the window's title, optionally its app ID, and optionally a regex matched against its command. A window that matches gets the rule's properties applied automatically when it appears, and always on top is one of those properties.
+- A window rule can match on a window's class and specify what its title in the layout list should be.
 - While Super is held over a window, a button appears in the middle of the window that toggles whether it's always on top.
 - Whether a window is always on top is a per-layout state.
 
@@ -398,3 +401,6 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Reported that a resized window keeps snapping back to the automatic layout without anything being switched, even on pressing Enter in a terminal, and asked for that to be fixed.
 - Asked for a display of a window's size while it's being resized, to read sizes off for the config.
 - Renamed the minimize button in the Super-hover UI to "Remove", with an icon to suit.
+- Asked whether custco can tell which profile each Chrome window runs under, and for the layout list's titles to include the profile name if possible.
+- Asked whether desktop files could launch the different Chrome profiles explicitly, instead of custco working the profile out from Chrome's session files.
+- Asked for window rules to be able to match on a class and specify what the title in the layout list should be.

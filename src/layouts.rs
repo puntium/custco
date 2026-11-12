@@ -929,6 +929,9 @@ impl State {
         let current = self.layouts.current;
         let entry = |(index, layout): (usize, &Layout)| BarEntry {
             id: layout.id,
+            title: self
+                .window_properties_of(&layout.primary)
+                .title_in_layout_list(&titlebar::toplevel_names(&layout.primary).0),
             window: layout.primary.clone(),
             number: (index < 9).then_some(index + 1),
             others: layout.subs.len() + layout.guests.len(),

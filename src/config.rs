@@ -131,6 +131,9 @@ impl Config {
             if rule.preferred_size.is_some() {
                 properties.preferred_size = rule.preferred_size;
             }
+            if rule.layout_title.is_some() {
+                properties.layout_title = rule.layout_title.clone();
+            }
         }
         properties
     }
@@ -138,8 +141,8 @@ impl Config {
 
 /// A rule for the windows it matches, from a node in the `window-rules` block like
 /// `window title="^Picture in picture$" command="chrome" { always-on-top; }` or
-/// `window title="." app-id="^firefox$" { preferred-size 1600 1000; }`. A window matches when
-/// every pattern the rule gives matches it.
+/// `window title="." app-id="^firefox$" { preferred-size 1600 1000; layout-title "Fox"; }`. A
+/// window matches when every pattern the rule gives matches it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowRule {
     pub title: Pattern,
@@ -152,6 +155,9 @@ pub struct WindowRule {
     /// How wide and tall the window would like to be in a layout, title bar included, in
     /// logical pixels, when the rule says.
     pub preferred_size: Option<(i32, i32)>,
+    /// What the layout list calls the window in place of its title, when the rule says. Each
+    /// `{title}` in it stands for the window's own title.
+    pub layout_title: Option<String>,
 }
 
 impl WindowRule {
@@ -179,12 +185,25 @@ pub struct WindowNames<'a> {
 }
 
 /// What the window rules give one window.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct WindowProperties {
     pub always_on_top: bool,
     /// The size the window would like to be in a layout, title bar included, if any rule
     /// gives one.
     pub preferred_size: Option<(i32, i32)>,
+    /// What the layout list calls the window in place of its title, if any rule says, with
+    /// `{title}` still to be filled in.
+    pub layout_title: Option<String>,
+}
+
+impl WindowProperties {
+    /// What the layout list calls a window with these properties whose own title is `title`.
+    pub fn title_in_layout_list(&self, title: &str) -> String {
+        match &self.layout_title {
+            Some(layout_title) => layout_title.replace("{title}", title),
+            None => title.to_owned(),
+        }
+    }
 }
 
 /// A regular expression from the config file, in the `regex` crate's syntax. As in niri, it
@@ -706,11 +725,13 @@ fn window_rule(
 
     let mut always_on_top = None;
     let mut preferred_size = None;
+    let mut layout_title = None;
     for setting in node.children().map_or(&[][..], |block| block.nodes()) {
         let line = line_of(text, setting.span().offset());
         let result = match setting.name().value() {
             "always-on-top" => flag(setting).map(|on| always_on_top = Some(on)),
             "preferred-size" => size(setting).map(|size| preferred_size = Some(size)),
+            "layout-title" => string(setting).map(|title| layout_title = Some(title)),
             name => Err(format!(
                 "custco doesn't know `window-rules {{ window {{ {name} }} }}`"
             )),
@@ -725,6 +746,7 @@ fn window_rule(
         command,
         always_on_top,
         preferred_size,
+        layout_title,
     })
 }
 
@@ -1953,6 +1975,29 @@ mod tests {
         assert!(on_top("Picture in picture"));
         assert!(!on_top("Picture in picture - Google Chrome"));
         assert!(!on_top("Inbox"));
+    }
+
+    #[test]
+    fn a_window_rule_says_what_the_layout_list_calls_a_window() {
+        let config = ok(r#"
+            window-rules {
+                window title="." app-id="^chrome-ken$" { layout-title "Ken: {title}"; }
+                window title="." app-id="^chrome-work$" { layout-title "Work"; }
+            }
+            "#);
+        let shown = |app_id| {
+            config
+                .window_properties(&names("Inbox - Google Chrome", app_id, "chrome"))
+                .title_in_layout_list("Inbox - Google Chrome")
+        };
+        assert_eq!(shown("chrome-ken"), "Ken: Inbox - Google Chrome");
+        assert_eq!(shown("chrome-work"), "Work");
+        assert_eq!(shown("google-chrome"), "Inbox - Google Chrome");
+
+        assert_eq!(
+            lines("window-rules {\n    window title=\".\" { layout-title 3; }\n}\n"),
+            [Some(2)]
+        );
     }
 
     #[test]
