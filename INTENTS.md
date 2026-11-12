@@ -58,7 +58,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Two-finger scrolling that starts with the mouse over a window's title bar moves the window around the screen. Holding Super while two-finger scrolling moves the window under the mouse from anywhere on it.
 - Two-finger dragging always moves the window along with the fingers, whether or not the user has natural scrolling on. There is no case where it moves the opposite way.
 - A window's title bar is orange while a two-finger scroll would move it, so it's clear whether scrolling again moves the same window.
-- Hovering over a window while holding Super also shows a button in the middle of the window that toggles whether the window is always on top (see Always on top and window rules), a minimize option next to it, and zones along its edges that resize it (see Resizing).
+- Hovering over a window while holding Super also shows a button in the middle of the window that toggles whether the window is always on top (see Always on top and window rules), a "Remove" button next to it that takes the window out of the current layout, and zones along its edges that resize it (see Resizing).
 - Windows can be moved around with the keyboard (see Snapping and maximizing).
 - Moving a window keeps the same margin as snapping and maximizing: a window squeezes against the side margins rather than the screen edges, can't go below the margin above the bottom of the screen, and stops at the margin below the top of the screen or the panels there, growth from a squeeze included.
 - Experiment: a window moved against the left or right side squeezes up against it, and no part of it goes past that side. The further it's pushed, the narrower it gets, and it grows taller to keep its overall pixel area. The top and bottom of the screen don't squeeze windows.
@@ -383,3 +383,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for a Chrome window's hand-set size to be written into the config as its preferred size.
 - Reported that a resized window keeps snapping back to the automatic layout without anything being switched, even on pressing Enter in a terminal, and asked for that to be fixed.
 - Asked for a display of a window's size while it's being resized, to read sizes off for the config.
+- Renamed the minimize button in the Super-hover UI to "Remove", with an icon to suit.

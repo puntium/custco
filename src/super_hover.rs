@@ -89,17 +89,17 @@ pub enum HoverButton {
     /// Toggles whether the window is always on top.
     OnTop,
     /// Takes the window out of the current layout.
-    Minimize,
+    Remove,
 }
 
 impl HoverButton {
     /// The buttons from the top one down.
-    pub const ALL: [Self; 2] = [Self::OnTop, Self::Minimize];
+    pub const ALL: [Self; 2] = [Self::OnTop, Self::Remove];
 
     fn text(self) -> &'static str {
         match self {
             Self::OnTop => "ALWAYS ON TOP",
-            Self::Minimize => "MINIMIZE",
+            Self::Remove => "REMOVE",
         }
     }
 }
@@ -319,7 +319,7 @@ pub fn button_element(
 }
 
 /// A slab outlined in black, with what the button is for and a mark beside it: a box that's
-/// filled in while the window is always on top, or the line that stands for minimizing.
+/// filled in while the window is always on top, or a minus sign for removing the window from the layout.
 fn paint_button(text: &mut TitlebarPainter, look: &ButtonLook) -> MemoryRenderBuffer {
     let scale = look.buffer_scale;
     let s = scale as f32;
@@ -370,10 +370,10 @@ fn paint_button(text: &mut TitlebarPainter, look: &ButtonLook) -> MemoryRenderBu
                 );
             }
         }
-        // Along the bottom of where the box would be.
-        HoverButton::Minimize => {
-            let bottom = top + box_size;
-            canvas.fill(left, bottom - line, left + box_size, bottom, INK);
+        // A minus sign across the middle of where the box would be.
+        HoverButton::Remove => {
+            let above = top + (box_size - line) / 2;
+            canvas.fill(left, above, left + box_size, above + line, INK);
         }
     }
     let baseline = (height as f32 + titlebar::CAP_HEIGHT * BUTTON_TEXT_SIZE * s) / 2.0;
@@ -435,11 +435,11 @@ mod tests {
     #[test]
     fn the_buttons_are_in_the_middle_one_under_the_other() {
         assert_eq!(zone(700.0, 530.0), Zone::Button(HoverButton::OnTop));
-        assert_eq!(zone(700.0, 570.0), Zone::Button(HoverButton::Minimize));
+        assert_eq!(zone(700.0, 570.0), Zone::Button(HoverButton::Remove));
         // Between them is neither.
         assert_eq!(zone(700.0, 550.0), Zone::Move);
         let top = button_rect(frame(), HoverButton::OnTop);
-        let bottom = button_rect(frame(), HoverButton::Minimize);
+        let bottom = button_rect(frame(), HoverButton::Remove);
         assert_eq!(top.size, BUTTON_SIZE.into());
         assert_eq!(bottom.size, BUTTON_SIZE.into());
         assert_eq!(top.loc.x, bottom.loc.x);

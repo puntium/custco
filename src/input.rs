@@ -564,7 +564,7 @@ impl State {
                         (Some(Zone::Button(pressed)), _) => {
                             match pressed {
                                 HoverButton::OnTop => self.toggle_always_on_top(&window),
-                                HoverButton::Minimize => {
+                                HoverButton::Remove => {
                                     self.dismiss(&window);
                                 }
                             }
