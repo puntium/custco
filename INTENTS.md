@@ -49,6 +49,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - The hatching only ever draws whole slashes, never partial ones cut off at either end.
 - The slashes have a slight 3D look, as if each one is cut into the material. Their shadows and highlights take their colour from the bar's colour, rather than being neutral grey.
 - Title bars have an X button in the corner that closes the window. Its X has the same engraved look as the slashes, with thinner strokes than the first mockup.
+- Title bars have a minimize button next to the X button. It removes the window from the current layout.
+- Windows that draw their own title bar are told, through the protocol for it, to offer a minimize button.
 
 ### Moving windows
 
@@ -56,7 +58,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Two-finger scrolling that starts with the mouse over a window's title bar moves the window around the screen. Holding Super while two-finger scrolling moves the window under the mouse from anywhere on it.
 - Two-finger dragging always moves the window along with the fingers, whether or not the user has natural scrolling on. There is no case where it moves the opposite way.
 - A window's title bar is orange while a two-finger scroll would move it, so it's clear whether scrolling again moves the same window.
-- Hovering over a window while holding Super also shows a button in the middle of the window that toggles whether the window is always on top (see Always on top and window rules), and zones along its edges that resize it (see Resizing).
+- Hovering over a window while holding Super also shows a button in the middle of the window that toggles whether the window is always on top (see Always on top and window rules), a minimize option next to it, and zones along its edges that resize it (see Resizing).
 - Windows can be moved around with the keyboard (see Snapping and maximizing).
 - Moving a window keeps the same margin as snapping and maximizing: a window squeezes against the side margins rather than the screen edges, can't go below the margin above the bottom of the screen, and stops at the margin below the top of the screen or the panels there, growth from a squeeze included.
 - Experiment: a window moved against the left or right side squeezes up against it, and no part of it goes past that side. The further it's pushed, the narrower it gets, and it grows taller to keep its overall pixel area. The top and bottom of the screen don't squeeze windows.
@@ -83,7 +85,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Double-clicking a window's title bar maximizes it, with a transition animation. Win+Up maximizes an unsnapped window. Every move with Win+arrows glides the same way: snapping to halves and quarters, unsnapping, maximizing and unmaximizing.
 - While a window glides, its old contents crossfade to its new contents rather than switching in one frame. The fade starts once the app has drawn at the new size.
 - Fullscreen is only ever app-driven, with no custco shortcut for it.
-- An app asking to minimize itself hides the window, and Alt+Tab brings it back.
+- An app asking to minimize itself behaves like custco's own minimize: the window is removed from the current layout only.
 
 ### Resizing
 
@@ -98,6 +100,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### Alt+Tab
 
 - Alt+Tab switches between windows, not between apps the way macOS does.
+- Alt+Tab lists windows the same way the task bar does: the current layout's windows are prioritized, then the other windows are shown. A divider in the popover splits the two groups.
 - The switcher's popover is a horizontal list of the windows' icons.
 - While the switcher is up, the chosen window looks normal and is drawn on top of all the others. Every other window is faded, desaturated and transparent, so the selection pops.
 - Windows transition between the two looks as the user tabs from one to the next, rather than snapping.
@@ -347,3 +350,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Decided that whether a window is always on top is a per-layout state.
 - After trying it, changed the resize zones from 15% to 10% in from each edge, and asked for them to be a more orange-ish colour, to match the title bar's treatment in this state.
 - Asked for the zones not to overlap the title bar on the top side, and for them to have at least some reasonable minimum thickness, suggesting 100px.
+- Asked for a minimize button next to the X button in the title bar, which removes the window from the current layout, and for the protocol that tells self-decorating windows to offer a minimize button to be implemented.
+- Changed what an app asking to minimize itself does: it behaves like custco's own minimize, removing the window from the current layout only, where it used to hide the window everywhere with Alt+Tab bringing it back.
+- Asked for a minimize option in the Super-hover UI in the middle of the window.
+- Asked for Alt+Tab to list windows the same way the task bar does: prioritize the current layout's windows, then show the other windows.
+- Asked for a split divider in the Alt+Tab popover between the current layout's windows and the others.

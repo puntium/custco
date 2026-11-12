@@ -1,7 +1,8 @@
 //! The window switcher. Alt+Tab steps through the windows from the most recently used, with
 //! a strip of their icons across the screen and every window but the chosen one faded, and
-//! letting go of Alt lands on the chosen one. Minimized windows come after the rest, and
-//! landing on one brings it back.
+//! letting go of Alt lands on the chosen one. The windows the current layout shows come first,
+//! as they do in the task bar, and the rest come after them. Landing on one of the rest brings
+//! up the layout it was most recently used in.
 //!
 //! The pointer works the strip too. Moving it over an icon chooses that window, and clicking
 //! an icon lands on it. A pointer that's merely sitting where the strip comes up chooses
@@ -39,6 +40,11 @@ const PADDING: i32 = 16;
 /// A cell in the strip, holding one window's icon.
 const CELL: i32 = 72;
 const CELL_GAP: i32 = 8;
+/// The room the divider takes between the windows on screen and the others, which is a rule
+/// with a cell gap either side of it, less the one gap that's between any two cells.
+const DIVIDER: i32 = OUTLINE + CELL_GAP;
+/// How far the divider stops short of the top and bottom of the cells.
+const DIVIDER_INSET: i32 = 8;
 const ICON: i32 = 48;
 /// Space between the strip and the chosen window's title under it.
 const CAPTION_GAP: i32 = 10;
@@ -52,10 +58,12 @@ const PAPER: Rgb = rgb(0xf4f1ea);
 /// that a nudge too small to be meant doesn't.
 const POINTER_SLOP: f64 = 6.0;
 
-/// Which windows are being switched between, most recently used first, and which one the
-/// cursor is on.
+/// Which windows are being switched between, and which one the cursor is on. The windows on
+/// screen come first and the others after, each lot most recently used first.
 pub struct Switcher {
     windows: Vec<Window>,
+    /// How many of them, from the start, were on screen when the switcher came up.
+    here: usize,
     cursor: usize,
     /// Where the pointer was when the keyboard last moved the cursor. Until it gets away from
     /// there it chooses nothing, however it's nudged, so the strip coming up under the pointer
@@ -75,6 +83,8 @@ pub enum StripPart {
 /// Where the strip's parts are, in logical pixels.
 struct Layout {
     count: i32,
+    /// How many cells come before the divider, when there are cells on both sides of one.
+    split: Option<i32>,
     /// The slab's size.
     size: Size<i32, Logical>,
     /// The first cell's left edge, from the slab's. The row sits centred, so this is off the
@@ -83,15 +93,19 @@ struct Layout {
 }
 
 impl Layout {
-    /// The strip for `count` windows on an output `output_width` wide.
-    fn new(count: usize, output_width: i32) -> Self {
-        let count = count as i32;
-        let row_width = count * CELL + (count - 1).max(0) * CELL_GAP;
+    /// The strip for `count` windows, the first `here` of them on screen, on an output
+    /// `output_width` wide.
+    fn new(count: usize, here: usize, output_width: i32) -> Self {
+        let (count, here) = (count as i32, here as i32);
+        let split = (0 < here && here < count).then_some(here);
+        let divider = if split.is_some() { DIVIDER } else { 0 };
+        let row_width = count * CELL + (count - 1).max(0) * CELL_GAP + divider;
         let max_width = output_width - 2 * PADDING;
         let width = (row_width + 2 * PADDING).min(max_width.max(CELL));
         let height = PADDING + CELL + CAPTION_GAP + CAPTION_HEIGHT + PADDING;
         Self {
             count,
+            split,
             size: (width, height).into(),
             row_left: (width - row_width) / 2,
         }
@@ -108,7 +122,15 @@ impl Layout {
 
     /// A cell's left edge, from the slab's.
     fn cell_left(&self, index: i32) -> i32 {
-        self.row_left + index * (CELL + CELL_GAP)
+        let past_divider = self.split.is_some_and(|split| index >= split);
+        let divider = if past_divider { DIVIDER } else { 0 };
+        self.row_left + index * (CELL + CELL_GAP) + divider
+    }
+
+    /// The divider's left edge, from the slab's, if there is one.
+    fn divider_left(&self) -> Option<i32> {
+        self.split
+            .map(|split| self.cell_left(split) - CELL_GAP - OUTLINE)
     }
 
     /// The part of the strip at `pos` on an output `output_size` big.
@@ -121,17 +143,15 @@ impl Layout {
         if !slab.contains(pos) {
             return None;
         }
-        let x = pos.x - slab.loc.x - self.row_left as f64;
+        let x = pos.x - slab.loc.x;
         let y = pos.y - slab.loc.y - PADDING as f64;
-        let pitch = (CELL + CELL_GAP) as f64;
-        let index = (x / pitch).floor();
-        let on_a_cell = (0.0..CELL as f64).contains(&y)
-            && (0.0..self.count as f64).contains(&index)
-            && x - index * pitch < CELL as f64;
-        Some(if on_a_cell {
-            StripPart::Cell(index as usize)
-        } else {
-            StripPart::Slab
+        let cell = (0..self.count).find(|&index| {
+            let left = self.cell_left(index) as f64;
+            (left..left + CELL as f64).contains(&x)
+        });
+        Some(match cell {
+            Some(index) if (0.0..CELL as f64).contains(&y) => StripPart::Cell(index as usize),
+            _ => StripPart::Slab,
         })
     }
 }
@@ -146,6 +166,9 @@ fn has_left(rest: Point<f64, Logical>, location: Point<f64, Logical>) -> bool {
 /// What the switcher shows: the windows in order, and the one chosen.
 pub struct SwitcherView {
     pub windows: Vec<Window>,
+    /// How many of them, from the start, the current layout shows. The rest come after a
+    /// divider.
+    pub here: usize,
     pub cursor: usize,
 }
 
@@ -185,13 +208,29 @@ impl State {
             // is above the rest whether it was or not.
             let mut windows: Vec<Window> = self.space.elements().rev().cloned().collect();
             most_recent_first(&mut windows, last_focused);
-            windows.extend(self.minimized_windows().cloned());
+            let on_screen = windows.len();
+            // Then the windows this layout doesn't show.
+            let others = self.layouts.windows().iter();
+            let mut others: Vec<Window> = others
+                .filter(|window| !self.is_on_screen(window))
+                .cloned()
+                .collect();
+            most_recent_first(&mut others, last_focused);
+            windows.extend(others);
             if windows.is_empty() {
                 return;
             }
+            // The cursor starts on the window in use, to step off it. With nothing on screen
+            // there isn't one, and the first step forwards is onto the first window.
+            let cursor = if on_screen == 0 && !backwards {
+                windows.len() - 1
+            } else {
+                0
+            };
             self.switcher = Some(Switcher {
                 windows,
-                cursor: 0,
+                here: on_screen,
+                cursor,
                 pointer_rest: None,
             });
             // The strip is over whatever the pointer was on.
@@ -252,7 +291,7 @@ impl State {
         let switcher = self.switcher.as_ref()?;
         // Every output shows the strip.
         let geometry = self.space.output_geometry(self.output_at(pos)?)?;
-        Layout::new(switcher.windows.len(), geometry.size.w)
+        Layout::new(switcher.windows.len(), switcher.here, geometry.size.w)
             .part_at(geometry.size, pos - geometry.loc.to_f64())
     }
 
@@ -264,7 +303,8 @@ impl State {
         }
     }
 
-    /// Letting go of Alt: focuses the window under the cursor.
+    /// Letting go of Alt: focuses the window under the cursor, bringing up a layout that shows
+    /// it if this one doesn't.
     pub fn finish_switch(&mut self) {
         self.prune_switcher();
         if let Some(switcher) = self.switcher.take() {
@@ -286,12 +326,10 @@ impl State {
             return;
         };
         let chosen = switcher.windows[switcher.cursor].clone();
-        let space = &self.space;
-        let minimized = &self.minimized;
-        switcher.windows.retain(|window| {
-            space.elements().any(|element| element == window)
-                || minimized.iter().any(|m| m.window == *window)
-        });
+        let open = self.layouts.windows();
+        let before = &switcher.windows[..switcher.here];
+        switcher.here = before.iter().filter(|w| open.contains(w)).count();
+        switcher.windows.retain(|window| open.contains(window));
         if switcher.windows.is_empty() {
             self.switcher = None;
             self.refresh_pointer_focus();
@@ -330,6 +368,7 @@ impl State {
     pub fn switcher_view(&self) -> Option<SwitcherView> {
         self.switcher.as_ref().map(|switcher| SwitcherView {
             windows: switcher.windows.clone(),
+            here: switcher.here,
             cursor: switcher.cursor,
         })
     }
@@ -340,6 +379,8 @@ impl State {
 struct Appearance {
     /// Each window's title, app ID and process name.
     entries: Vec<(String, Option<String>, String)>,
+    /// How many of them come before the divider.
+    here: usize,
     cursor: usize,
     output_width: i32,
     buffer_scale: i32,
@@ -379,11 +420,12 @@ impl SwitcherPainter {
                     (title, app_id, titlebar::process_name_of(window))
                 })
                 .collect(),
+            here: view.here,
             cursor: view.cursor,
             output_width: size.w,
             buffer_scale: scale.ceil() as i32,
         };
-        let layout = Layout::new(appearance.entries.len(), size.w);
+        let layout = Layout::new(appearance.entries.len(), appearance.here, size.w);
         if self.painted.as_ref().map(|(a, ..)| a) != Some(&appearance) {
             let buffer = self.paint(text, &appearance, &layout);
             self.painted = Some((appearance, buffer));
@@ -410,8 +452,9 @@ impl SwitcherPainter {
             .as_ref()
     }
 
-    /// A paper slab outlined in black, with a cell per window across it and the chosen
-    /// window's title underneath. The chosen cell is filled in its app's colour, and the other
+    /// A paper slab outlined in black, with a cell per window across it, a rule between the
+    /// windows the current layout shows and the others, and the chosen window's title
+    /// underneath. The chosen cell is filled in its app's colour, and the other
     /// icons are washed out like the windows behind them.
     fn paint(
         &mut self,
@@ -437,6 +480,16 @@ impl SwitcherPainter {
         canvas.fill(width - line, 0, width, height, INK);
 
         let row_top = PADDING * scale;
+        if let Some(left) = layout.divider_left() {
+            let inset = DIVIDER_INSET * scale;
+            canvas.fill(
+                left * scale,
+                row_top + inset,
+                (left + OUTLINE) * scale,
+                row_top + CELL * scale - inset,
+                INK,
+            );
+        }
         for (i, (_, app_id, process)) in appearance.entries.iter().enumerate() {
             let chosen = i == appearance.cursor;
             let cell_left = layout.cell_left(i as i32) * scale;
@@ -614,7 +667,7 @@ mod tests {
         // Three windows make a slab 264 by 128, which on this output is at (368, 336), with
         // cells 72 across and 8 apart starting 16 in from its corner.
         let output = Size::from((1000, 800));
-        let layout = Layout::new(3, output.w);
+        let layout = Layout::new(3, 3, output.w);
         let part_at = |x: f64, y: f64| layout.part_at(output, (x, y).into());
         assert_eq!(part_at(384.0, 352.0), Some(StripPart::Cell(0)));
         assert_eq!(part_at(455.5, 423.5), Some(StripPart::Cell(0)));
@@ -635,7 +688,7 @@ mod tests {
         // Five windows want 424 across, and get 168, at 16 from the left. The row stays
         // centred, so the middle cell is whole and its neighbours are cut off at the edges.
         let output = Size::from((200, 400));
-        let layout = Layout::new(5, output.w);
+        let layout = Layout::new(5, 5, output.w);
         let part_at = |x: f64| layout.part_at(output, (x, 200.0).into());
         assert_eq!(part_at(10.0), None);
         assert_eq!(part_at(20.0), Some(StripPart::Cell(1)));
@@ -652,5 +705,35 @@ mod tests {
         assert!(!has_left(rest, (503.0, 378.0).into()));
         assert!(has_left(rest, (500.0, 386.0).into()));
         assert!(has_left(rest, (460.0, 380.0).into()));
+    }
+
+    #[test]
+    fn a_divider_parts_the_windows_on_screen_from_the_others() {
+        let output: Size<i32, Logical> = (1000, 600).into();
+        let layout = Layout::new(4, 2, output.w);
+        let plain = Layout::new(4, 4, output.w);
+        assert_eq!(layout.size.w, plain.size.w + DIVIDER);
+        // The gap between the second and third cells is wider by the divider, which is in the
+        // middle of it.
+        let gap = layout.cell_left(2) - (layout.cell_left(1) + CELL);
+        assert_eq!(gap, CELL_GAP + DIVIDER);
+        let divider = layout.divider_left().unwrap();
+        assert_eq!(divider - (layout.cell_left(1) + CELL), CELL_GAP);
+        assert_eq!(layout.cell_left(2) - (divider + OUTLINE), CELL_GAP);
+
+        // The cells past it are still where a click finds them.
+        let at = |x: i32| {
+            let origin = layout.location(output);
+            let pos = (f64::from(origin.x + x), f64::from(origin.y + PADDING + 5));
+            layout.part_at(output, pos.into())
+        };
+        assert_eq!(at(layout.cell_left(1) + 1), Some(StripPart::Cell(1)));
+        assert_eq!(at(divider), Some(StripPart::Slab));
+        assert_eq!(at(layout.cell_left(2) + 1), Some(StripPart::Cell(2)));
+        assert_eq!(at(layout.cell_left(3) + CELL - 1), Some(StripPart::Cell(3)));
+
+        // With every window on one side there's nothing to part.
+        assert!(Layout::new(4, 0, output.w).divider_left().is_none());
+        assert!(plain.divider_left().is_none());
     }
 }

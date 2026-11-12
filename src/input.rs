@@ -28,7 +28,7 @@ use crate::{
     scroll_move,
     snap::Direction,
     state::{State, WindowPart},
-    super_hover::Zone,
+    super_hover::{HoverButton, Zone},
 };
 
 enum Action {
@@ -538,8 +538,11 @@ impl State {
                         .map(|(_, zone)| zone);
                     self.focus_window(&window, serial);
                     match (zone, part) {
-                        (Some(Zone::OnTopButton), _) => {
-                            self.toggle_always_on_top(&window);
+                        (Some(Zone::Button(pressed)), _) => {
+                            match pressed {
+                                HoverButton::OnTop => self.toggle_always_on_top(&window),
+                                HoverButton::Minimize => self.remove_from_current_layout(&window),
+                            }
                             self.swallowed_buttons.push(button);
                             return;
                         }
@@ -554,7 +557,9 @@ impl State {
                         }
                         (None, WindowPart::Surface(_)) => {}
                         _ if button != BTN_LEFT => {}
-                        (None, WindowPart::CloseButton) => self.close_pressed = Some(window),
+                        (None, WindowPart::Button(pressed)) => {
+                            self.button_pressed = Some((window, pressed))
+                        }
                         (None, part) => frame_press = Some((window, part)),
                     }
                 }
@@ -592,7 +597,7 @@ impl State {
         pointer.frame(self);
 
         if state == ButtonState::Released && button == BTN_LEFT {
-            self.release_close_button();
+            self.release_title_button();
         }
 
         if let Some((window, part)) = frame_press {

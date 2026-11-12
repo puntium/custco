@@ -50,7 +50,7 @@ impl State {
             location: pointer.current_location(),
         };
         match part {
-            WindowPart::Surface(_) | WindowPart::CloseButton | WindowPart::Backdrop => {}
+            WindowPart::Surface(_) | WindowPart::Button(_) | WindowPart::Backdrop => {}
             WindowPart::Titlebar => self.start_move(window, start_data, serial),
             WindowPart::ResizeHandle(edge) => self.start_resize(window, edge, start_data, serial),
         }

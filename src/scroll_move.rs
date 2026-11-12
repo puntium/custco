@@ -194,7 +194,7 @@ impl State {
             return Some((window, hold));
         }
         match part {
-            WindowPart::Titlebar | WindowPart::CloseButton => Some((window, Hold::Titlebar)),
+            WindowPart::Titlebar | WindowPart::Button(_) => Some((window, Hold::Titlebar)),
             _ => None,
         }
     }

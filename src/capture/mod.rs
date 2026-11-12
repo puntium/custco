@@ -114,7 +114,7 @@ pub enum Target {
 
 impl Target {
     /// The output whose frames captures of this are taken along with: the output itself, or
-    /// the one a window is on. A minimized window isn't on any, so its captures wait.
+    /// the one a window is on. A window the layout doesn't show isn't on any, so its captures wait.
     fn output(&self, space: &Space<Window>) -> Option<Output> {
         match self {
             Self::Output(output) => Some(output.clone()),
@@ -943,7 +943,7 @@ fn clip_damage(
         .collect()
 }
 
-/// The output most of `window` is on. A window that isn't on any, like a minimized one, has
+/// The output most of `window` is on. A window that isn't on any, like one the layout doesn't show, has
 /// none.
 fn home_output(space: &Space<Window>, window: &Window) -> Option<Output> {
     let window = space.element_geometry(window)?;

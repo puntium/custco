@@ -62,13 +62,12 @@ use crate::{
     layers::Under,
     layouts::Layouts,
     locale1,
-    minimize::Minimized,
     scroll_move::Scroll,
     shell_click::ShellClick,
     super_hover::Zone,
     switcher::{self, Switcher, SwitcherPainter},
     taskbar::TaskbarPainter,
-    titlebar::{self, CloseButton, TitlebarPainter, TITLEBAR_HEIGHT},
+    titlebar::{self, ButtonLook, TitleButton, TitlebarPainter, TITLEBAR_HEIGHT},
 };
 
 /// Offset between successive new windows, so they don't stack exactly.
@@ -89,7 +88,7 @@ pub type SurfaceHit = (WlSurface, Point<f64, Logical>);
 pub enum WindowPart {
     Surface(SurfaceHit),
     Titlebar,
-    CloseButton,
+    Button(TitleButton),
     ResizeHandle(ResizeEdge),
     /// The black around a fullscreen window that doesn't fill its output.
     Backdrop,
@@ -110,8 +109,6 @@ pub struct State {
     pub painters: Painters,
     /// The window switcher, while Alt+Tab has it up.
     pub switcher: Option<Switcher>,
-    /// Windows that are minimized, the most recently minimized last.
-    pub minimized: Vec<Minimized>,
     /// The layouts, and what each one shows of the windows.
     pub layouts: Layouts,
     pub active_resize: Option<(Window, ResizeEdge)>,
@@ -123,8 +120,9 @@ pub struct State {
     pub idle_inhibitors: Vec<WlSurface>,
     pub pending_popup_grab: Option<(PopupSurface, WlSeat, Serial)>,
     pub scroll: Option<Scroll>,
-    /// The window whose close button the left button went down on, until it comes back up.
-    pub close_pressed: Option<Window>,
+    /// The title bar button the left button went down on, and its window, until it comes back
+    /// up.
+    pub button_pressed: Option<(Window, TitleButton)>,
     /// The last press on a title bar, which a second one soon after makes a double click.
     pub titlebar_press: Option<TitlebarPress>,
     /// The buttons whose presses custco kept from the clients, and whose releases it has to
@@ -235,7 +233,6 @@ impl State {
                 cursor: crate::cursor::Cursor::new(cursor_look),
             },
             switcher: None,
-            minimized: Vec::new(),
             layouts: Layouts::new(),
             active_resize: None,
             resize_edge_in_reach: None,
@@ -244,7 +241,7 @@ impl State {
             idle_inhibitors: Vec::new(),
             pending_popup_grab: None,
             scroll: None,
-            close_pressed: None,
+            button_pressed: None,
             titlebar_press: None,
             swallowed_buttons: Vec::new(),
             shell_click: ShellClick::default(),
@@ -332,13 +329,13 @@ impl State {
         if let Some(edge) = self.resize_edge_in_reach {
             return CursorImageStatus::Named(handles::cursor_icon(edge));
         }
-        // With Win held, so does being where a drag would resize the window, or over its
-        // button.
+        // With Win held, so does being where a drag would resize the window, or over one of
+        // its buttons.
         match self.super_hover() {
             Some((_, Zone::Resize(edge))) => {
                 return CursorImageStatus::Named(handles::cursor_icon(edge));
             }
-            Some((_, Zone::OnTopButton)) => return CursorImageStatus::Named(CursorIcon::Pointer),
+            Some((_, Zone::Button(_))) => return CursorImageStatus::Named(CursorIcon::Pointer),
             Some((_, Zone::Move)) | None => {}
         }
         let over_client = self
@@ -427,10 +424,9 @@ impl State {
             let titlebar =
                 Rectangle::new(frame.loc, (frame.size.w, titlebar::height(window)).into());
             if titlebar.to_f64().contains(pos) {
-                let part = if titlebar::close_button_contains(frame, pos) {
-                    WindowPart::CloseButton
-                } else {
-                    WindowPart::Titlebar
+                let part = match titlebar::button_at(frame, pos) {
+                    Some(button) => WindowPart::Button(button),
+                    None => WindowPart::Titlebar,
                 };
                 return Some((window.clone(), part));
             }
@@ -439,36 +435,43 @@ impl State {
         })
     }
 
-    /// The close button the pointer is doing something to, if any, and what.
-    pub fn close_button_look(&self) -> Option<(Window, CloseButton)> {
+    /// The title bar button the pointer is doing something to, if any, and what.
+    pub fn title_button_look(&self) -> Option<(Window, TitleButton, ButtonLook)> {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let under = match self.under(pointer.current_location()) {
-            Some(Under::Window(window, WindowPart::CloseButton)) => Some(window),
+            Some(Under::Window(window, WindowPart::Button(button))) => Some((window, button)),
             _ => None,
         };
-        match &self.close_pressed {
-            // Letting go anywhere else won't close it, so it only looks pressed while it would.
-            Some(pressed) => {
-                (under.as_ref() == Some(pressed)).then(|| (pressed.clone(), CloseButton::Pressed))
-            }
+        match &self.button_pressed {
+            // Letting go anywhere else won't do anything, so it only looks pressed while it
+            // would.
+            Some(pressed) => (under.as_ref() == Some(pressed))
+                .then(|| (pressed.0.clone(), pressed.1, ButtonLook::Pressed)),
             None if pointer.is_grabbed() => None,
-            None => under.map(|window| (window, CloseButton::Hovered)),
+            None => under.map(|(window, button)| (window, button, ButtonLook::Hovered)),
         }
     }
 
-    /// Closes `window` if the button was let go over the close button it was pressed on.
-    pub fn release_close_button(&mut self) {
-        let Some(pressed) = self.close_pressed.take() else {
+    /// Does what the title bar button that was pressed is for, if the mouse button was let go
+    /// over it.
+    pub fn release_title_button(&mut self) {
+        let Some(pressed) = self.button_pressed.take() else {
             return;
         };
-        if let Some(Under::Window(window, WindowPart::CloseButton)) =
-            self.under(self.pointer_location())
-        {
-            if window == pressed {
+        let under = match self.under(self.pointer_location()) {
+            Some(Under::Window(window, WindowPart::Button(button))) => Some((window, button)),
+            _ => None,
+        };
+        if under.as_ref() != Some(&pressed) {
+            return;
+        }
+        match pressed {
+            (window, TitleButton::Close) => {
                 if let Some(toplevel) = window.toplevel() {
                     toplevel.send_close();
                 }
             }
+            (window, TitleButton::Minimize) => self.remove_from_current_layout(&window),
         }
     }
 
@@ -484,8 +487,8 @@ impl State {
         self.set_keyboard_focus(surface, serial);
     }
 
-    /// Brings `window` to the front and focuses it, back from minimized if that's where it is,
-    /// or by bringing up a layout that shows it if the current one doesn't.
+    /// Brings `window` to the front and focuses it, by bringing up a layout that shows it if
+    /// the current one doesn't.
     pub fn show_window(&mut self, window: &Window) {
         self.reveal_window(window);
     }

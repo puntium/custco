@@ -39,7 +39,7 @@ impl State {
         if snap::is_snapped(window) || fullscreen::is_fullscreen(window) {
             return;
         }
-        // A parent that isn't on screen, a minimized one say, gives nothing to go over.
+        // A parent that isn't on screen, one the layout doesn't show say, gives nothing to go over.
         let over_parent = self.parent_of(window).and_then(|parent| {
             let parent_frame = self.window_frame(&parent)?;
             Some((parent_frame, self.usable_area_of(&parent)))

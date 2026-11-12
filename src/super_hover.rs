@@ -1,8 +1,8 @@
 //! What holding Win shows on the window under the pointer, which is what the pointer can do to
 //! it from where it is. Bands along the sides and corners of the window's own area, which leave
 //! its title bar clear, are where a drag or a
-//! two-finger scroll resizes it, a button in its middle toggles whether it's always on top in
-//! the current layout, and anywhere else moves it.
+//! two-finger scroll resizes it, two buttons in its middle toggle whether it's always on top
+//! in the current layout and take it out of the current layout, and anywhere else moves it.
 
 use std::cell::RefCell;
 
@@ -39,12 +39,13 @@ const BAND_MIN: i32 = 100;
 /// The most of a window's width or height one band takes, whatever the minimum, so that a
 /// small window keeps a middle to be moved by.
 const BAND_LIMIT: i32 = 3;
-/// The button's size, on a window with room for it.
+/// Each button's size, on a window with room for them.
 const BUTTON_SIZE: (i32, i32) = (176, 40);
-/// The most the button takes of the width and height the bands leave free in the middle, so
-/// that it never touches them.
+/// Space between one button and the next one down.
+const BUTTON_GAP: i32 = 8;
+/// The most the buttons take of the width and height the bands leave free in the middle, so
+/// that they never touch them.
 const BUTTON_SHARE: f64 = 0.8;
-const BUTTON_TEXT: &str = "ALWAYS ON TOP";
 const BUTTON_TEXT_SIZE: f32 = 11.5;
 const BUTTON_PADDING: f32 = 12.0;
 /// The side of the box that's filled in while the window is always on top.
@@ -79,8 +80,28 @@ const BANDS: [ResizeEdge; 8] = [
 pub enum Zone {
     Move,
     Resize(ResizeEdge),
-    /// The button that toggles whether the window is always on top.
-    OnTopButton,
+    Button(HoverButton),
+}
+
+/// A button in the middle of a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoverButton {
+    /// Toggles whether the window is always on top.
+    OnTop,
+    /// Takes the window out of the current layout.
+    Minimize,
+}
+
+impl HoverButton {
+    /// The buttons from the top one down.
+    pub const ALL: [Self; 2] = [Self::OnTop, Self::Minimize];
+
+    fn text(self) -> &'static str {
+        match self {
+            Self::OnTop => "ALWAYS ON TOP",
+            Self::Minimize => "MINIMIZE",
+        }
+    }
 }
 
 /// How thick the bands along the sides of `area` are, across then down.
@@ -92,16 +113,25 @@ fn band_thickness(area: Rectangle<i32, Logical>) -> (i32, i32) {
     (thickness(area.size.w), thickness(area.size.h))
 }
 
-/// Where the button is, in the middle of `area`, which is a window without its title bar.
-pub fn button_rect(area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+/// Where `button` is: the buttons are one under the other in the middle of `area`, which is a
+/// window without its title bar.
+pub fn button_rect(area: Rectangle<i32, Logical>, button: HoverButton) -> Rectangle<i32, Logical> {
     let (bw, bh) = band_thickness(area);
-    let fit = |wanted: i32, room: i32| wanted.min((f64::from(room) * BUTTON_SHARE) as i32);
-    let (w, h) = (
-        fit(BUTTON_SIZE.0, area.size.w - 2 * bw),
-        fit(BUTTON_SIZE.1, area.size.h - 2 * bh),
-    );
+    let count = HoverButton::ALL.len() as i32;
+    let room = |length: i32, band: i32| (f64::from(length - 2 * band) * BUTTON_SHARE) as i32;
+    let gap = BUTTON_GAP.min(room(area.size.h, bh) / (2 * count));
+    let w = BUTTON_SIZE.0.min(room(area.size.w, bw));
+    let h = BUTTON_SIZE
+        .1
+        .min((room(area.size.h, bh) - gap * (count - 1)) / count);
+    let all = h * count + gap * (count - 1);
+    let index = HoverButton::ALL
+        .iter()
+        .position(|other| *other == button)
+        .unwrap_or(0) as i32;
+    let top = (area.size.h - all) / 2 + index * (h + gap);
     Rectangle::new(
-        area.loc + Point::from(((area.size.w - w) / 2, (area.size.h - h) / 2)),
+        area.loc + Point::from(((area.size.w - w) / 2, top)),
         (w, h).into(),
     )
 }
@@ -127,8 +157,9 @@ fn band_rect(frame: Rectangle<i32, Logical>, edge: ResizeEdge) -> Rectangle<i32,
 /// The zone that `pos` is in of `frame`, which is a window without its title bar. A point off
 /// it, as one on the title bar is, or on one of the window's menus can be, moves the window.
 pub fn zone_at(frame: Rectangle<i32, Logical>, pos: Point<f64, Logical>) -> Zone {
-    if button_rect(frame).to_f64().contains(pos) {
-        return Zone::OnTopButton;
+    let on = |button: &HoverButton| button_rect(frame, *button).to_f64().contains(pos);
+    if let Some(button) = HoverButton::ALL.into_iter().find(on) {
+        return Zone::Button(button);
     }
     BANDS
         .into_iter()
@@ -156,7 +187,7 @@ impl State {
         // it is.
         let on_window = matches!(
             part,
-            WindowPart::Surface(_) | WindowPart::Titlebar | WindowPart::CloseButton
+            WindowPart::Surface(_) | WindowPart::Titlebar | WindowPart::Button(_)
         );
         if !on_window || fullscreen::is_fullscreen(&window) {
             return None;
@@ -223,41 +254,53 @@ pub fn band_elements(
     elements
 }
 
-/// Everything the button is painted from, to tell when it needs painting again.
+/// Everything a button is painted from, to tell when it needs painting again.
 #[derive(Clone, PartialEq)]
 struct ButtonLook {
+    button: HoverButton,
     size: (i32, i32),
+    /// Whether the window is always on top, which only that button shows.
     on: bool,
     hovered: bool,
     buffer_scale: i32,
 }
 
-type PaintedButton = RefCell<Option<(ButtonLook, MemoryRenderBuffer)>>;
+/// The buttons as last painted, in the order of [`HoverButton::ALL`].
+type PaintedButtons = RefCell<[Option<(ButtonLook, MemoryRenderBuffer)>; 2]>;
 
-/// The button of `window`, whose frame is `frame`, painted again only if it has to look
-/// different.
+/// One of the buttons of `window`, whose frame is `frame`, painted again only if it has to
+/// look different.
 pub fn button_element(
     renderer: &mut GlesRenderer,
     text: &mut TitlebarPainter,
     window: &Window,
     frame: Rectangle<i32, Logical>,
+    button: HoverButton,
     hovered: bool,
     scale: f64,
 ) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
-    let rect = button_rect(frame);
+    let rect = button_rect(frame, button);
     let look = ButtonLook {
+        button,
         size: (rect.size.w, rect.size.h),
-        on: stack::is_always_on_top(window),
+        on: button == HoverButton::OnTop && stack::is_always_on_top(window),
         hovered,
         buffer_scale: scale.ceil() as i32,
     };
 
-    window.user_data().insert_if_missing(PaintedButton::default);
-    let mut painted = window
+    window
         .user_data()
-        .get::<PaintedButton>()
+        .insert_if_missing(PaintedButtons::default);
+    let mut all = window
+        .user_data()
+        .get::<PaintedButtons>()
         .expect("just inserted")
         .borrow_mut();
+    let index = HoverButton::ALL
+        .iter()
+        .position(|other| *other == button)
+        .unwrap_or(0);
+    let painted = &mut all[index];
     if painted.as_ref().map(|(painted, _)| painted) != Some(&look) {
         let buffer = paint_button(text, &look);
         *painted = Some((look, buffer));
@@ -275,8 +318,8 @@ pub fn button_element(
     )
 }
 
-/// A slab outlined in black, with a box that's filled in while the window is always on top,
-/// and what the button is for beside it.
+/// A slab outlined in black, with what the button is for and a mark beside it: a box that's
+/// filled in while the window is always on top, or the line that stands for minimizing.
 fn paint_button(text: &mut TitlebarPainter, look: &ButtonLook) -> MemoryRenderBuffer {
     let scale = look.buffer_scale;
     let s = scale as f32;
@@ -303,7 +346,7 @@ fn paint_button(text: &mut TitlebarPainter, look: &ButtonLook) -> MemoryRenderBu
     let room = width as f32 - 2.0 * padding - box_size as f32 - BOX_GAP * s;
     let label = text
         .shape(
-            BUTTON_TEXT,
+            look.button.text(),
             Weight::EXTRA_BOLD,
             BUTTON_TEXT_SIZE * s,
             TITLE_TRACKING,
@@ -314,15 +357,24 @@ fn paint_button(text: &mut TitlebarPainter, look: &ButtonLook) -> MemoryRenderBu
     let content = box_size as f32 + BOX_GAP * s + label.width();
     let left = ((width as f32 - content) / 2.0).round() as i32;
     let top = (height - box_size) / 2;
-    canvas.fill(left, top, left + box_size, top + box_size, INK);
-    if !look.on {
-        canvas.fill(
-            left + line,
-            top + line,
-            left + box_size - line,
-            top + box_size - line,
-            fill,
-        );
+    match look.button {
+        HoverButton::OnTop => {
+            canvas.fill(left, top, left + box_size, top + box_size, INK);
+            if !look.on {
+                canvas.fill(
+                    left + line,
+                    top + line,
+                    left + box_size - line,
+                    top + box_size - line,
+                    fill,
+                );
+            }
+        }
+        // Along the bottom of where the box would be.
+        HoverButton::Minimize => {
+            let bottom = top + box_size;
+            canvas.fill(left, bottom - line, left + box_size, bottom, INK);
+        }
     }
     let baseline = (height as f32 + titlebar::CAP_HEIGHT * BUTTON_TEXT_SIZE * s) / 2.0;
     let x = left as f32 + box_size as f32 + BOX_GAP * s;
@@ -381,12 +433,19 @@ mod tests {
     }
 
     #[test]
-    fn the_button_is_in_the_middle() {
-        assert_eq!(zone(700.0, 550.0), Zone::OnTopButton);
-        let button = button_rect(frame());
-        assert_eq!(button.size, BUTTON_SIZE.into());
-        assert_eq!(button.loc.x - 100, 1300 - (button.loc.x + button.size.w));
-        assert_eq!(button.loc.y - 100, 1000 - (button.loc.y + button.size.h));
+    fn the_buttons_are_in_the_middle_one_under_the_other() {
+        assert_eq!(zone(700.0, 530.0), Zone::Button(HoverButton::OnTop));
+        assert_eq!(zone(700.0, 570.0), Zone::Button(HoverButton::Minimize));
+        // Between them is neither.
+        assert_eq!(zone(700.0, 550.0), Zone::Move);
+        let top = button_rect(frame(), HoverButton::OnTop);
+        let bottom = button_rect(frame(), HoverButton::Minimize);
+        assert_eq!(top.size, BUTTON_SIZE.into());
+        assert_eq!(bottom.size, BUTTON_SIZE.into());
+        assert_eq!(top.loc.x, bottom.loc.x);
+        assert_eq!(top.loc.x - 100, 1300 - (top.loc.x + top.size.w));
+        assert_eq!(bottom.loc.y, top.loc.y + top.size.h + BUTTON_GAP);
+        assert_eq!(top.loc.y - 100, 1000 - (bottom.loc.y + bottom.size.h));
     }
 
     #[test]
@@ -412,11 +471,13 @@ mod tests {
     }
 
     #[test]
-    fn the_button_stays_clear_of_the_bands_on_a_small_window() {
+    fn the_buttons_stay_clear_of_the_bands_and_each_other_on_a_small_window() {
         let small = Rectangle::new((0, 0).into(), (120, 60).into());
-        let button = button_rect(small);
+        let [top, bottom] = HoverButton::ALL.map(|button| button_rect(small, button));
+        assert!(!top.overlaps(bottom));
         for edge in BANDS {
-            assert!(!button.overlaps(band_rect(small, edge)), "{edge:?}");
+            assert!(!top.overlaps(band_rect(small, edge)), "{edge:?}");
+            assert!(!bottom.overlaps(band_rect(small, edge)), "{edge:?}");
         }
     }
 }

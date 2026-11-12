@@ -44,10 +44,10 @@ use crate::{
     layers::BELOW_WINDOWS,
     reload::ConfigNotice,
     state::State,
-    super_hover::{self, Zone},
+    super_hover::{self, HoverButton, Zone},
     switcher::{SwitcherPainter, SwitcherView},
     taskbar::{TaskbarPainter, TaskbarView},
-    titlebar::{self, CloseButton, Look, TitlebarPainter},
+    titlebar::{self, ButtonLook, Look, TitleButton, TitlebarPainter},
     transition,
 };
 
@@ -135,8 +135,8 @@ impl Backend {
 pub struct Marks {
     /// The window that scrolling would move right now.
     scroll_movable: Option<Window>,
-    /// The close button the pointer is doing something to, and its window.
-    close_button: Option<(Window, CloseButton)>,
+    /// The title bar button the pointer is doing something to, with its window.
+    title_button: Option<(Window, TitleButton, ButtonLook)>,
     /// The window showing its zones because Win is held over it, and the zone the pointer is
     /// in.
     super_hover: Option<(Window, Zone)>,
@@ -199,7 +199,7 @@ impl State {
     fn marks(&mut self) -> Marks {
         Marks {
             scroll_movable: self.scroll_movable_window(),
-            close_button: self.close_button_look(),
+            title_button: self.title_button_look(),
             super_hover: self.super_hover(),
             quit_prompt: self.quit_prompt_showing(),
             config_notice: self.config_notice_showing(),
@@ -411,11 +411,15 @@ pub fn scene_elements(
         if let Some((_, zone)) = hovered.filter(|(hovered, _)| hovered == window && alpha >= 1.0) {
             // They're laid out over the window without its title bar.
             let frame = Rectangle::new(location, shown.size);
-            let on_button = *zone == Zone::OnTopButton;
             let text = &mut painters.titlebar;
-            match super_hover::button_element(renderer, text, window, frame, on_button, scale) {
-                Ok(element) => elements.push(element.into()),
-                Err(error) => tracing::error!(?error, "failed to draw the always on top button"),
+            for button in HoverButton::ALL {
+                let hovered = *zone == Zone::Button(button);
+                match super_hover::button_element(
+                    renderer, text, window, frame, button, hovered, scale,
+                ) {
+                    Ok(element) => elements.push(element.into()),
+                    Err(error) => tracing::error!(?error, ?button, "failed to draw a button"),
+                }
             }
             let bands = super_hover::band_elements(window, frame, *zone, scale);
             elements.extend(bands.into_iter().map(Element::from));
@@ -459,16 +463,16 @@ pub fn scene_elements(
             } else {
                 Look::Unfocused
             };
-            let close = match &marks.close_button {
-                Some((pointed_at, close)) if pointed_at == window => *close,
-                _ => CloseButton::Idle,
+            let button = match &marks.title_button {
+                Some((pointed_at, button, look)) if pointed_at == window => Some((*button, *look)),
+                _ => None,
             };
             match painters.titlebar.element(
                 renderer,
                 window,
                 Rectangle::new(bar_location, (shown.size.w, bar_height).into()),
                 look,
-                close,
+                button,
                 scale,
                 alpha,
             ) {

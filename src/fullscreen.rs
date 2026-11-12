@@ -83,9 +83,6 @@ impl State {
         let Some(geometry) = self.space.output_geometry(&output) else {
             return;
         };
-        if self.is_minimized(window) {
-            self.unminimize(window);
-        }
         let Some(location) = self.space.element_location(window) else {
             return;
         };

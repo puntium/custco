@@ -7,10 +7,11 @@
 //! one place to the other.
 //!
 //! A new window is shown in the layout it opens in and no other. The task bar (`crate::taskbar`)
-//! is the way to show a window in more layouts, or take it out of one.
+//! is the way to show a window in more layouts. Minimizing a window takes it out of the
+//! current one, and so does the task bar.
 //!
-//! A window that no layout is showing right now is out of the `Space`, as a minimized one is,
-//! so it isn't drawn, can't be clicked and gets no frame callbacks. `Layouts::windows` has
+//! A window that no layout is showing right now is out of the `Space`, so it
+//! isn't drawn, can't be clicked and gets no frame callbacks. `Layouts::windows` has
 //! every window there is, on screen or off.
 
 use std::{
@@ -195,21 +196,6 @@ impl State {
         }
     }
 
-    /// Call for a window that has come back on screen by some other way than its layout
-    /// coming up, as a minimized one does. The current layout shows it from then on.
-    pub fn note_shown_here(&mut self, window: &Window) {
-        let on_top = with_spot(window, self.layouts.current, |spot| {
-            spot.shown = true;
-            spot.on_top
-        });
-        // Layouts may have come and gone while it was away.
-        self.set_always_on_top(window, on_top);
-        self.layouts
-            .leaving
-            .retain(|leaving| leaving.window != *window);
-        in_layouts(window).opacity.set(None);
-    }
-
     /// Makes `window` always on top in the current layout if it isn't there, and not if it
     /// is. The other layouts keep it as they have it.
     pub fn toggle_always_on_top(&mut self, window: &Window) {
@@ -238,7 +224,7 @@ impl State {
         }
     }
 
-    fn is_on_screen(&self, window: &Window) -> bool {
+    pub fn is_on_screen(&self, window: &Window) -> bool {
         self.space.element_location(window).is_some()
     }
 
@@ -344,7 +330,7 @@ impl State {
             .layouts
             .windows
             .iter()
-            .filter(|window| spot(window, target).shown && !self.is_minimized(window))
+            .filter(|window| spot(window, target).shown)
             .cloned()
             .collect();
         for window in &arriving {
@@ -453,13 +439,10 @@ impl State {
         fade_to(window, 1.0, now);
     }
 
-    /// Brings `window` to the front, wherever it is: straight away if it's on screen, back
-    /// from minimized if that's where it is, and otherwise by bringing up the layout it was
-    /// most recently used in. A window that no layout shows joins the current one.
+    /// Brings `window` to the front, wherever it is: straight away if it's on screen, and
+    /// otherwise by bringing up the layout it was most recently used in. A window that no layout shows joins the current one.
     pub fn reveal_window(&mut self, window: &Window) {
-        if self.is_minimized(window) {
-            self.unminimize(window);
-        } else if self.is_on_screen(window) {
+        if self.is_on_screen(window) {
             self.focus_window(window, SERIAL_COUNTER.next_serial());
         } else if let Some(layout) = home_layout(window) {
             self.go_to_layout(layout);
@@ -474,10 +457,6 @@ impl State {
     /// Has the current layout show `window`, which comes up focused. It goes where this layout
     /// last had it, or failing that where it is in the layout it was most recently used in.
     pub fn add_to_current_layout(&mut self, window: &Window) {
-        if self.is_minimized(window) {
-            self.unminimize(window);
-            return;
-        }
         let current = self.layouts.current;
         if !self.is_on_screen(window) {
             let elsewhere = {

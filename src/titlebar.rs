@@ -1,6 +1,6 @@
 //! Title bars. A bar is a pastel picked by the window's app, holding the title, a run of
-//! slashes cut into the bar, the process name, and a close button, and the whole window sits in
-//! a black outline.
+//! slashes cut into the bar, the process name, a minimize button and a close button, and the whole
+//! window sits in a black outline.
 
 use std::{
     cell::{Cell, RefCell},
@@ -40,8 +40,8 @@ use crate::{fullscreen, reload::ConfigNotice};
 pub const TITLEBAR_HEIGHT: i32 = 30;
 /// Thickness of the outline around a window, and of the rules inside its title bar.
 pub const OUTLINE: i32 = 2;
-/// Width of the close button at the right end of a title bar, including the rule on its left.
-pub const CLOSE_WIDTH: i32 = 30;
+/// Width of each button at the right end of a title bar, including the rule on its left.
+pub const BUTTON_WIDTH: i32 = 30;
 
 const EXTRA_BOLD: &[u8] = include_bytes!(concat!(
     env!("CUSTCO_FONTS"),
@@ -96,7 +96,8 @@ const SLASH_WIDTH: f32 = 3.2;
 const SLASH_PITCH: f32 = 8.0;
 /// How far the walls of a groove reach into it, measured up and down the bar.
 const GROOVE_WALL: f32 = 1.0;
-/// How far the close button's X reaches from its centre, horizontally and vertically.
+/// How far the close button's X reaches from its centre, horizontally and vertically. The
+/// minimize button's line is as wide.
 const CROSS_REACH: f32 = 5.0;
 const PRESSED_SHADOW: f32 = 2.0;
 
@@ -118,9 +119,22 @@ pub enum Look {
     ScrollMovable,
 }
 
-/// What the pointer is doing to a close button.
+/// A button in a title bar.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum TitleButton {
+    /// Takes the window out of the current layout.
+    Minimize,
+    Close,
+}
+
+impl TitleButton {
+    /// The buttons from left to right, which end at the right end of the bar.
+    const ALL: [Self; 2] = [Self::Minimize, Self::Close];
+}
+
+/// What the pointer is doing to a title bar button.
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
-pub enum CloseButton {
+pub enum ButtonLook {
     #[default]
     Idle,
     Hovered,
@@ -175,13 +189,17 @@ fn kde_server_side(surface: &WlSurface) -> bool {
     })
 }
 
-/// Whether `pos` is on the close button of the window with this frame.
-pub fn close_button_contains(frame: Rectangle<i32, Logical>, pos: Point<f64, Logical>) -> bool {
-    let button = Rectangle::<i32, Logical>::new(
-        (frame.loc.x + frame.size.w - CLOSE_WIDTH, frame.loc.y).into(),
-        (CLOSE_WIDTH, TITLEBAR_HEIGHT).into(),
-    );
-    button.to_f64().contains(pos)
+/// The title bar button at `pos`, if there's one there, for the window with this frame.
+pub fn button_at(frame: Rectangle<i32, Logical>, pos: Point<f64, Logical>) -> Option<TitleButton> {
+    let buttons = TitleButton::ALL;
+    let left = frame.loc.x + frame.size.w - BUTTON_WIDTH * buttons.len() as i32;
+    (0i32..).zip(buttons).find_map(|(index, button)| {
+        let area = Rectangle::<i32, Logical>::new(
+            (left + index * BUTTON_WIDTH, frame.loc.y).into(),
+            (BUTTON_WIDTH, TITLEBAR_HEIGHT).into(),
+        );
+        area.to_f64().contains(pos).then_some(button)
+    })
 }
 
 #[derive(PartialEq)]
@@ -191,7 +209,8 @@ struct Appearance {
     color: Rgb,
     width: i32,
     look: Look,
-    close: CloseButton,
+    /// The button the pointer is doing something to, and what. The others are idle.
+    button: Option<(TitleButton, ButtonLook)>,
     buffer_scale: i32,
 }
 
@@ -298,7 +317,7 @@ impl TitlebarPainter {
     }
 
     /// `window`'s title bar, filling `bar`, whose height is always the title bar's own,
-    /// `alpha` opaque.
+    /// `alpha` opaque. `button` is the button the pointer is doing something to, and what.
     #[allow(clippy::too_many_arguments)]
     pub fn element(
         &mut self,
@@ -306,7 +325,7 @@ impl TitlebarPainter {
         window: &Window,
         bar: Rectangle<i32, Logical>,
         look: Look,
-        close: CloseButton,
+        button: Option<(TitleButton, ButtonLook)>,
         scale: f64,
         alpha: f32,
     ) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
@@ -318,7 +337,7 @@ impl TitlebarPainter {
             process,
             width: bar.size.w,
             look,
-            close,
+            button,
             buffer_scale: scale.ceil() as i32,
         };
 
@@ -480,22 +499,31 @@ impl TitlebarPainter {
         let mut canvas = Canvas::new(width, height, color);
         canvas.fill(0, bar_height, width, height, INK);
 
-        let close_left = width - CLOSE_WIDTH * scale;
-        canvas.fill(close_left, 0, close_left + OUTLINE * scale, bar_height, INK);
-        paint_close_button(
-            &mut canvas,
-            appearance.close,
-            (close_left + OUTLINE * scale, width),
-            bar_height,
-            color,
-            &tones,
-            s,
-        );
+        let buttons = TitleButton::ALL;
+        let buttons_left = width - BUTTON_WIDTH * scale * buttons.len() as i32;
+        for (index, button) in (0i32..).zip(buttons) {
+            let left = buttons_left + index * BUTTON_WIDTH * scale;
+            canvas.fill(left, 0, left + OUTLINE * scale, bar_height, INK);
+            let look = match appearance.button {
+                Some((pointed_at, look)) if pointed_at == button => look,
+                _ => ButtonLook::Idle,
+            };
+            paint_button(
+                &mut canvas,
+                button,
+                look,
+                (left + OUTLINE * scale, left + BUTTON_WIDTH * scale),
+                bar_height,
+                color,
+                &tones,
+                s,
+            );
+        }
 
         // The process name goes at the right, the title at the left, and the slashes take
         // whatever room is left between them. The process name gives way first.
         let (padding, gap) = (PADDING * s, SLASH_GAP * s);
-        let text_right = close_left as f32 - padding;
+        let text_right = buttons_left as f32 - padding;
         let mut process = self.shape(
             &appearance.process.to_uppercase(),
             Weight::SEMIBOLD,
@@ -507,7 +535,7 @@ impl TitlebarPainter {
         }
         let process_left = text_right - process.width();
         let slashes_right = if process.glyphs.is_empty() {
-            close_left as f32 - gap
+            buttons_left as f32 - gap
         } else {
             process_left - gap
         };
@@ -722,9 +750,12 @@ fn slash_positions(
     (0..count).map(move |i| start + i as f32 * pitch)
 }
 
-fn paint_close_button(
+/// Paints `button` between `left` and `right`, from the top of the bar down to `bottom`.
+#[allow(clippy::too_many_arguments)]
+fn paint_button(
     canvas: &mut Canvas,
-    look: CloseButton,
+    button: TitleButton,
+    look: ButtonLook,
     (left, right): (i32, i32),
     bottom: i32,
     bar: Rgb,
@@ -737,10 +768,19 @@ fn paint_close_button(
     let half_width = SLASH_WIDTH * s / (2.0 * SQRT_2);
     let inside = |x: f32, y: f32| {
         let (dx, dy) = (x - center.0, y - center.1);
-        let (along, across) = ((dx + dy) / SQRT_2, (dx - dy) / SQRT_2);
-        let length = reach * SQRT_2;
-        (across.abs() <= half_width && along.abs() <= length)
-            || (along.abs() <= half_width && across.abs() <= length)
+        match button {
+            // An X.
+            TitleButton::Close => {
+                let (along, across) = ((dx + dy) / SQRT_2, (dx - dy) / SQRT_2);
+                let length = reach * SQRT_2;
+                (across.abs() <= half_width && along.abs() <= length)
+                    || (along.abs() <= half_width && across.abs() <= length)
+            }
+            // A line along where the X's feet are.
+            TitleButton::Minimize => {
+                dx.abs() <= reach && (dy - (reach - half_width)).abs() <= half_width
+            }
+        }
     };
     let margin = reach + half_width * 2.0;
     let bounds = [
@@ -752,12 +792,12 @@ fn paint_close_button(
     let wall = GROOVE_WALL * s;
 
     match look {
-        CloseButton::Idle => canvas.engrave(bounds, wall, tones, inside),
-        CloseButton::Hovered => {
+        ButtonLook::Idle => canvas.engrave(bounds, wall, tones, inside),
+        ButtonLook::Hovered => {
             canvas.fill(left, 0, right, bottom, INK);
             canvas.paint(bounds, inside, |_, _| bar);
         }
-        CloseButton::Pressed => {
+        ButtonLook::Pressed => {
             canvas.fill(left, 0, right, bottom, tones.floor);
             let shadow = (PRESSED_SHADOW * s) as i32;
             canvas.fill(left, 0, right, shadow, tones.shadow);
@@ -1171,11 +1211,14 @@ mod tests {
     }
 
     #[test]
-    fn the_close_button_is_the_right_end_of_the_title_bar() {
+    fn the_buttons_are_the_right_end_of_the_title_bar() {
         let frame = Rectangle::new((100, 50).into(), (400, 300).into());
-        assert!(close_button_contains(frame, (499.0, 51.0).into()));
-        assert!(close_button_contains(frame, (470.0, 79.0).into()));
-        assert!(!close_button_contains(frame, (469.0, 60.0).into()));
-        assert!(!close_button_contains(frame, (480.0, 80.0).into()));
+        let at = |x, y| button_at(frame, (x, y).into());
+        assert_eq!(at(499.0, 51.0), Some(TitleButton::Close));
+        assert_eq!(at(470.0, 79.0), Some(TitleButton::Close));
+        assert_eq!(at(469.0, 60.0), Some(TitleButton::Minimize));
+        assert_eq!(at(440.0, 51.0), Some(TitleButton::Minimize));
+        assert_eq!(at(439.0, 60.0), None);
+        assert_eq!(at(480.0, 80.0), None);
     }
 }
