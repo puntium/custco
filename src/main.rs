@@ -39,6 +39,7 @@ mod switcher;
 mod titlebar;
 mod toplevels;
 mod transition;
+mod windows;
 
 use std::{ffi::OsStr, process::Command};
 
@@ -46,14 +47,16 @@ use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
 use crate::state::State;
 
-const USAGE: &str = "usage: custco [--session | --list-devices]
+const USAGE: &str = "usage: custco [--session | --list-devices | --list-windows]
 
 Runs as a window inside the current Wayland session.
 
   --session       run as the root compositor of this login session, taking over
                   its screens and input devices
   --list-devices  list the pointer devices, by the names the config file's
-                  `device` blocks match, and exit";
+                  `device` blocks match, and exit
+  --list-windows  list the windows of the custco this is run inside, with each
+                  one's layout, process ID, size, app ID and title, and exit";
 
 /// What gets passed on to services that dbus starts, so that they can find this session.
 const SESSION_VARIABLES: [(&str, &str); 3] = [
@@ -67,6 +70,7 @@ enum Mode {
     Nested,
     Session,
     ListDevices,
+    ListWindows,
 }
 
 /// Works out the mode. Taking over the screens always has to be asked for, so that nothing
@@ -79,6 +83,7 @@ fn parse_mode(
         None => Mode::Nested,
         Some("--session") => Mode::Session,
         Some("--list-devices") => Mode::ListDevices,
+        Some("--list-windows") => Mode::ListWindows,
         Some(argument) => return Err(format!("unknown argument {argument}\n\n{USAGE}")),
     };
     if let Some(argument) = args.next() {
@@ -151,6 +156,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         print!("{}", devices::describe(&devices::list()?));
         return Ok(());
     }
+    if mode == Mode::ListWindows {
+        print!("{}", windows::ask()?);
+        return Ok(());
+    }
 
     let mut event_loop: EventLoop<State> = EventLoop::try_new()?;
     let display: Display<State> = Display::new()?;
@@ -166,7 +175,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             start_graphical_session();
             state
         }
-        Mode::ListDevices => unreachable!("listing devices doesn't start custco"),
+        Mode::ListDevices | Mode::ListWindows => unreachable!("listing doesn't start custco"),
     };
 
     tracing::info!(socket = ?state.socket_name, "custco is running");
@@ -176,11 +185,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.spawn_argv(argv);
     }
     state.watch_config(&event_loop.handle(), startup);
+    state.serve_window_list(&event_loop.handle());
 
     // This can't wait for the next frame, since there are none while on another VT.
     let result = event_loop.run(None, &mut state, |state| {
         let _ = state.display_handle.flush_clients();
     });
+    windows::stop_serving(&state.socket_name);
     if mode == Mode::Session {
         end_graphical_session();
     }
@@ -215,6 +226,11 @@ mod tests {
     fn devices_can_be_listed_from_anywhere() {
         assert_eq!(mode(&["--list-devices"], true), Ok(Mode::ListDevices));
         assert_eq!(mode(&["--list-devices"], false), Ok(Mode::ListDevices));
+    }
+
+    #[test]
+    fn windows_can_be_listed_from_inside_a_session() {
+        assert_eq!(mode(&["--list-windows"], true), Ok(Mode::ListWindows));
     }
 
     #[test]
