@@ -59,6 +59,7 @@ use crate::{
     accel, capture,
     config::{Config, DeviceId},
     lid::{self, is_built_in},
+    power_key,
     state::State,
 };
 
@@ -237,6 +238,7 @@ pub fn start(
     let udev_events = UdevBackend::new(&seat)?;
 
     let handle = event_loop.handle();
+    power_key::ignore();
     let backend = Udev {
         session,
         libinput,

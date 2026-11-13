@@ -35,6 +35,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Win+Enter opens a new terminal window. The terminal command is set with a `terminal` option, and defaults to Ghostty.
 - Win+Space opens the system launcher. The launcher command is set with a `launcher` option, and defaults to fuzzel.
 - The volume keys and screen brightness keys work (see Brightness).
+- The power key does nothing in a custco session, rather than shutting the machine down. Fn+Escape on the user's HHKB sends it.
 - Quitting custco with Ctrl+Alt+Backspace asks for confirmation when custco is the root compositor.
 - When custco runs nested inside another compositor, it asks the outer compositor to inhibit its keyboard shortcuts, so they go to custco instead.
 - Shortcuts aren't special-cased for nested mode. They're the same nested as in a session.
@@ -424,3 +425,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for a "minimum size" hint for windows, like a terminal where under 80 characters is really painful: `minimum-width` and `minimum-height` attributes in the window rules, with the layout algorithm changed to try to account for them.
 - Said the "Signal (Ken)" profile's window was being named "SIGNAL (WORK)" by the Signal rule, and asked for a way to tell the two profiles apart, suggesting a class parameter since Signal is an Electron app.
 - Asked why the bar can't show Spotify's icon, and for the fix to be added: looking a window's desktop file up by `StartupWMClass` when none is named after its app ID.
+
+### 2026-11-13
+
+- Hit Fn+Escape on the HHKB in a custco session and the machine shut down, where a GNOME session suspends. Asked for nothing to happen instead.

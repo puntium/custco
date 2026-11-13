@@ -23,6 +23,7 @@ mod lid;
 mod locale1;
 mod notify;
 mod placement;
+mod power_key;
 mod reload;
 mod resize;
 mod rules;
