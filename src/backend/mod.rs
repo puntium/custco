@@ -139,7 +139,7 @@ pub struct Marks {
     scroll_movable: Option<Window>,
     /// The title bar button the pointer is doing something to, with its window.
     title_button: Option<(Window, TitleButton, ButtonLook)>,
-    /// The window showing its zones because Win is held over it, and the zone the pointer is
+    /// The window showing its buttons because Win is held over it, and the zone the pointer is
     /// in.
     super_hover: Option<(Window, Zone)>,
     /// Whether to show the prompt to press Ctrl+Alt+Backspace again to quit.
@@ -377,7 +377,7 @@ pub fn scene_elements(
     if let Some(frame) = sized {
         match painters
             .titlebar
-            .resize_size_element(renderer, frame, scale)
+            .window_size_element(renderer, frame, None, scale)
         {
             Ok(element) => elements.push(element.into()),
             Err(error) => tracing::error!(?error, "failed to draw a window's size"),
@@ -461,6 +461,18 @@ pub fn scene_elements(
             // They're laid out over the window without its title bar.
             let frame = Rectangle::new(location, shown.size);
             let text = &mut painters.titlebar;
+            // Its size goes over the buttons, title bar included, as a window rule would
+            // give it.
+            let bar = titlebar::height(window);
+            let whole = Rectangle::new(
+                (location.x, location.y - bar).into(),
+                (shown.size.w, shown.size.h + bar).into(),
+            );
+            let above = super_hover::size_place(frame);
+            match text.window_size_element(renderer, whole, Some(above), scale) {
+                Ok(element) => elements.push(element.into()),
+                Err(error) => tracing::error!(?error, "failed to draw a window's size"),
+            }
             for button in HoverButton::ALL {
                 let hovered = *zone == Zone::Button(button);
                 match super_hover::button_element(
@@ -470,8 +482,6 @@ pub fn scene_elements(
                     Err(error) => tracing::error!(?error, ?button, "failed to draw a button"),
                 }
             }
-            let bands = super_hover::band_elements(window, frame, *zone, scale);
-            elements.extend(bands.into_iter().map(Element::from));
         }
 
         let corner: Point<i32, _> = location.to_physical_precise_round(scale);

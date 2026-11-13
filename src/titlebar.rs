@@ -415,13 +415,15 @@ impl TitlebarPainter {
         slab_element(renderer, location, &buffer, scale)
     }
 
-    /// How big a window being resized is, in the middle of its `frame`, which is its area
-    /// with its title bar. It's the frame's size in logical pixels, which is what a window
-    /// rule's `preferred-size` takes.
-    pub fn resize_size_element(
+    /// How big a window is, for while it's being resized or Win is held over it. It's the size
+    /// of its `frame`, which is its area with its title bar, in logical pixels, which is what a
+    /// window rule's `preferred-size` takes. It sits with the middle of its bottom edge at
+    /// `above`, or without one, in the middle of the frame.
+    pub fn window_size_element(
         &mut self,
         renderer: &mut GlesRenderer,
         frame: Rectangle<i32, Logical>,
+        above: Option<Point<i32, Logical>>,
         scale: f64,
     ) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
         let look = SlabLook {
@@ -431,11 +433,16 @@ impl TitlebarPainter {
             max_width: frame.size.w.max(RESIZE_SIZE_MIN_WIDTH),
         };
         let (size, buffer) = self.slab(SlabSlot::ResizeSize, look);
-        let location = frame.loc
-            + Point::<i32, Logical>::from((
-                (frame.size.w - size.w) / 2,
-                (frame.size.h - size.h) / 2,
-            ));
+        let location = match above {
+            Some(above) => above - Point::from((size.w / 2, size.h)),
+            None => {
+                frame.loc
+                    + Point::<i32, Logical>::from((
+                        (frame.size.w - size.w) / 2,
+                        (frame.size.h - size.h) / 2,
+                    ))
+            }
+        };
         slab_element(renderer, location, &buffer, scale)
     }
 

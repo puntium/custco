@@ -385,14 +385,9 @@ impl State {
         if let Some(edge) = self.resize_edge_in_reach {
             return CursorImageStatus::Named(handles::cursor_icon(edge));
         }
-        // With Win held, so does being where a drag would resize the window, or over one of
-        // its buttons.
-        match self.super_hover() {
-            Some((_, Zone::Resize(edge))) => {
-                return CursorImageStatus::Named(handles::cursor_icon(edge));
-            }
-            Some((_, Zone::Button(_))) => return CursorImageStatus::Named(CursorIcon::Pointer),
-            Some((_, Zone::Move)) | None => {}
+        // With Win held, being over one of a window's buttons says so too.
+        if let Some((_, Zone::Button(_))) = self.super_hover() {
+            return CursorImageStatus::Named(CursorIcon::Pointer);
         }
         let over_client = self
             .seat

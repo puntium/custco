@@ -630,10 +630,6 @@ impl State {
                         }
                         // A drag starts before the press goes on, so the client under the
                         // pointer never gets it.
-                        (Some(Zone::Resize(edge)), _) => {
-                            let part = WindowPart::ResizeHandle(edge);
-                            self.start_frame_drag(window, part, button, serial);
-                        }
                         (Some(Zone::Move), _) => {
                             self.start_frame_drag(window, WindowPart::Titlebar, button, serial);
                         }

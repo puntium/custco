@@ -1,23 +1,18 @@
 //! Two-finger scrolling that starts over a title bar, or anywhere on a window with Win held,
-//! moves the window, as if it were dragged. With Win held, one that starts in the bands along
-//! the window's sides resizes it instead, as dragging there would (`crate::super_hover`).
+//! moves the window, as if it were dragged.
 
 use std::time::{Duration, Instant};
 
 use smithay::{
     backend::input::{AxisRelativeDirection, AxisSource},
     desktop::Window,
-    reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 
 use crate::{
-    fullscreen,
     layers::Under,
-    resize::Resize,
     squeeze::Squeeze,
     state::{State, WindowPart},
-    super_hover::{self, Zone},
     titlebar,
 };
 
@@ -35,17 +30,6 @@ pub struct Scroll {
 enum Target {
     Client,
     Move(ScrollMove),
-    Resize(ScrollResize),
-}
-
-struct ScrollResize {
-    window: Window,
-    resize: Resize,
-    /// How far the scroll has taken the side or corner, short of pushing that changes nothing.
-    travel: Point<f64, Logical>,
-    /// Where the pointer was when the scroll started. It goes along with the side or corner,
-    /// so that it's still in the band for the next scroll.
-    start: Point<f64, Logical>,
 }
 
 struct ScrollMove {
@@ -66,8 +50,6 @@ enum Hold {
     Titlebar,
     /// Anywhere on the window, with Win held.
     Anywhere,
-    /// By a side or corner, from the band along it, with Win held. This resizes the window.
-    Edge(ResizeEdge),
 }
 
 impl Scroll {
@@ -125,10 +107,6 @@ impl State {
                 self.drag_by_scroll(delta, time);
                 true
             }
-            Target::Resize(_) => {
-                self.resize_by_scroll(delta, time);
-                true
-            }
             Target::Client => false,
         };
 
@@ -142,12 +120,11 @@ impl State {
     pub fn end_scroll(&mut self) {
         match self.scroll.take().map(|scroll| scroll.target) {
             Some(Target::Move(scroll_move)) => self.end_squeeze(&scroll_move.window),
-            Some(Target::Resize(scroll_resize)) => self.finish_resize(&scroll_resize.window),
             Some(Target::Client) | None => {}
         }
     }
 
-    /// Whether a scroll under way is moving or resizing a window.
+    /// Whether a scroll under way is moving a window.
     pub fn scroll_has_window(&self) -> bool {
         self.scroll.as_ref().is_some_and(|scroll| {
             !scroll.is_over(Instant::now()) && !matches!(scroll.target, Target::Client)
@@ -160,18 +137,15 @@ impl State {
         match &self.scroll {
             Some(scroll) if !scroll.is_over(Instant::now()) => match &scroll.target {
                 Target::Move(scroll_move) => Some(scroll_move.window.clone()),
-                Target::Resize(_) | Target::Client => None,
+                Target::Client => None,
             },
-            _ => self
-                .holdable_under_pointer()
-                .filter(|(_, hold)| !matches!(hold, Hold::Edge(_)))
-                .map(|(window, _)| window),
+            _ => self.holdable_under_pointer().map(|(window, _)| window),
         }
     }
 
     /// The window under the pointer that a scroll starting now would take hold of, and how:
-    /// any window with Win held, by a side or corner if the pointer is in the band along one,
-    /// or else one whose title bar is under the pointer. None while a drag has the pointer.
+    /// any window with Win held, or else one whose title bar is under the pointer. None while
+    /// a drag has the pointer.
     fn holdable_under_pointer(&self) -> Option<(Window, Hold)> {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         if pointer.is_grabbed() {
@@ -181,17 +155,7 @@ impl State {
             return None;
         };
         if self.win_held() {
-            // The resize targets around a window are off its frame, and move it like the rest.
-            let on_window = !matches!(part, WindowPart::ResizeHandle(_) | WindowPart::Backdrop);
-            let zone = self
-                .zones_area(&window)
-                .filter(|_| on_window && !fullscreen::is_fullscreen(&window))
-                .map(|frame| super_hover::zone_at(frame, pointer.current_location()));
-            let hold = match zone {
-                Some(Zone::Resize(edge)) => Hold::Edge(edge),
-                _ => Hold::Anywhere,
-            };
-            return Some((window, hold));
+            return Some((window, Hold::Anywhere));
         }
         match part {
             WindowPart::Titlebar | WindowPart::Button(_) => Some((window, Hold::Titlebar)),
@@ -211,18 +175,6 @@ impl State {
         let Some((window, hold)) = self.holdable_under_pointer() else {
             return Target::Client;
         };
-        if let Hold::Edge(edge) = hold {
-            let Some(resize) = self.begin_resize(&window, edge) else {
-                return Target::Client;
-            };
-            self.focus_window(&window, SERIAL_COUNTER.next_serial());
-            return Target::Resize(ScrollResize {
-                window,
-                resize,
-                travel: Point::default(),
-                start: self.pointer_location(),
-            });
-        }
         let Some(frame) = self.window_frame(&window) else {
             return Target::Client;
         };
@@ -272,7 +224,7 @@ impl State {
         let grab = scroll_move.grab;
         let bottom = match scroll_move.hold {
             Hold::Titlebar => titlebar::height(&window),
-            Hold::Anywhere | Hold::Edge(_) => frame.size.h,
+            Hold::Anywhere => frame.size.h,
         };
         let pointer = frame.loc.to_f64()
             + Point::from((
@@ -281,45 +233,5 @@ impl State {
             ));
         self.scroll = Some(scroll);
         self.move_pointer(pointer, time);
-    }
-
-    /// Takes the side or corner the scroll has hold of `delta` further, as a drag would, and
-    /// the pointer along with it.
-    fn resize_by_scroll(&mut self, delta: Point<f64, Logical>, time: u32) {
-        let Some(Scroll {
-            target: Target::Resize(scroll_resize),
-            ..
-        }) = &self.scroll
-        else {
-            return;
-        };
-        let window = scroll_resize.window.clone();
-        // The window may have closed since the scroll started, or gone fullscreen, where it
-        // stays as it is.
-        if self.space.element_location(&window).is_none() || fullscreen::is_fullscreen(&window) {
-            return;
-        }
-
-        // The pointer stops at the edge of the screen, and the side or corner with it, as in
-        // a drag.
-        let start = scroll_resize.start;
-        let travel = scroll_resize.resize.limit(scroll_resize.travel + delta);
-        let current = self.pointer_location();
-        let pointer = self
-            .constrain_pointer(current, start + travel)
-            .unwrap_or(current);
-        let travel = scroll_resize.resize.limit(pointer - start);
-
-        // Wherever the resize leaves the window is its new unsnapped place.
-        self.forget_snap(&window);
-        if let Some(Scroll {
-            target: Target::Resize(scroll_resize),
-            ..
-        }) = &mut self.scroll
-        {
-            scroll_resize.travel = travel;
-            scroll_resize.resize.update(&window, travel);
-        }
-        self.move_pointer(start + travel, time);
     }
 }
