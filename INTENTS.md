@@ -102,7 +102,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### Alt+Tab
 
 - Alt+Tab switches between windows, not between apps the way macOS does.
-- Alt+Tab lists windows the same way the task bar does: the current layout's windows are prioritized, then the other windows are shown. A divider in the popover splits the two groups.
+- Alt+Tab goes through the windows in pure most-recently-used order, whichever layout each one is in. Switching back and forth between two windows from different layouts is the most common case, and it has to work.
 - The switcher's popover is a horizontal list of the windows' icons.
 - While the switcher is up, the chosen window looks normal and is drawn on top of all the others. Every other window is faded, desaturated and transparent, so the selection pops.
 - Windows transition between the two looks as the user tabs from one to the next, rather than snapping.
@@ -429,3 +429,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### 2026-11-13
 
 - Hit Fn+Escape on the HHKB in a custco session and the machine shut down, where a GNOME session suspends. Asked for nothing to happen instead.
+- Switched Alt+Tab to a pure window MRU. Listing the current layout's windows first broke switching back and forth between windows from different layouts, which is the most common case.
