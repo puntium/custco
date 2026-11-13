@@ -1,5 +1,6 @@
 //! App icons, found the freedesktop way: an app's `.desktop` file names its icon, and icon
-//! themes hold that icon at various sizes. PNG and SVG icons are read. An SVG is drawn at the
+//! themes hold that icon at various sizes. The `.desktop` file is the one named after the app,
+//! or failing that one whose `StartupWMClass` is the app, as a Flatpak's is. PNG and SVG icons are read. An SVG is drawn at the
 //! size asked for, so it counts as an exact fit. Text in an SVG isn't drawn.
 
 use std::{
@@ -73,17 +74,39 @@ fn data_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// The `Icon=` line of `<app>.desktop`, wherever it is.
+/// The `Icon=` line of `<app>.desktop`, wherever it is, or failing that of a desktop file that
+/// gives `app` as its `StartupWMClass`. That's how a file not named after its window's app ID
+/// says it's that window's, like the Spotify Flatpak's `com.spotify.Client.desktop`.
 fn desktop_file_icon(app: &str, dirs: &[PathBuf]) -> Option<String> {
-    dirs.iter().find_map(|dir| {
+    let named = dirs.iter().find_map(|dir| {
         let path = dir.join("applications").join(format!("{app}.desktop"));
         let contents = std::fs::read_to_string(path).ok()?;
-        desktop_entry_icon(&contents)
+        desktop_entry_value(&contents, "Icon")
+    });
+    named.or_else(|| {
+        dirs.iter().find_map(|dir| {
+            let entries = std::fs::read_dir(dir.join("applications")).ok()?;
+            // In name order, so which file wins doesn't change from one run to the next.
+            let mut paths: Vec<PathBuf> = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "desktop"))
+                .collect();
+            paths.sort();
+            paths.iter().find_map(|path| {
+                let contents = std::fs::read_to_string(path).ok()?;
+                let class = desktop_entry_value(&contents, "StartupWMClass")?;
+                if !class.eq_ignore_ascii_case(app) {
+                    return None;
+                }
+                desktop_entry_value(&contents, "Icon")
+            })
+        })
     })
 }
 
-/// The icon named in a desktop file's `[Desktop Entry]` group.
-fn desktop_entry_icon(contents: &str) -> Option<String> {
+/// What `key` is set to in a desktop file's `[Desktop Entry]` group.
+fn desktop_entry_value(contents: &str, key: &str) -> Option<String> {
     let mut in_entry = false;
     for line in contents.lines() {
         let line = line.trim();
@@ -94,11 +117,11 @@ fn desktop_entry_icon(contents: &str) -> Option<String> {
         if !in_entry {
             continue;
         }
-        if let Some(icon) = line.strip_prefix("Icon") {
-            let icon = icon.trim_start();
-            if let Some(icon) = icon.strip_prefix('=') {
-                let icon = icon.trim();
-                return (!icon.is_empty()).then(|| icon.to_string());
+        if let Some(value) = line.strip_prefix(key) {
+            let value = value.trim_start();
+            if let Some(value) = value.strip_prefix('=') {
+                let value = value.trim();
+                return (!value.is_empty()).then(|| value.to_string());
             }
         }
     }
@@ -341,9 +364,47 @@ mod tests {
     fn the_desktop_entrys_icon_is_read_and_other_groups_are_skipped() {
         let contents =
             "[Desktop Entry]\nName=Foot\nIcon = foot\n[Desktop Action new]\nIcon=other\n";
-        assert_eq!(desktop_entry_icon(contents).as_deref(), Some("foot"));
-        assert_eq!(desktop_entry_icon("[Desktop Action x]\nIcon=a\n"), None);
-        assert_eq!(desktop_entry_icon("[Desktop Entry]\nIconic=a\n"), None);
+        assert_eq!(desktop_entry_value(contents, "Icon").as_deref(), Some("foot"));
+        assert_eq!(desktop_entry_value("[Desktop Action x]\nIcon=a\n", "Icon"), None);
+        assert_eq!(desktop_entry_value("[Desktop Entry]\nIconic=a\n", "Icon"), None);
+    }
+
+    #[test]
+    fn a_desktop_file_is_found_by_its_startup_wm_class_unless_one_has_the_apps_name() {
+        let dir = std::env::temp_dir().join(format!("custco-wmclass-{}", std::process::id()));
+        let (user, system) = (dir.join("user"), dir.join("system"));
+        for data in [&user, &system] {
+            std::fs::create_dir_all(data.join("applications")).unwrap();
+        }
+        let write = |data: &Path, file: &str, contents: &str| {
+            std::fs::write(data.join("applications").join(file), contents).unwrap();
+        };
+        write(
+            &system,
+            "com.spotify.Client.desktop",
+            "[Desktop Entry]\nIcon=com.spotify.Client\nStartupWMClass=spotify\n",
+        );
+        write(&system, "other.desktop", "[Desktop Entry]\nIcon=other\n");
+        let dirs = [user.clone(), system.clone()];
+
+        let icon = |app: &str| desktop_file_icon(app, &dirs);
+        assert_eq!(icon("spotify").as_deref(), Some("com.spotify.Client"));
+        assert_eq!(icon("Spotify").as_deref(), Some("com.spotify.Client"));
+        assert_eq!(icon("other").as_deref(), Some("other"));
+        assert_eq!(icon("absent"), None);
+
+        // The user's own file for the class comes before the system's.
+        write(
+            &user,
+            "mine.desktop",
+            "[Desktop Entry]\nIcon=/home/me/spotify.png\nStartupWMClass=spotify\n",
+        );
+        assert_eq!(icon("spotify").as_deref(), Some("/home/me/spotify.png"));
+
+        // And a file named after the app comes before either.
+        write(&system, "spotify.desktop", "[Desktop Entry]\nIcon=named\n");
+        assert_eq!(icon("spotify").as_deref(), Some("named"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

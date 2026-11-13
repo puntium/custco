@@ -137,6 +137,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - From the list the user can click to the right app, and can easily see which Super+number combo calls that app up.
 - The entries can be reordered by dragging them, which changes their number assignments.
 - App icons that only come as an SVG are shown, like Slack's.
+- An app's icon is found through a desktop file's `StartupWMClass` when no desktop file is named after the window's app ID, like Spotify's Flatpak.
 - For Chrome windows, the titles in the layout list include the name of the Chrome profile the window belongs to, if that's possible.
 - A window rule can say what a window's title in the layout list should be (see Always on top and window rules).
 - A window rule can also say what replaces the app name part of a layout list entry, the part that reads "ELECTRON" for Signal. Signal's should read "SIGNAL (WORK)".
@@ -421,3 +422,5 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for the Super hover to also show the current window size.
 - Asked for webmux's window to have a preferred size of basically the whole free area of the screen.
 - Asked for a "minimum size" hint for windows, like a terminal where under 80 characters is really painful: `minimum-width` and `minimum-height` attributes in the window rules, with the layout algorithm changed to try to account for them.
+- Said the "Signal (Ken)" profile's window was being named "SIGNAL (WORK)" by the Signal rule, and asked for a way to tell the two profiles apart, suggesting a class parameter since Signal is an Electron app.
+- Asked why the bar can't show Spotify's icon, and for the fix to be added: looking a window's desktop file up by `StartupWMClass` when none is named after its app ID.
