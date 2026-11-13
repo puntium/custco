@@ -114,6 +114,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Each app, except for terminals, gets its own layout when it's launched. That layout is the window's primary layout.
 - In its layout the window is sized automatically, from a preferred size setting for that window in the config file. If the screen it's on is too small for that, the window is maximized automatically. Otherwise it's placed in the centre of the screen, as close as possible to its target setting.
 - webmux's window has a preferred size of basically the whole free area of the screen.
+- A window rule can give a window a minimum size hint, with `minimum-width` and `minimum-height` attributes, for windows like a terminal, where fewer than 80 characters across is really painful. The layout algorithm tries to account for these.
 - Layouts are per window, not per app: every top-level window gets its own layout.
 - For now, layout is strictly automatic, as something to try: the arrangement of a layout's windows isn't a starting point that manual moves then override.
 - A window the user has resized stays that way while nothing is switched. It doesn't snap back to the automatic arrangement because of something unrelated, like pressing Enter in a terminal.
@@ -419,3 +420,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Removed the resize grab zones that appeared along a window's edges while holding Super, since the new layout mechanism requires much less manual sizing, and asked for their code to be removed to simplify.
 - Asked for the Super hover to also show the current window size.
 - Asked for webmux's window to have a preferred size of basically the whole free area of the screen.
+- Asked for a "minimum size" hint for windows, like a terminal where under 80 characters is really painful: `minimum-width` and `minimum-height` attributes in the window rules, with the layout algorithm changed to try to account for them.

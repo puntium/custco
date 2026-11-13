@@ -137,6 +137,12 @@ impl Config {
             if rule.layout_name.is_some() {
                 properties.layout_name = rule.layout_name.clone();
             }
+            if rule.minimum_width.is_some() {
+                properties.minimum_width = rule.minimum_width;
+            }
+            if rule.minimum_height.is_some() {
+                properties.minimum_height = rule.minimum_height;
+            }
         }
         properties
     }
@@ -164,6 +170,12 @@ pub struct WindowRule {
     /// What the layout list calls the window's app in place of its process name, when the rule
     /// says, for apps whose process is named after what they're built on, like `electron`.
     pub layout_name: Option<String>,
+    /// The least wide a layout should make the window when it shares the room out, in logical
+    /// pixels, when the rule says. It's a hint for windows that are painful any narrower, like
+    /// a terminal under 80 columns, and the layout keeps to it where the room allows.
+    pub minimum_width: Option<i32>,
+    /// The same for how tall, title bar included.
+    pub minimum_height: Option<i32>,
 }
 
 impl WindowRule {
@@ -203,6 +215,10 @@ pub struct WindowProperties {
     /// What the layout list calls the window's app, in place of its process name, if any rule
     /// says.
     pub layout_name: Option<String>,
+    /// The least wide a layout should make the window, title bar included, if any rule says.
+    pub minimum_width: Option<i32>,
+    /// The same for how tall.
+    pub minimum_height: Option<i32>,
 }
 
 impl WindowProperties {
@@ -736,6 +752,8 @@ fn window_rule(
     let mut preferred_size = None;
     let mut layout_title = None;
     let mut layout_name = None;
+    let mut minimum_width = None;
+    let mut minimum_height = None;
     for setting in node.children().map_or(&[][..], |block| block.nodes()) {
         let line = line_of(text, setting.span().offset());
         let result = match setting.name().value() {
@@ -743,6 +761,8 @@ fn window_rule(
             "preferred-size" => size(setting).map(|size| preferred_size = Some(size)),
             "layout-title" => string(setting).map(|title| layout_title = Some(title)),
             "layout-name" => string(setting).map(|name| layout_name = Some(name)),
+            "minimum-width" => margin(setting).map(|width| minimum_width = Some(width)),
+            "minimum-height" => margin(setting).map(|height| minimum_height = Some(height)),
             name => Err(format!(
                 "custco doesn't know `window-rules {{ window {{ {name} }} }}`"
             )),
@@ -759,6 +779,8 @@ fn window_rule(
         preferred_size,
         layout_title,
         layout_name,
+        minimum_width,
+        minimum_height,
     })
 }
 
@@ -1220,7 +1242,8 @@ fn number_setting(node: &KdlNode) -> Result<f64, String> {
     }
 }
 
-/// A setting that takes a number of logical pixels that can be 0, like `window-margin 10`.
+/// A setting that takes a number of logical pixels that can be 0, like `window-margin 10` or a
+/// window rule's `minimum-width 740`.
 fn margin(node: &KdlNode) -> Result<i32, String> {
     let name = node.name().value();
     if node.children().is_some() {
@@ -2143,6 +2166,37 @@ mod tests {
         // A later rule's size replaces an earlier one's.
         assert_eq!(size("Library", "firefox"), Some((900, 600)));
         assert_eq!(size("Inbox", "mpv"), None);
+    }
+
+    #[test]
+    fn a_window_rule_can_give_the_least_a_window_should_be() {
+        let config = ok(r#"
+            window-rules {
+                window title="." app-id="^foot$" {
+                    minimum-width 740
+                    minimum-height 300
+                }
+                window title="^scratch$" app-id="^foot$" {
+                    minimum-width 400
+                }
+            }
+            "#);
+        let least = |title, app_id| {
+            let properties = config.window_properties(&names(title, app_id, ""));
+            (properties.minimum_width, properties.minimum_height)
+        };
+        assert_eq!(least("zsh", "foot"), (Some(740), Some(300)));
+        // A later rule replaces only what it gives.
+        assert_eq!(least("scratch", "foot"), (Some(400), Some(300)));
+        assert_eq!(least("zsh", "mpv"), (None, None));
+
+        assert_eq!(
+            lines(
+                "window-rules {\n    window title=\".\" {\n        minimum-width -1\n        \
+                 minimum-height 300 200\n        minimum-width \"wide\"\n    }\n}\n"
+            ),
+            [Some(3), Some(4), Some(5)]
+        );
     }
 
     #[test]

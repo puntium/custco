@@ -35,11 +35,11 @@ use std::{
 use smithay::{
     desktop::Window,
     output::Output,
-    utils::{IsAlive, Logical, Point, Rectangle, Size, SERIAL_COUNTER},
+    utils::{IsAlive, Logical, Point, Rectangle, SERIAL_COUNTER},
 };
 
 use crate::{
-    arrange::arrange,
+    arrange::{arrange, Wanted},
     backend::is_activated,
     bar::{BarEntry, BarView},
     config::WindowNames,
@@ -426,16 +426,26 @@ impl State {
         !process.is_empty() && terminal.as_deref() == Some(&process)
     }
 
-    /// The size `window` would like, title bar included: what a window rule's
-    /// `preferred-size` gives it, or else a size for the kind of window it is.
-    fn wanted_size(&self, window: &Window) -> Size<i32, Logical> {
-        let from_rule = self.window_properties_of(window).preferred_size;
-        let size = from_rule.unwrap_or(if self.is_terminal(window) {
-            TERMINAL_SIZE
-        } else {
-            APP_SIZE
-        });
-        size.into()
+    /// What `window` asks of its layout, title bar included. The size it would like is what a
+    /// window rule's `preferred-size` gives it, or else a size for the kind of window it is,
+    /// and the least it should be is what a rule's `minimum-width` and `minimum-height` give.
+    fn wanted(&self, window: &Window) -> Wanted {
+        let properties = self.window_properties_of(window);
+        let size = properties
+            .preferred_size
+            .unwrap_or(if self.is_terminal(window) {
+                TERMINAL_SIZE
+            } else {
+                APP_SIZE
+            });
+        let least = (
+            properties.minimum_width.unwrap_or(0),
+            properties.minimum_height.unwrap_or(0),
+        );
+        Wanted {
+            size: size.into(),
+            least: least.into(),
+        }
     }
 
     /// Whether the layout that's up says where `window` goes.
@@ -501,8 +511,8 @@ impl State {
         let mains: Vec<&Window> = std::iter::once(&layout.primary)
             .chain(&layout.guests)
             .collect();
-        let sizes = |windows: &[&Window]| -> Vec<Size<i32, Logical>> {
-            windows.iter().map(|w| self.wanted_size(w)).collect()
+        let sizes = |windows: &[&Window]| -> Vec<Wanted> {
+            windows.iter().map(|w| self.wanted(w)).collect()
         };
         let subs: Vec<&Window> = layout.subs.iter().collect();
         let arranged = arrange(room, margin, &sizes(&mains), &sizes(&subs));

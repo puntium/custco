@@ -8,9 +8,30 @@
 //! them, and they fill it: every column the room's full height, sharing its width in
 //! proportion to what they wanted. For a window on its own that's being maximized.
 //!
+//! A window can also have a least size it should be, for one that's painful any smaller, like a
+//! terminal under 80 columns. Sharing the room out keeps every window to its least where the
+//! room has that much to give, taking the difference from the windows with some to spare. Where
+//! it hasn't, the leasts can't be kept, and the room is shared as if there were none.
+//!
 //! Everything here is a frame, title bar included.
 
 use smithay::utils::{Logical, Rectangle, Size};
+
+/// What a window asks of the layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wanted {
+    /// The size it would like.
+    pub size: Size<i32, Logical>,
+    /// The least it should be given, each way, with 0 for no least.
+    pub least: Size<i32, Logical>,
+}
+
+impl Wanted {
+    /// The size it would like, which is never under its least.
+    fn size(&self) -> Size<i32, Logical> {
+        (self.size.w.max(self.least.w), self.size.h.max(self.least.h)).into()
+    }
+}
 
 /// Where everything goes.
 #[derive(Debug, PartialEq)]
@@ -21,17 +42,71 @@ pub struct Arranged {
     pub subs: Vec<Rectangle<i32, Logical>>,
 }
 
-/// Arranges windows that would like to be `mains` and `subs` big in `room`, `gap` apart.
+/// Shares `room` out in proportion to `weights`, with no share under its entry in `leasts`
+/// when the room has that much: a share that would be is raised to its least, and the others
+/// share what that leaves. The last share takes what rounding left over, and none is under 1.
+fn share(room: i32, weights: &[i32], leasts: &[i32]) -> Vec<i32> {
+    let count = weights.len();
+    let room = room.max(count as i32);
+    let fits = leasts.iter().map(|least| i64::from(*least)).sum::<i64>() <= i64::from(room);
+    // The ones held at their least, which only grows.
+    let mut held = vec![false; count];
+    loop {
+        let sum = |values: &[i32], of_held: bool| -> i64 {
+            let picked = values
+                .iter()
+                .zip(&held)
+                .filter(|(_, held)| **held == of_held);
+            picked.map(|(value, _)| i64::from(*value)).sum()
+        };
+        let free = i64::from(room) - sum(leasts, true);
+        let free_weight = sum(weights, false);
+        let short: Vec<usize> = (0..count)
+            .filter(|&i| {
+                fits && !held[i]
+                    && free * i64::from(weights[i]) / free_weight.max(1) < i64::from(leasts[i])
+            })
+            .collect();
+        if !short.is_empty() {
+            for i in short {
+                held[i] = true;
+            }
+            continue;
+        }
+
+        let mut shares = Vec::with_capacity(count);
+        let (mut left, mut left_weight) = (free, free_weight);
+        for i in 0..count {
+            if held[i] {
+                shares.push(leasts[i].max(1));
+            } else {
+                let part = left * i64::from(weights[i]) / left_weight.max(1);
+                shares.push((part as i32).max(1));
+                left -= part;
+                left_weight -= i64::from(weights[i]);
+            }
+        }
+        // With every one held there's nobody to take what's over but the last.
+        if free_weight == 0 {
+            if let Some(last) = shares.last_mut() {
+                *last += free as i32;
+            }
+        }
+        return shares;
+    }
+}
+
+/// Arranges windows that ask for `mains` and `subs` in `room`, `gap` apart.
 pub fn arrange(
     room: Rectangle<i32, Logical>,
     gap: i32,
-    mains: &[Size<i32, Logical>],
-    subs: &[Size<i32, Logical>],
+    mains: &[Wanted],
+    subs: &[Wanted],
 ) -> Arranged {
-    let sub_width = subs.iter().map(|size| size.w).max();
+    let sub_width = subs.iter().map(|sub| sub.size().w).max();
     let wanted: Vec<i32> = mains
         .iter()
-        .map(|size| size.w)
+        .map(|main| main.size().w)
         .chain(sub_width)
         .map(|width| width.max(1))
         .collect();
@@ -44,22 +119,21 @@ pub fn arrange(
     let columns = wanted.len() as i32;
     let gaps = gap * (columns - 1);
     let total: i32 = wanted.iter().sum();
-    let tight = total + gaps > room.size.w || mains.iter().any(|size| size.h > room.size.h);
+    let tight = total + gaps > room.size.w || mains.iter().any(|main| main.size().h > room.size.h);
 
     // Each column's left edge and width.
     let mut spans = Vec::with_capacity(wanted.len());
     if tight {
-        let room_for_columns = (room.size.w - gaps).max(columns);
+        // A column is no narrower than the least of anything in it.
+        let leasts: Vec<i32> = mains
+            .iter()
+            .map(|main| main.least.w)
+            .chain(subs.iter().map(|sub| sub.least.w).max())
+            .collect();
         let mut x = room.loc.x;
-        let mut left = room_for_columns;
-        let mut left_wanted = total;
-        for width in &wanted {
-            // The last column takes what rounding left over.
-            let share = (i64::from(left) * i64::from(*width) / i64::from(left_wanted)) as i32;
-            spans.push((x, share.max(1)));
-            x += share + gap;
-            left -= share;
-            left_wanted -= width;
+        for width in share(room.size.w - gaps, &wanted, &leasts) {
+            spans.push((x, width));
+            x += width + gap;
         }
     } else {
         let mut x = room.loc.x + (room.size.w - total - gaps) / 2;
@@ -81,16 +155,29 @@ pub fn arrange(
     let main_rects = mains
         .iter()
         .zip(&spans)
-        .map(|(size, span)| column(*span, size.h))
+        .map(|(main, span)| column(*span, main.size().h))
         .collect();
 
     let mut sub_rects = Vec::with_capacity(subs.len());
     if let Some(&(x, width)) = spans.get(mains.len()) {
         let count = subs.len() as i32;
-        let share = ((room.size.h - gap * (count - 1)) / count).max(1);
+        // An even share of the column each, but for those whose least is more than that.
+        let leasts: Vec<i32> = subs.iter().map(|sub| sub.least.h).collect();
+        let shares = share(
+            room.size.h - gap * (count - 1),
+            &vec![1; subs.len()],
+            &leasts,
+        );
         let heights: Vec<i32> = subs
             .iter()
-            .map(|size| if tight { share } else { size.h.min(share) })
+            .zip(shares)
+            .map(|(sub, share)| {
+                if tight {
+                    share
+                } else {
+                    sub.size().h.min(share)
+                }
+            })
             .collect();
         let stack: i32 = heights.iter().sum::<i32>() + gap * (count - 1);
         let mut y = room.loc.y + ((room.size.h - stack) / 2).max(0);
@@ -114,8 +201,15 @@ mod tests {
         Rectangle::new((x, y).into(), (w, h).into())
     }
 
-    fn size(w: i32, h: i32) -> Size<i32, Logical> {
-        (w, h).into()
+    fn size(w: i32, h: i32) -> Wanted {
+        least(w, h, 0, 0)
+    }
+
+    fn least(w: i32, h: i32, least_w: i32, least_h: i32) -> Wanted {
+        Wanted {
+            size: (w, h).into(),
+            least: (least_w, least_h).into(),
+        }
     }
 
     #[test]
@@ -198,5 +292,84 @@ mod tests {
         );
         let last = arranged.mains[2];
         assert_eq!(last.loc.x + last.size.w, 1000);
+    }
+
+    #[test]
+    fn a_window_keeps_its_least_width_when_the_room_is_shared() {
+        let room = rect(0, 0, 1610, 900);
+        // Without a least the terminal would get 480, as above.
+        let arranged = arrange(room, 10, &[size(1400, 800)], &[least(600, 500, 740, 0)]);
+        assert_eq!(arranged.mains, [rect(0, 0, 860, 900)]);
+        assert_eq!(arranged.subs, [rect(870, 0, 740, 900)]);
+    }
+
+    #[test]
+    fn the_others_share_what_a_least_width_leaves() {
+        let arranged = arrange(
+            rect(0, 0, 2020, 900),
+            10,
+            &[size(1500, 800), size(500, 800), least(500, 800, 800, 0)],
+            &[],
+        );
+        // 2000 between them. The last would like 800, and at 3 parts to 1 of the 1200 left
+        // the first two get 900 and 300.
+        let widths: Vec<i32> = arranged.mains.iter().map(|r| r.size.w).collect();
+        assert_eq!(widths, [900, 300, 800]);
+        assert_eq!(arranged.mains[2].loc.x + 800, 2020);
+    }
+
+    #[test]
+    fn leasts_the_room_cant_hold_are_left_aside() {
+        let room = rect(0, 0, 1010, 900);
+        let with = arrange(
+            room,
+            10,
+            &[least(1400, 800, 700, 0)],
+            &[least(600, 500, 600, 0)],
+        );
+        let without = arrange(room, 10, &[size(1400, 800)], &[size(600, 500)]);
+        assert_eq!(with, without);
+    }
+
+    #[test]
+    fn a_window_would_like_at_least_its_least() {
+        let arranged = arrange(
+            rect(0, 0, 3000, 1600),
+            10,
+            &[least(500, 400, 800, 600)],
+            &[],
+        );
+        assert_eq!(arranged.mains, [rect(1100, 500, 800, 600)]);
+    }
+
+    #[test]
+    fn a_terminal_keeps_its_least_height_in_the_stack() {
+        let arranged = arrange(
+            rect(0, 0, 3000, 1010),
+            10,
+            &[size(1400, 900)],
+            &[least(700, 600, 0, 700), size(700, 600)],
+        );
+        // An even share is 500 each, and the first should have 700.
+        assert_eq!(arranged.subs[0], rect(1855, 0, 700, 700));
+        assert_eq!(arranged.subs[1], rect(1855, 710, 700, 300));
+    }
+
+    #[test]
+    fn shares_keep_to_leasts_and_use_all_the_room() {
+        assert_eq!(share(1000, &[1, 1], &[0, 0]), [500, 500]);
+        assert_eq!(share(1000, &[3, 1], &[0, 400]), [600, 400]);
+        assert_eq!(share(1000, &[1, 1, 1], &[500, 0, 400]), [500, 100, 400]);
+        // Leasts that are all there is.
+        assert_eq!(share(1000, &[1, 1], &[600, 400]), [600, 400]);
+        // More than there is.
+        assert_eq!(share(1000, &[3, 1], &[900, 400]), [750, 250]);
+        for (room, weights, leasts) in [
+            (997, vec![3, 5, 7], vec![0, 400, 0]),
+            (10, vec![900, 900, 900], vec![0, 0, 0]),
+            (801, vec![2, 2, 3], vec![300, 300, 200]),
+        ] {
+            assert_eq!(share(room, &weights, &leasts).iter().sum::<i32>(), room);
+        }
     }
 }
