@@ -58,7 +58,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Two-finger scrolling that starts with the mouse over a window's title bar moves the window around the screen. Holding Super while two-finger scrolling moves the window under the mouse from anywhere on it.
 - Two-finger dragging always moves the window along with the fingers, whether or not the user has natural scrolling on. There is no case where it moves the opposite way.
 - A window's title bar is orange while a two-finger scroll would move it, so it's clear whether scrolling again moves the same window.
-- Hovering over a window while holding Super also shows a button in the middle of the window that toggles whether the window is always on top (see Always on top and window rules), a "Remove" button next to it that takes the window out of the current layout, and zones along its edges that resize it (see Resizing).
+- Hovering over a window while holding Super also shows a button in the middle of the window that toggles whether the window is always on top (see Always on top and window rules), and a "Remove" button next to it that takes the window out of the current layout.
 - Windows can be moved around with the keyboard (see Snapping and maximizing).
 - Moving a window keeps the same margin as snapping and maximizing: a window squeezes against the side margins rather than the screen edges, can't go below the margin above the bottom of the screen, and stops at the margin below the top of the screen or the panels there, growth from a squeeze included.
 - Experiment: a window moved against the left or right side squeezes up against it, and no part of it goes past that side. The further it's pushed, the narrower it gets, and it grows taller to keep its overall pixel area. The top and bottom of the screen don't squeeze windows.
@@ -95,7 +95,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Moving along a side bar towards a corner brings the corner target in gradually, so it has already appeared by the time the pointer reaches the end of the side bar, rather than one target abruptly swapping for the other.
 - The mouse cursor changes to show when the mouse is in the zone where a resize would start.
 - A drag started from anywhere on a corner's grab target resizes from that corner, not just from the very corner.
-- While Super is held over a window, zones appear along its edges, reaching 10% in from each edge. A click-drag or a two-finger swipe that starts in a zone resizes the window. The zones are an orange-ish colour, to match the title bar's treatment in this state. The zones don't overlap the title bar on the top side, and they have a reasonable minimum thickness, around 100px.
+- Hovering over a window while holding Super also shows the window's current size.
+- Holding Super over a window doesn't show resize zones along its edges. They were removed, because the layout mechanism needs much less manual sizing.
 
 ### Alt+Tab
 
@@ -112,6 +113,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - A workspace system that has 'layouts' in place of traditional workspaces. The first prototype's model, with a task bar listing every window, was lived with for a day and doesn't work. The model below replaces it, and moves towards more automated window layout.
 - Each app, except for terminals, gets its own layout when it's launched. That layout is the window's primary layout.
 - In its layout the window is sized automatically, from a preferred size setting for that window in the config file. If the screen it's on is too small for that, the window is maximized automatically. Otherwise it's placed in the centre of the screen, as close as possible to its target setting.
+- webmux's window has a preferred size of basically the whole free area of the screen.
 - Layouts are per window, not per app: every top-level window gets its own layout.
 - For now, layout is strictly automatic, as something to try: the arrangement of a layout's windows isn't a starting point that manual moves then override.
 - A window the user has resized stays that way while nothing is switched. It doesn't snap back to the automatic arrangement because of something unrelated, like pressing Enter in a terminal.
@@ -136,6 +138,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - App icons that only come as an SVG are shown, like Slack's.
 - For Chrome windows, the titles in the layout list include the name of the Chrome profile the window belongs to, if that's possible.
 - A window rule can say what a window's title in the layout list should be (see Always on top and window rules).
+- A window rule can also say what replaces the app name part of a layout list entry, the part that reads "ELECTRON" for Signal. Signal's should read "SIGNAL (WORK)".
 
 ### Dialogs and their parents
 
@@ -406,3 +409,13 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked whether desktop files could launch the different Chrome profiles explicitly, instead of custco working the profile out from Chrome's session files.
 - Asked for window rules to be able to match on a class and specify what the title in the layout list should be.
 - Asked why the Slack window's icon isn't Slack's, and for SVG icon support to be added.
+- Asked for the open Ghostty window's hand-set size to be written into the config as its preferred size.
+- Asked for the Slack window to be set to 1700x1300.
+- Asked for the Signal window to be set to 1500x1200.
+- Asked whether a `--list-windows` flag could be a security issue, then asked for it: read-only, leaving out command lines, and including each window's pid.
+- Asked for the open Signal window to be called "SIGNAL (WORK)" in the layout list, through a layout title in the config.
+- Said the name given for Signal should replace the "ELECTRON" part of its layout list entry, not the title under it.
+- Asked whether KDL has comments, and for settings the running custco doesn't support yet to be added to the config as comments.
+- Removed the resize grab zones that appeared along a window's edges while holding Super, since the new layout mechanism requires much less manual sizing, and asked for their code to be removed to simplify.
+- Asked for the Super hover to also show the current window size.
+- Asked for webmux's window to have a preferred size of basically the whole free area of the screen.
