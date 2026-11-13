@@ -133,6 +133,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - The list adapts to screen real estate. On a large 5K or 6K display, where the main windows likely won't fill the screen, it can be double height with large icons. On a 13 inch laptop screen it needs to be smaller.
 - From the list the user can click to the right app, and can easily see which Super+number combo calls that app up.
 - The entries can be reordered by dragging them, which changes their number assignments.
+- App icons that only come as an SVG are shown, like Slack's.
 - For Chrome windows, the titles in the layout list include the name of the Chrome profile the window belongs to, if that's possible.
 - A window rule can say what a window's title in the layout list should be (see Always on top and window rules).
 
@@ -404,3 +405,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked whether custco can tell which profile each Chrome window runs under, and for the layout list's titles to include the profile name if possible.
 - Asked whether desktop files could launch the different Chrome profiles explicitly, instead of custco working the profile out from Chrome's session files.
 - Asked for window rules to be able to match on a class and specify what the title in the layout list should be.
+- Asked why the Slack window's icon isn't Slack's, and for SVG icon support to be added.

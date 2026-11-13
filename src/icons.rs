@@ -1,6 +1,6 @@
 //! App icons, found the freedesktop way: an app's `.desktop` file names its icon, and icon
-//! themes hold that icon at various sizes. Only PNG icons are read for now, so an app that
-//! ships nothing but an SVG gets no icon here.
+//! themes hold that icon at various sizes. PNG and SVG icons are read. An SVG is drawn at the
+//! size asked for, so it counts as an exact fit. Text in an SVG isn't drawn.
 
 use std::{
     collections::BTreeSet,
@@ -21,7 +21,11 @@ pub fn find(app_id: Option<&str>, process: &str, size: i32) -> Option<Icon> {
     let names = icon_names(app_id, process);
     let dirs = data_dirs();
     let path = names.iter().find_map(|name| icon_path(name, size, &dirs))?;
-    let icon = load_png(&path)?;
+    let icon = if is_svg(&path) {
+        load_svg(&path, size)?
+    } else {
+        load_png(&path)?
+    };
     Some(icon.fit(size))
 }
 
@@ -101,16 +105,22 @@ fn desktop_entry_icon(contents: &str) -> Option<String> {
     None
 }
 
-/// Where the PNG of icon `name` nearest `size` is, in the hicolor theme if it has one, else
-/// in any other theme, else among the pixmaps.
+/// Whether an icon file is an SVG, going by its name.
+fn is_svg(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "svg")
+}
+
+/// Where the file of icon `name` nearest `size` is, in the hicolor theme if it has one, else
+/// in any other theme, else among the pixmaps. An SVG fits any size exactly.
 fn icon_path(name: &str, size: i32, dirs: &[PathBuf]) -> Option<PathBuf> {
     if name.starts_with('/') {
         let path = Path::new(name);
-        return (path.extension().is_some_and(|ext| ext == "png") && path.is_file())
-            .then(|| path.to_path_buf());
+        let readable = is_svg(path) || path.extension().is_some_and(|ext| ext == "png");
+        return (readable && path.is_file()).then(|| path.to_path_buf());
     }
 
     let file = format!("{name}.png");
+    let svg = format!("{name}.svg");
     let mut themes = BTreeSet::new();
     for dir in dirs {
         let Ok(entries) = std::fs::read_dir(dir.join("icons")) else {
@@ -137,12 +147,17 @@ fn icon_path(name: &str, size: i32, dirs: &[PathBuf]) -> Option<PathBuf> {
                 continue;
             };
             for entry in entries.flatten() {
-                let Some(pixels) = size_dir_pixels(&entry.file_name().to_string_lossy()) else {
-                    continue;
-                };
-                let path = entry.path().join("apps").join(&file);
+                let apps = entry.path().join("apps");
+                if let Some(pixels) = size_dir_pixels(&entry.file_name().to_string_lossy()) {
+                    let path = apps.join(&file);
+                    if path.is_file() {
+                        found.push((pixels, path));
+                    }
+                }
+                // In `scalable`, or in a size's directory, where some themes put them.
+                let path = apps.join(&svg);
                 if path.is_file() {
-                    found.push((pixels, path));
+                    found.push((size, path));
                 }
             }
         }
@@ -152,7 +167,7 @@ fn icon_path(name: &str, size: i32, dirs: &[PathBuf]) -> Option<PathBuf> {
     }
 
     dirs.iter()
-        .map(|dir| dir.join("pixmaps").join(&file))
+        .flat_map(|dir| [&file, &svg].map(|file| dir.join("pixmaps").join(file)))
         .find(|path| path.is_file())
 }
 
@@ -179,6 +194,49 @@ fn nearest(found: Vec<(i32, PathBuf)>, size: i32) -> Option<PathBuf> {
             }
         })
         .map(|(_, path)| path)
+}
+
+/// Draws the SVG at `path` to fit in `size` pixels square, keeping its shape.
+fn load_svg(path: &Path, size: i32) -> Option<Icon> {
+    use resvg::{tiny_skia, usvg};
+
+    let data = std::fs::read(path).ok()?;
+    let options = usvg::Options {
+        // For images the SVG refers to by a relative path.
+        resources_dir: path.parent().map(Path::to_path_buf),
+        ..usvg::Options::default()
+    };
+    let tree = usvg::Tree::from_data(&data, &options).ok()?;
+    let drawn = tree.size();
+    let factor = size as f32 / drawn.width().max(drawn.height());
+    let width = ((drawn.width() * factor).round() as u32).max(1);
+    let height = ((drawn.height() * factor).round() as u32).max(1);
+    let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(factor, factor),
+        &mut pixmap.as_mut(),
+    );
+
+    let pixels = pixmap
+        .pixels()
+        .iter()
+        .map(|pixel| {
+            let color = pixel.demultiply();
+            let channel = |byte: u8| byte as f32 / 255.0;
+            [
+                channel(color.red()),
+                channel(color.green()),
+                channel(color.blue()),
+                channel(color.alpha()),
+            ]
+        })
+        .collect();
+    Some(Icon {
+        width: width as i32,
+        height: height as i32,
+        pixels,
+    })
 }
 
 fn load_png(path: &Path) -> Option<Icon> {
@@ -306,6 +364,28 @@ mod tests {
         assert_eq!(nearest(found.clone(), 64), Some(PathBuf::from("256")));
         assert_eq!(nearest(found.clone(), 40), Some(PathBuf::from("48")));
         assert_eq!(nearest(found, 1024), Some(PathBuf::from("256")));
+    }
+
+    #[test]
+    fn an_svg_is_found_when_theres_no_png_and_drawn_at_the_size_asked_for() {
+        let dir = std::env::temp_dir().join(format!("custco-icons-{}", std::process::id()));
+        let apps = dir.join("icons/hicolor/scalable/apps");
+        std::fs::create_dir_all(&apps).unwrap();
+        // Twice as wide as tall: red on the left half, nothing on the right.
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+            <rect width="100" height="100" fill="#ff0000"/></svg>"##;
+        std::fs::write(apps.join("com.example.App.svg"), svg).unwrap();
+
+        let dirs = [dir.clone()];
+        let path = icon_path("com.example.App", 64, &dirs);
+        assert_eq!(path, Some(apps.join("com.example.App.svg")));
+        assert_eq!(icon_path("com.example.Other", 64, &dirs), None);
+
+        let icon = load_svg(&path.unwrap(), 64).unwrap();
+        assert_eq!((icon.width, icon.height), (64, 32));
+        assert_eq!(icon.pixels[16 * 64 + 10], [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(icon.pixels[16 * 64 + 50][3], 0.0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
