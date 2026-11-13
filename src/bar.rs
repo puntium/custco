@@ -155,6 +155,8 @@ pub struct BarEntry {
     pub window: Window,
     /// What to call it: the window's title, or what a window rule says in its place.
     pub title: String,
+    /// What a window rule says to call its app, in place of its process name.
+    pub name: Option<String>,
     /// The digit that brings it up with Win, for the layouts that have one.
     pub number: Option<usize>,
     /// How many windows it has besides its primary one.
@@ -302,6 +304,7 @@ impl Slide {
 #[derive(PartialEq)]
 struct ButtonLook {
     title: String,
+    name: Option<String>,
     app_id: Option<String>,
     process: String,
     number: Option<usize>,
@@ -418,6 +421,7 @@ impl BarPainter {
             let (_, app_id) = titlebar::toplevel_names(&entry.window);
             let look = ButtonLook {
                 title: entry.title.clone(),
+                name: entry.name.clone(),
                 app_id,
                 process: titlebar::process_name_of(&entry.window),
                 number: entry.number,
@@ -613,10 +617,10 @@ fn paint_button(
         match metrics.name_size {
             // The app's name over the window's title.
             Some(name_size) => {
-                let name = if look.process.is_empty() {
-                    app
-                } else {
-                    &look.process
+                let name = match &look.name {
+                    Some(name) => name,
+                    None if look.process.is_empty() => app,
+                    None => &look.process,
                 };
                 let middle = height / 2;
                 let name_y = baseline(middle - (name_size * 1.5 * s) as i32, middle, name_size, s);

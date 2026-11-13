@@ -927,15 +927,18 @@ impl State {
     /// for it.
     pub fn bar_view(&self) -> BarView {
         let current = self.layouts.current;
-        let entry = |(index, layout): (usize, &Layout)| BarEntry {
-            id: layout.id,
-            title: self
-                .window_properties_of(&layout.primary)
-                .title_in_layout_list(&titlebar::toplevel_names(&layout.primary).0),
-            window: layout.primary.clone(),
-            number: (index < 9).then_some(index + 1),
-            others: layout.subs.len() + layout.guests.len(),
-            current: Some(layout.id) == current,
+        let entry = |(index, layout): (usize, &Layout)| {
+            let properties = self.window_properties_of(&layout.primary);
+            let title = titlebar::toplevel_names(&layout.primary).0;
+            BarEntry {
+                id: layout.id,
+                title: properties.title_in_layout_list(&title),
+                name: properties.layout_name,
+                window: layout.primary.clone(),
+                number: (index < 9).then_some(index + 1),
+                others: layout.subs.len() + layout.guests.len(),
+                current: Some(layout.id) == current,
+            }
         };
         BarView {
             entries: self.layouts.order.iter().enumerate().map(entry).collect(),

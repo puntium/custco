@@ -134,6 +134,9 @@ impl Config {
             if rule.layout_title.is_some() {
                 properties.layout_title = rule.layout_title.clone();
             }
+            if rule.layout_name.is_some() {
+                properties.layout_name = rule.layout_name.clone();
+            }
         }
         properties
     }
@@ -158,6 +161,9 @@ pub struct WindowRule {
     /// What the layout list calls the window in place of its title, when the rule says. Each
     /// `{title}` in it stands for the window's own title.
     pub layout_title: Option<String>,
+    /// What the layout list calls the window's app in place of its process name, when the rule
+    /// says, for apps whose process is named after what they're built on, like `electron`.
+    pub layout_name: Option<String>,
 }
 
 impl WindowRule {
@@ -194,6 +200,9 @@ pub struct WindowProperties {
     /// What the layout list calls the window in place of its title, if any rule says, with
     /// `{title}` still to be filled in.
     pub layout_title: Option<String>,
+    /// What the layout list calls the window's app, in place of its process name, if any rule
+    /// says.
+    pub layout_name: Option<String>,
 }
 
 impl WindowProperties {
@@ -726,12 +735,14 @@ fn window_rule(
     let mut always_on_top = None;
     let mut preferred_size = None;
     let mut layout_title = None;
+    let mut layout_name = None;
     for setting in node.children().map_or(&[][..], |block| block.nodes()) {
         let line = line_of(text, setting.span().offset());
         let result = match setting.name().value() {
             "always-on-top" => flag(setting).map(|on| always_on_top = Some(on)),
             "preferred-size" => size(setting).map(|size| preferred_size = Some(size)),
             "layout-title" => string(setting).map(|title| layout_title = Some(title)),
+            "layout-name" => string(setting).map(|name| layout_name = Some(name)),
             name => Err(format!(
                 "custco doesn't know `window-rules {{ window {{ {name} }} }}`"
             )),
@@ -747,6 +758,7 @@ fn window_rule(
         always_on_top,
         preferred_size,
         layout_title,
+        layout_name,
     })
 }
 
@@ -1975,6 +1987,27 @@ mod tests {
         assert!(on_top("Picture in picture"));
         assert!(!on_top("Picture in picture - Google Chrome"));
         assert!(!on_top("Inbox"));
+    }
+
+    #[test]
+    fn a_window_rule_says_what_the_layout_list_calls_a_windows_app() {
+        let config = ok(r#"
+            window-rules {
+                window title="." app-id="^signal$" { layout-name "Signal (work)"; }
+            }
+            "#);
+        let name = |app_id| {
+            config
+                .window_properties(&names("Signal", app_id, "electron"))
+                .layout_name
+        };
+        assert_eq!(name("signal").as_deref(), Some("Signal (work)"));
+        assert_eq!(name("slack"), None);
+
+        assert_eq!(
+            lines("window-rules {\n    window title=\".\" { layout-name; }\n}\n"),
+            [Some(2)]
+        );
     }
 
     #[test]
