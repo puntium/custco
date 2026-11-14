@@ -125,6 +125,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Windows from other layouts can be "summoned" into the current one, for when the user needs a side by side. A summoned window still lives in its own dedicated layout too.
 - Super+S brings up a type-ahead for summoning a window. Super+clicking an entry in the layout list summons too.
 - Terminals are a special case, optimized around Ghostty for now. Starting a terminal with Super+Enter in a non-terminal app's layout doesn't create a new layout for it, for now: the terminal's window is added to the current layout, and the windows are rearranged automatically. Terminals are treated as "sub" windows, which tend to get a smaller allocated size and placement.
+- On a large, wide screen with room for a layout's terminals side by side at their preferred sizes, they go side by side, rather than being stacked in one column and squashed.
 - Super+Shift+Enter creates a new layout where a terminal can be the primary app.
 - Closing a window in a layout that isn't its primary one shouldn't kill it, since it also lives in another layout. Closing a window in its primary layout actually closes the app's window. The user doesn't know whether this is possible, or how it interacts with apps that draw their own title bar, where the question is whether the close click can be intercepted.
 - Switching layouts makes the windows that aren't in the target layout disappear and the windows that are in it appear, and windows that were already visible move to their place in the target layout, animated.
@@ -430,3 +431,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - Hit Fn+Escape on the HHKB in a custco session and the machine shut down, where a GNOME session suspends. Asked for nothing to happen instead.
 - Switched Alt+Tab to a pure window MRU. Listing the current layout's windows first broke switching back and forth between windows from different layouts, which is the most common case.
+- Reported the automatic layout breaking on a big screen: with room for three terminal windows side by side at their preferred sizes, the second and third were stacked in the second column. Asked for the large, wide screen case to be handled better.

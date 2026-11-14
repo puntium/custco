@@ -2,11 +2,14 @@
 //!
 //! A layout has its primary window, the windows summoned in beside it, and the terminals that
 //! were opened in it. The primary and each summoned window get a column of their own, and the
-//! terminals share one more, stacked down it. Each window has a size it would like, and when
-//! the columns fit side by side at those sizes that's what they get, as a group in the middle
-//! of the room. When they don't, or one is too tall for the room, the room is too small for
-//! them, and they fill it: every column the room's full height, sharing its width in
-//! proportion to what they wanted. For a window on its own that's being maximized.
+//! terminals go after them, stacked down one more column while they fit down it at the heights
+//! they'd like. When they don't, and the room is wide enough, they spread over as many columns
+//! as it takes, so a wide screen has its terminals side by side rather than squashed into a
+//! stack. Each window has a size it would like, and when the columns fit side by side at those
+//! sizes that's what they get, as a group in the middle of the room. When they don't, or one is
+//! too tall for the room, the room is too small for them, and they fill it: every column the
+//! room's full height, sharing its width in proportion to what they wanted. For a window on its
+//! own that's being maximized.
 //!
 //! A window can also have a least size it should be, for one that's painful any smaller, like a
 //! terminal under 80 columns. Sharing the room out keeps every window to its least where the
@@ -96,6 +99,44 @@ fn share(room: i32, weights: &[i32], leasts: &[i32]) -> Vec<i32> {
     }
 }
 
+/// How many of `subs` go in each of their columns, from the left. It's the fewest columns
+/// that let every terminal have the height it would like, out of those that fit across `room`
+/// beside the mains, which are `mains_width` wide between them without their gaps. When no
+/// number of columns that fits does that, it's the most that fit, and there's always one.
+fn sub_columns(
+    room: Size<i32, Logical>,
+    gap: i32,
+    main_count: usize,
+    mains_width: i32,
+    subs: &[Wanted],
+) -> Vec<usize> {
+    let mut best = Vec::new();
+    for columns in 1..=subs.len() {
+        // As even as they go, with the ones over in the columns on the left.
+        let counts: Vec<usize> = (0..columns)
+            .map(|i| subs.len() / columns + usize::from(i < subs.len() % columns))
+            .collect();
+        let mut rest = subs;
+        let (mut width, mut fits_down) = (mains_width, true);
+        for count in &counts {
+            let (column, after) = rest.split_at(*count);
+            rest = after;
+            width += column.iter().map(|sub| sub.size().w).max().unwrap_or(0);
+            let stack: i32 = column.iter().map(|sub| sub.size().h).sum();
+            fits_down &= stack + gap * (*count as i32 - 1) <= room.h;
+        }
+        let gaps = gap * (main_count + columns - 1) as i32;
+        if columns > 1 && width + gaps > room.w {
+            break;
+        }
+        best = counts;
+        if fits_down {
+            break;
+        }
+    }
+    best
+}
+
 /// Arranges windows that ask for `mains` and `subs` in `room`, `gap` apart.
 pub fn arrange(
     room: Rectangle<i32, Logical>,
@@ -103,19 +144,33 @@ pub fn arrange(
     mains: &[Wanted],
     subs: &[Wanted],
 ) -> Arranged {
-    let sub_width = subs.iter().map(|sub| sub.size().w).max();
-    let wanted: Vec<i32> = mains
-        .iter()
-        .map(|main| main.size().w)
-        .chain(sub_width)
-        .map(|width| width.max(1))
-        .collect();
-    if wanted.is_empty() || room.size.is_empty() {
+    if (mains.is_empty() && subs.is_empty()) || room.size.is_empty() {
         return Arranged {
             mains: vec![room; mains.len()],
             subs: vec![room; subs.len()],
         };
     }
+    let mains_width = mains.iter().map(|main| main.size().w.max(1)).sum();
+    // The terminals, a column at a time.
+    let mut sub_columns_of = Vec::new();
+    let mut rest = subs;
+    for count in sub_columns(room.size, gap, mains.len(), mains_width, subs) {
+        let (column, after) = rest.split_at(count);
+        sub_columns_of.push(column);
+        rest = after;
+    }
+
+    // A column is as wide as the widest thing in it would like.
+    let wanted: Vec<i32> = mains
+        .iter()
+        .map(|main| main.size().w)
+        .chain(
+            sub_columns_of
+                .iter()
+                .map(|column| column.iter().map(|sub| sub.size().w).max().unwrap_or(0)),
+        )
+        .map(|width| width.max(1))
+        .collect();
     let columns = wanted.len() as i32;
     let gaps = gap * (columns - 1);
     let total: i32 = wanted.iter().sum();
@@ -128,7 +183,11 @@ pub fn arrange(
         let leasts: Vec<i32> = mains
             .iter()
             .map(|main| main.least.w)
-            .chain(subs.iter().map(|sub| sub.least.w).max())
+            .chain(
+                sub_columns_of
+                    .iter()
+                    .map(|column| column.iter().map(|sub| sub.least.w).max().unwrap_or(0)),
+            )
             .collect();
         let mut x = room.loc.x;
         for width in share(room.size.w - gaps, &wanted, &leasts) {
@@ -159,16 +218,16 @@ pub fn arrange(
         .collect();
 
     let mut sub_rects = Vec::with_capacity(subs.len());
-    if let Some(&(x, width)) = spans.get(mains.len()) {
-        let count = subs.len() as i32;
+    for (column, &(x, width)) in sub_columns_of.iter().zip(&spans[mains.len()..]) {
+        let count = column.len() as i32;
         // An even share of the column each, but for those whose least is more than that.
-        let leasts: Vec<i32> = subs.iter().map(|sub| sub.least.h).collect();
+        let leasts: Vec<i32> = column.iter().map(|sub| sub.least.h).collect();
         let shares = share(
             room.size.h - gap * (count - 1),
-            &vec![1; subs.len()],
+            &vec![1; column.len()],
             &leasts,
         );
-        let heights: Vec<i32> = subs
+        let heights: Vec<i32> = column
             .iter()
             .zip(shares)
             .map(|(sub, share)| {
@@ -255,16 +314,83 @@ mod tests {
     }
 
     #[test]
-    fn terminals_stack_in_one_column() {
+    fn terminals_that_fit_down_one_column_stack_in_it() {
         let arranged = arrange(
-            rect(0, 0, 3000, 1010),
+            rect(0, 0, 3000, 1600),
+            10,
+            &[size(1400, 900)],
+            &[size(700, 600), size(700, 600)],
+        );
+        // 1210 down the column, with 195 above and below.
+        assert_eq!(arranged.subs[0], rect(1855, 195, 700, 600));
+        assert_eq!(arranged.subs[1], rect(1855, 805, 700, 600));
+    }
+
+    #[test]
+    fn terminals_share_one_column_when_theres_no_room_for_another() {
+        let arranged = arrange(
+            rect(0, 0, 2400, 1010),
             10,
             &[size(1400, 900)],
             &[size(700, 600), size(700, 600)],
         );
         // Two don't fit at 600 high, so each has half of what there is.
-        assert_eq!(arranged.subs[0], rect(1855, 0, 700, 500));
-        assert_eq!(arranged.subs[1], rect(1855, 510, 700, 500));
+        assert_eq!(arranged.mains, [rect(145, 55, 1400, 900)]);
+        assert_eq!(arranged.subs[0], rect(1555, 0, 700, 500));
+        assert_eq!(arranged.subs[1], rect(1555, 510, 700, 500));
+    }
+
+    #[test]
+    fn terminals_too_tall_to_stack_go_side_by_side_on_a_wide_screen() {
+        let arranged = arrange(
+            rect(0, 0, 3000, 1010),
+            10,
+            &[size(900, 900)],
+            &[size(900, 900), size(900, 900)],
+        );
+        // Three columns of 900 and two gaps, which leaves 140 either side.
+        assert_eq!(arranged.mains, [rect(140, 55, 900, 900)]);
+        assert_eq!(
+            arranged.subs,
+            [rect(1050, 55, 900, 900), rect(1960, 55, 900, 900)]
+        );
+    }
+
+    #[test]
+    fn terminals_take_no_more_columns_than_they_need() {
+        let arranged = arrange(
+            rect(0, 0, 4000, 1010),
+            10,
+            &[size(900, 900)],
+            &[
+                size(700, 500),
+                size(700, 500),
+                size(700, 500),
+                size(700, 500),
+            ],
+        );
+        // Two to a column fit, so they don't go four across.
+        let places: Vec<(i32, i32)> = arranged.subs.iter().map(|r| (r.loc.x, r.loc.y)).collect();
+        assert_eq!(places, [(1750, 0), (1750, 510), (2460, 0), (2460, 510)]);
+    }
+
+    #[test]
+    fn terminals_spread_over_the_columns_there_are_when_none_is_enough() {
+        let arranged = arrange(
+            rect(0, 0, 2800, 1010),
+            10,
+            &[size(900, 900)],
+            &[size(900, 900), size(900, 900), size(900, 900)],
+        );
+        // Room for two columns of terminals, not three: two share the first.
+        assert_eq!(
+            arranged.subs,
+            [
+                rect(950, 0, 900, 500),
+                rect(950, 510, 900, 500),
+                rect(1860, 55, 900, 900)
+            ]
+        );
     }
 
     #[test]
@@ -345,14 +471,14 @@ mod tests {
     #[test]
     fn a_terminal_keeps_its_least_height_in_the_stack() {
         let arranged = arrange(
-            rect(0, 0, 3000, 1010),
+            rect(0, 0, 2400, 1010),
             10,
             &[size(1400, 900)],
             &[least(700, 600, 0, 700), size(700, 600)],
         );
         // An even share is 500 each, and the first should have 700.
-        assert_eq!(arranged.subs[0], rect(1855, 0, 700, 700));
-        assert_eq!(arranged.subs[1], rect(1855, 710, 700, 300));
+        assert_eq!(arranged.subs[0], rect(1555, 0, 700, 700));
+        assert_eq!(arranged.subs[1], rect(1555, 710, 700, 300));
     }
 
     #[test]
