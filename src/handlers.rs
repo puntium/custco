@@ -150,12 +150,17 @@ impl CompositorHandler for State {
         self.on_layer_commit(surface);
 
         self.popups.commit(surface);
-        if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface) {
-            if !popup.is_initial_configure_sent() {
-                popup
-                    .send_configure()
-                    .expect("the initial configure is always allowed");
+        match self.popups.find_popup(surface) {
+            Some(PopupKind::Xdg(popup)) => {
+                if !popup.is_initial_configure_sent() {
+                    popup
+                        .send_configure()
+                        .expect("the initial configure is always allowed");
+                }
             }
+            // Its size may have changed, and with that where it fits.
+            Some(PopupKind::InputMethod(popup)) => self.place_ime_popup(&popup),
+            None => {}
         }
     }
 }
@@ -468,7 +473,10 @@ impl XdgShellHandler for State {
 
         if let Some(keyboard) = seat.get_keyboard() {
             let previous = grab.previous_serial().unwrap_or(serial);
-            if keyboard.is_grabbed() && !keyboard.has_grab(serial) && !keyboard.has_grab(previous) {
+            if self.keyboard_grabbed_besides_ime()
+                && !keyboard.has_grab(serial)
+                && !keyboard.has_grab(previous)
+            {
                 let _ = grab.ungrab(PopupUngrabStrategy::All);
                 return;
             }
@@ -803,7 +811,7 @@ impl State {
     }
 
     /// Where the window or layer surface at the root of a popup tree is.
-    fn popup_root_location(&self, root: &WlSurface) -> Option<Point<i32, Logical>> {
+    pub fn popup_root_location(&self, root: &WlSurface) -> Option<Point<i32, Logical>> {
         if let Some(window) = self.window_for_surface(root) {
             return Some(self.space.element_geometry(&window)?.loc);
         }

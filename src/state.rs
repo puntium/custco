@@ -33,6 +33,7 @@ use smithay::{
         foreign_toplevel_list::ForeignToplevelListState,
         idle_inhibit::IdleInhibitManagerState,
         idle_notify::IdleNotifierState,
+        input_method::InputMethodManagerState,
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
         pointer_gestures::PointerGesturesState,
@@ -47,7 +48,9 @@ use smithay::{
         },
         shm::ShmState,
         socket::ListeningSocketSource,
+        text_input::TextInputManagerState,
         viewporter::ViewporterState,
+        virtual_keyboard::VirtualKeyboardManagerState,
         xdg_activation::XdgActivationState,
     },
 };
@@ -184,6 +187,9 @@ pub struct State {
     _viewporter_state: ViewporterState,
     _xdg_decoration_state: XdgDecorationState,
     _xdg_dialog_state: XdgDialogState,
+    _text_input_state: TextInputManagerState,
+    _input_method_state: InputMethodManagerState,
+    _virtual_keyboard_state: VirtualKeyboardManagerState,
 }
 
 impl State {
@@ -341,6 +347,10 @@ impl State {
             _xdg_decoration_state: XdgDecorationState::new::<Self>(&dh),
             // How a window says it's modal, which is one of the things it's placed by.
             _xdg_dialog_state: XdgDialogState::new::<Self>(&dh),
+            // Input methods, as in `crate::ime`. Open to every client, like the clipboard.
+            _text_input_state: TextInputManagerState::new::<Self>(&dh),
+            _input_method_state: InputMethodManagerState::new::<Self, _>(&dh, |_| true),
+            _virtual_keyboard_state: VirtualKeyboardManagerState::new::<Self, _>(&dh, |_| true),
         }
     }
 

@@ -197,6 +197,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - custco supports the presentation-time protocol (`wp_presentation`), so apps like Chrome can time their frames to the screen. The user's panel is 120 Hz, and scrolling in Chrome should feel like it.
 - custco supports the xdg-activation protocol (`xdg_activation_v1`), which lets apps ask for a window to be brought to the front.
 - custco supports the data-control clipboard protocols (`ext-data-control` and `wlr-data-control`), so copying a password from 1Password works.
+- The user wants to be able to type Japanese into their WhatsApp PWA in a custco session. custco does its part of making input methods work.
 - An activation token only works when it's made with an input serial no older than the keyboard's last change of focus, so a background app can't raise itself. With nothing focused, any token with a serial works. A token lasts 10 seconds and is good for one activation, and a request without a valid token is ignored. custco's own spawns (Win+Enter, Win+Space) don't hand out tokens.
 - Clicking a notification brings the app's window to the front. For that, custco honours an activation request that arrives shortly after a click on the shell (a notification toast, the bar or one of its popups) whatever is wrong with its token: within that time window any raise is allowed, whether the token's serial is stale or it has no serial at all. This applies only when the user has just clicked a layer-shell surface that sits above the windows, and one click allows one activation. Clicks on the wallpaper don't count. It can be made more restrictive later, once more apps support the proper protocol.
 - There's no global switch that accepts every stale token, the way niri's `honor-xdg-activation-with-invalid-serial` does, since that lets any app raise itself at any time. A per-app allow-list in the config may be wanted later, but isn't built for now.
@@ -432,3 +433,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Hit Fn+Escape on the HHKB in a custco session and the machine shut down, where a GNOME session suspends. Asked for nothing to happen instead.
 - Switched Alt+Tab to a pure window MRU. Listing the current layout's windows first broke switching back and forth between windows from different layouts, which is the most common case.
 - Reported the automatic layout breaking on a big screen: with room for three terminal windows side by side at their preferred sizes, the second and third were stacked in the second column. Asked for the large, wide screen case to be handled better.
+
+### 2026-11-14
+
+- Said they want to type Japanese into their WhatsApp PWA, and asked what the compositor's part in input methods is, what to install on the system, and what custco would need to implement.
+- Asked for custco's part of input method support to be implemented.

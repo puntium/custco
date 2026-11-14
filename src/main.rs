@@ -15,6 +15,7 @@ mod grabs;
 mod handlers;
 mod handles;
 mod icons;
+mod ime;
 mod input;
 mod launch;
 mod layers;

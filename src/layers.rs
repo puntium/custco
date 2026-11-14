@@ -223,7 +223,7 @@ impl State {
     /// when that's a panel that takes no keyboard input.
     pub fn refresh_layer_focus(&mut self) {
         let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
-        if keyboard.is_grabbed() {
+        if self.keyboard_grabbed_besides_ime() {
             return;
         }
         let focused = keyboard.current_focus();
