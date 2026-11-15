@@ -130,6 +130,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Closing a window in a layout that isn't its primary one shouldn't kill it, since it also lives in another layout. Closing a window in its primary layout actually closes the app's window. The user doesn't know whether this is possible, or how it interacts with apps that draw their own title bar, where the question is whether the close click can be intercepted.
 - Switching layouts makes the windows that aren't in the target layout disappear and the windows that are in it appear, and windows that were already visible move to their place in the target layout, animated.
 - Super+1, 2, 3 and so on switch layouts. Super+Tab switches layouts in most-recently-used order.
+- Super+Tab has a layout switcher UI, like Alt+Tab's. It shows each layout's icon and title, with a zoomed-out preview of its windows, in most-recently-used order. As Tab is pressed again and again, the strip slides leftwards under the current selection to show the new layout being selected.
 - A window opens in the layout that was up when its command was started, not the one that's up by the time the window appears. This is for commands run from a terminal that take a while to show a window, after the user has switched to another layout. (Asked for under the first prototype's model.)
 
 ### Layout list
@@ -443,3 +444,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked whether Wayland has a standard way for a window to grab the user's attention, and for it to be implemented if so.
 - Asked for the layout bar's numbers to have a more subdued colour behind them, and to be highlighted only when a window from that layout is asking for attention.
 - Asked for Super+0, for one more layout slot.
+- Asked for a Super+Tab layout switcher UI like Alt+Tab's: each layout's icon and title with a zoomed-out preview of its windows, in most-recently-used order, with the strip sliding leftwards under the current selection as Tab is pressed.

@@ -43,6 +43,7 @@ use crate::{
     fade::{self, FadeProgram, Faded},
     fullscreen, handles,
     layers::BELOW_WINDOWS,
+    layout_switcher::{LayoutSwitcherPainter, LayoutSwitcherView},
     reload::ConfigNotice,
     screenshot::{ScreenshotPainter, ScreenshotView},
     state::State,
@@ -70,6 +71,7 @@ render_elements! {
 pub struct Painters {
     pub titlebar: TitlebarPainter,
     pub switcher: SwitcherPainter,
+    pub layout_switcher: LayoutSwitcherPainter,
     pub bar: BarPainter,
     pub screenshot: ScreenshotPainter,
     pub fade: FadeProgram,
@@ -152,6 +154,8 @@ pub struct Marks {
     fades: Vec<(Window, f32)>,
     /// The window switcher, while it's up.
     switcher: Option<SwitcherView>,
+    /// The layout switcher, while it's up.
+    layout_switcher: Option<LayoutSwitcherView>,
     /// What the bar shows.
     bar: BarView,
     /// The overlay of a screenshot being set up.
@@ -195,6 +199,7 @@ impl State {
             || self.quit_requested.is_some()
             || self.resize_ended.is_some()
             || self.switcher.is_some()
+            || self.is_cycling_layouts()
             || self.handles_moving
             || self
                 .scroll
@@ -221,6 +226,7 @@ impl State {
             config_notice: self.config_notice_showing(),
             fades: self.window_fades(Instant::now()),
             switcher: self.switcher_view(),
+            layout_switcher: self.layout_switcher_view(Instant::now()),
             bar: self.bar_view(),
             screenshot: self.screenshot_view(),
             opacities: self.window_opacities(Instant::now()),
@@ -401,6 +407,23 @@ pub fn scene_elements(
             Ok(element) => elements.push(element.into()),
             Err(error) => tracing::error!(?error, "failed to draw the window switcher"),
         }
+    }
+    match geometry.zip(marks.layout_switcher.as_ref()) {
+        Some((geometry, view)) => {
+            let Painters {
+                titlebar,
+                layout_switcher,
+                ..
+            } = &mut *painters;
+            elements.extend(layout_switcher.elements(
+                renderer,
+                titlebar,
+                view,
+                geometry.size,
+                scale,
+            ));
+        }
+        None => painters.layout_switcher.put_away(),
     }
     elements.extend(layer_elements(renderer, output, &[Layer::Overlay], scale));
     // Painted here, while the painters are free, to go in under the top layer.

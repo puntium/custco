@@ -467,14 +467,23 @@ impl BarPainter {
 }
 
 /// Where text `size` high sits to be centred between `top` and `bottom`, at a scale of `s`.
-fn baseline(top: i32, bottom: i32, size: f32, s: f32) -> f32 {
+pub(crate) fn baseline(top: i32, bottom: i32, size: f32, s: f32) -> f32 {
     (top + bottom) as f32 / 2.0 + titlebar::CAP_HEIGHT * size * s / 2.0
 }
 
 /// Outlines the rectangle from (`x0`, `y0`) to (`x1`, `y1`) in `edge`, `line` thick, and fills
 /// it with `fill`.
 #[allow(clippy::too_many_arguments)]
-fn slab(canvas: &mut Canvas, x0: i32, y0: i32, x1: i32, y1: i32, line: i32, edge: Rgb, fill: Rgb) {
+pub(crate) fn slab(
+    canvas: &mut Canvas,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    line: i32,
+    edge: Rgb,
+    fill: Rgb,
+) {
     canvas.fill(x0, y0, x1, y1, edge);
     canvas.fill(x0 + line, y0 + line, x1 - line, y1 - line, fill);
 }

@@ -63,6 +63,8 @@ enum Action {
     CycleLayouts {
         backwards: bool,
     },
+    /// Escape while Win+Tab is going through the layouts.
+    CancelLayoutCycle,
     SwitchVt(i32),
     Quit,
     Run(&'static [&'static str]),
@@ -183,6 +185,25 @@ fn layout_key(modifiers: &ModifiersState, keysym: u32) -> Option<usize> {
 fn cycles_layouts(modifiers: &ModifiersState, keysym: u32) -> bool {
     let tab = keysym == keysyms::KEY_Tab || keysym == keysyms::KEY_ISO_Left_Tab;
     modifiers.logo && !modifiers.ctrl && !modifiers.alt && tab
+}
+
+/// What a key press does to the layout switcher while Win+Tab has it up: Tab and the arrows
+/// move it along, and Escape calls it off. Other keys do what they always do.
+fn layout_cycle_action(cycling: bool, modifiers: &ModifiersState, keysym: u32) -> Option<Action> {
+    if !cycling {
+        return None;
+    }
+    if cycles_layouts(modifiers, keysym) {
+        return Some(Action::CycleLayouts {
+            backwards: modifiers.shift,
+        });
+    }
+    match keysym {
+        keysyms::KEY_Escape => Some(Action::CancelLayoutCycle),
+        keysyms::KEY_Left => Some(Action::CycleLayouts { backwards: true }),
+        keysyms::KEY_Right => Some(Action::CycleLayouts { backwards: false }),
+        _ => None,
+    }
 }
 
 fn arrow_direction(keysym: u32) -> Option<Direction> {
@@ -397,6 +418,7 @@ impl State {
         let inhibited = inhibitor.as_ref().is_some_and(|i| i.is_active());
         let switching = self.is_switching();
         let screenshotting = self.is_screenshotting();
+        let cycling = self.is_cycling_layouts();
 
         let action = keyboard.input(
             self,
@@ -415,6 +437,12 @@ impl State {
                 }
                 if key_state != KeyState::Pressed {
                     return FilterResult::Forward;
+                }
+                // So does the layout switcher once it's up, since each layout it goes through
+                // focuses a window, which may be one that inhibits. Its Escape comes before
+                // Win+Escape's other meaning.
+                if let Some(action) = layout_cycle_action(cycling, modifiers, sym) {
+                    return FilterResult::Intercept(action);
                 }
                 if inhibitor.is_some() && toggles_shortcuts_inhibitor(modifiers, sym) {
                     return FilterResult::Intercept(Action::ToggleShortcutsInhibitor);
@@ -493,6 +521,7 @@ impl State {
             Some(Action::Snap(direction)) => self.snap_focused_window(direction),
             Some(Action::GoToLayout(layout)) => self.go_to_layout(layout),
             Some(Action::CycleLayouts { backwards }) => self.cycle_layouts(backwards),
+            Some(Action::CancelLayoutCycle) => self.cancel_layout_cycle(),
             Some(Action::SwitchVt(vt)) => self.backend.change_vt(vt),
             Some(Action::Quit) => self.request_quit(),
             Some(Action::Run(argv)) => {
@@ -603,6 +632,14 @@ impl State {
                 Some(Under::Switcher(part)) => {
                     if button == BTN_LEFT {
                         self.click_switcher(part);
+                    }
+                    self.swallowed_buttons.push(button);
+                    return;
+                }
+                // So is a click on the layout switcher.
+                Some(Under::LayoutSwitcher(part)) => {
+                    if button == BTN_LEFT {
+                        self.click_layout_switcher(part);
                     }
                     self.swallowed_buttons.push(button);
                     return;
@@ -933,6 +970,36 @@ mod tests {
         let alt = modifiers(false, false, false, true);
         assert!(!cycles_layouts(&alt, keysyms::KEY_Tab));
         assert!(!cycles_layouts(&win, keysyms::KEY_a));
+    }
+
+    #[test]
+    fn while_layouts_are_cycling_the_arrows_and_escape_are_the_switchers() {
+        let win = modifiers(true, false, false, false);
+        assert!(matches!(
+            layout_cycle_action(true, &win, keysyms::KEY_Tab),
+            Some(Action::CycleLayouts { backwards: false })
+        ));
+        let win_shift = modifiers(true, false, true, false);
+        assert!(matches!(
+            layout_cycle_action(true, &win_shift, keysyms::KEY_ISO_Left_Tab),
+            Some(Action::CycleLayouts { backwards: true })
+        ));
+        assert!(matches!(
+            layout_cycle_action(true, &win, keysyms::KEY_Left),
+            Some(Action::CycleLayouts { backwards: true })
+        ));
+        assert!(matches!(
+            layout_cycle_action(true, &win, keysyms::KEY_Right),
+            Some(Action::CycleLayouts { backwards: false })
+        ));
+        assert!(matches!(
+            layout_cycle_action(true, &win, keysyms::KEY_Escape),
+            Some(Action::CancelLayoutCycle)
+        ));
+        // Other keys keep their meaning, and so do these when nothing is cycling.
+        assert!(layout_cycle_action(true, &win, keysyms::KEY_1).is_none());
+        assert!(layout_cycle_action(false, &win, keysyms::KEY_Left).is_none());
+        assert!(layout_cycle_action(false, &win, keysyms::KEY_Escape).is_none());
     }
 
     #[test]

@@ -45,6 +45,7 @@ use crate::{
     bar::{BarEntry, BarView},
     config::WindowNames,
     dialogs, fullscreen, launch,
+    layout_switcher::{self, Card, LayoutSwitcherView},
     squeeze::inset_for_moves,
     state::State,
     titlebar, transition,
@@ -208,11 +209,27 @@ struct Leaving {
     location: Point<i32, Logical>,
 }
 
-/// Super+Tab going through the layouts, while Super is held.
+/// Super+Tab going through the layouts, while Super is held, which is while the layout
+/// switcher (`crate::layout_switcher`) is up.
 struct Cycle {
     /// The layouts as they were ordered when it started, most recently used first.
     order: Vec<LayoutId>,
     index: usize,
+    /// The layout that was up when it started, which is the one to go back to if it's called
+    /// off.
+    origin: Option<LayoutId>,
+    /// How far along the order the switcher's selection had slid when `index` last changed,
+    /// and when that was. It slides on to `index` from there.
+    slid_from: f64,
+    slid_at: Instant,
+}
+
+impl Cycle {
+    /// How far along the order the switcher's selection is at `now`.
+    fn position(&self, now: Instant) -> f64 {
+        let along = transition::progress(now.saturating_duration_since(self.slid_at));
+        self.slid_from + (self.index as f64 - self.slid_from) * along
+    }
 }
 
 pub struct Layouts {
@@ -506,17 +523,24 @@ impl State {
     /// Where the windows the current layout puts in place go, each with its frame, in the
     /// order they'd be stacked from the bottom if they overlapped.
     fn arrangement(&self) -> Vec<(Window, Rectangle<i32, Logical>)> {
-        let Some(layout) = self.layouts.current_layout() else {
-            return Vec::new();
-        };
-        let output = layout
-            .output
-            .as_ref()
-            .filter(|output| self.space.output_geometry(output).is_some());
-        let area = match output {
-            Some(output) => self.usable_area(output),
-            None => self.usable_area_at(self.pointer_location()),
-        };
+        let current = self.layouts.current_layout();
+        current.map_or_else(Vec::new, |layout| self.arrangement_of(layout))
+    }
+
+    /// The screen `layout`'s windows go on: the one it was made on while that's there, and
+    /// otherwise the one the pointer is on.
+    fn output_of<'a>(&'a self, layout: &'a Layout) -> Option<&'a Output> {
+        let made_on = layout.output.as_ref();
+        made_on
+            .filter(|output| self.space.output_geometry(output).is_some())
+            .or_else(|| self.output_at(self.pointer_location()))
+    }
+
+    /// Where `layout` puts its windows when it's up, each with its frame, in the order they'd
+    /// be stacked from the bottom if they overlapped.
+    fn arrangement_of(&self, layout: &Layout) -> Vec<(Window, Rectangle<i32, Logical>)> {
+        let output = self.output_of(layout);
+        let area = output.map_or_else(Rectangle::default, |output| self.usable_area(output));
         if area.size.is_empty() {
             return Vec::new();
         }
@@ -706,14 +730,20 @@ impl State {
             }
             let current = self.layouts.current;
             let index = order.iter().position(|id| Some(*id) == current);
+            let index = index.unwrap_or(0);
             self.layouts.cycle = Some(Cycle {
                 order,
-                index: index.unwrap_or(0),
+                index,
+                origin: current,
+                slid_from: index as f64,
+                slid_at: Instant::now(),
             });
         }
         let Some(cycle) = &self.layouts.cycle else {
             return;
         };
+        let now = Instant::now();
+        let slid = cycle.position(now);
         let len = cycle.order.len() as isize;
         let step = if backwards { -1 } else { 1 };
         let index = (cycle.index as isize + step).rem_euclid(len) as usize;
@@ -721,8 +751,13 @@ impl State {
         if self.show_layout(Some(target), false) {
             if let Some(cycle) = &mut self.layouts.cycle {
                 cycle.index = index;
+                cycle.slid_from = slid;
+                cycle.slid_at = now;
             }
         }
+        // The switcher is over whatever the pointer was on.
+        self.refresh_pointer_focus();
+        self.queue_redraw();
     }
 
     pub fn is_cycling_layouts(&self) -> bool {
@@ -737,6 +772,75 @@ impl State {
         if let Some(current) = self.layouts.current {
             self.layouts.touch(current);
         }
+        // The switcher has gone from over the pointer.
+        self.refresh_pointer_focus();
+        self.queue_redraw();
+    }
+
+    /// Escape while Super+Tab is going through the layouts: goes back to the layout that was
+    /// up when it started.
+    pub fn cancel_layout_cycle(&mut self) {
+        let Some(cycle) = self.layouts.cycle.take() else {
+            return;
+        };
+        if let Some(origin) = cycle.origin.filter(|id| self.layouts.get(*id).is_some()) {
+            self.show_layout(Some(origin), false);
+        }
+        if let Some(current) = self.layouts.current {
+            self.layouts.touch(current);
+        }
+        self.refresh_pointer_focus();
+        self.queue_redraw();
+    }
+
+    /// A click on the layout switcher: on a layout's card, that layout is the one in use
+    /// now, as letting go of Super with it chosen would make it. Anywhere else on the
+    /// switcher it does nothing.
+    pub fn click_layout_switcher(&mut self, part: layout_switcher::Part) {
+        let layout_switcher::Part::Card(index) = part else {
+            return;
+        };
+        let cycle = self.layouts.cycle.as_ref();
+        let Some(target) = cycle.and_then(|cycle| cycle.order.get(index).copied()) else {
+            return;
+        };
+        self.show_layout(Some(target), false);
+        self.finish_layout_cycle();
+    }
+
+    /// The part of the layout switcher at `pos`, if the switcher is up and is there.
+    pub fn layout_switcher_under(&self, pos: Point<f64, Logical>) -> Option<layout_switcher::Part> {
+        let cycle = self.layouts.cycle.as_ref()?;
+        // Every output shows the switcher.
+        let geometry = self.space.output_geometry(self.output_at(pos)?)?;
+        let position = cycle.position(Instant::now());
+        let pos = pos - geometry.loc.to_f64();
+        layout_switcher::part_at(geometry.size, cycle.order.len(), position, pos)
+    }
+
+    /// What the layout switcher shows at `now`, while Super+Tab is going through the layouts:
+    /// each one with where it puts its windows.
+    pub fn layout_switcher_view(&self, now: Instant) -> Option<LayoutSwitcherView> {
+        let cycle = self.layouts.cycle.as_ref()?;
+        let card = |id: &LayoutId| {
+            let layout = self.layouts.get(*id)?;
+            let screen = self.space.output_geometry(self.output_of(layout)?)?;
+            let properties = self.window_properties_of(&layout.primary);
+            let title = titlebar::toplevel_names(&layout.primary).0;
+            Some(Card {
+                id: layout.id,
+                window: layout.primary.clone(),
+                title: properties.title_in_layout_list(&title),
+                name: properties.layout_name,
+                screen,
+                windows: self.arrangement_of(layout),
+            })
+        };
+        Some(LayoutSwitcherView {
+            cards: cycle.order.iter().filter_map(card).collect(),
+            cursor: cycle.index,
+            position: cycle.position(now),
+        })
     }
 
     /// Takes `window` out of every layout. One it was the primary window of gets the first of

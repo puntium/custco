@@ -269,6 +269,7 @@ impl State {
             painters: Painters {
                 titlebar: TitlebarPainter::new(),
                 switcher: SwitcherPainter::new(),
+                layout_switcher: crate::layout_switcher::LayoutSwitcherPainter::new(),
                 bar: BarPainter::new(),
                 screenshot: ScreenshotPainter::new(),
                 fade,

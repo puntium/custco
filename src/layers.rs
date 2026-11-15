@@ -16,6 +16,7 @@ use smithay::{
 
 use crate::{
     bar::{self, BarPart},
+    layout_switcher,
     state::{State, SurfaceHit, WindowPart},
     switcher::StripPart,
 };
@@ -31,6 +32,8 @@ pub enum Under {
     Layer(LayerSurface, SurfaceHit),
     /// The window switcher's strip, which is over everything else while it's up.
     Switcher(StripPart),
+    /// The layout switcher, which is over everything else too while it's up.
+    LayoutSwitcher(layout_switcher::Part),
     /// The bar that lists the layouts, along the bottom of the screen.
     Bar(BarPart),
     /// The overlay that's over everything while a screenshot is being set up.
@@ -42,7 +45,11 @@ impl Under {
     pub fn into_surface(self) -> Option<SurfaceHit> {
         match self {
             Under::Window(_, WindowPart::Surface(hit)) | Under::Layer(_, hit) => Some(hit),
-            Under::Window(..) | Under::Switcher(_) | Under::Bar(_) | Under::Screenshot => None,
+            Under::Window(..)
+            | Under::Switcher(_)
+            | Under::LayoutSwitcher(_)
+            | Under::Bar(_)
+            | Under::Screenshot => None,
         }
     }
 }
@@ -63,7 +70,7 @@ impl State {
 
     /// Finds what's at `pos` under the screenshot overlay, in the order the scene is drawn. A
     /// fullscreen window, and what's stacked above it, comes over the top layer but under the
-    /// overlay layer. The window switcher's strip comes over all of it. The bar is just under
+    /// overlay layer. The window switcher's strip and the layout switcher come over all of it. The bar is just under
     /// the top layer.
     pub fn scene_under(&self, pos: Point<f64, Logical>) -> Option<Under> {
         let window_under = |over_panels| {
@@ -72,6 +79,7 @@ impl State {
         };
         self.switcher_under(pos)
             .map(Under::Switcher)
+            .or_else(|| self.layout_switcher_under(pos).map(Under::LayoutSwitcher))
             .or_else(|| self.layer_under(&[Layer::Overlay], pos))
             .or_else(|| window_under(true))
             .or_else(|| self.layer_under(&[Layer::Top], pos))

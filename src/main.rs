@@ -20,6 +20,7 @@ mod ime;
 mod input;
 mod launch;
 mod layers;
+mod layout_switcher;
 mod layouts;
 mod lid;
 mod locale1;
