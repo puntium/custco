@@ -121,7 +121,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - A window the user has resized stays that way while nothing is switched. It doesn't snap back to the automatic arrangement because of something unrelated, like pressing Enter in a terminal.
 - While a window is being resized, its size is displayed, so the user can read off sizes to give as preferred sizes.
 - When a layout's primary window closes while other windows remain in it, one of them is promoted to primary. Fine for now.
-- Super+1 to 9 call up the first nine layouts. The rest are reached by click and Super+Tab, and reordering decides which ones have numbers.
+- Super+1 to 9 call up the first nine layouts, and Super+0 is one more slot after them. The rest are reached by click and Super+Tab, and reordering decides which ones have numbers.
 - Windows from other layouts can be "summoned" into the current one, for when the user needs a side by side. A summoned window still lives in its own dedicated layout too.
 - Super+S brings up a type-ahead for summoning a window. Super+clicking an entry in the layout list summons too.
 - Terminals are a special case, optimized around Ghostty for now. Starting a terminal with Super+Enter in a non-terminal app's layout doesn't create a new layout for it, for now: the terminal's window is added to the current layout, and the windows are rearranged automatically. Terminals are treated as "sub" windows, which tend to get a smaller allocated size and placement.
@@ -137,6 +137,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - In place of the task bar at the bottom, there's a list of layouts. Each entry shows the layout's number and its primary app, and something like a "(+1)" when other windows have been summoned into that app's layout.
 - The list adapts to screen real estate. On a large 5K or 6K display, where the main windows likely won't fill the screen, it can be double height with large icons. On a 13 inch laptop screen it needs to be smaller.
 - From the list the user can click to the right app, and can easily see which Super+number combo calls that app up.
+- The colour behind the numbers is subdued. A layout's number is highlighted only when a window from that layout is asking for attention.
 - The entries can be reordered by dragging them, which changes their number assignments.
 - App icons that only come as an SVG are shown, like Slack's.
 - An app's icon is found through a desktop file's `StartupWMClass` when no desktop file is named after the window's app ID, like Spotify's Flatpak.
@@ -196,6 +197,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - custco supports the wp_viewporter protocol, so video players like mpv, which need it, can open a window.
 - custco supports the presentation-time protocol (`wp_presentation`), so apps like Chrome can time their frames to the screen. The user's panel is 120 Hz, and scrolling in Chrome should feel like it.
 - custco supports the xdg-activation protocol (`xdg_activation_v1`), which lets apps ask for a window to be brought to the front.
+- A window can grab the user's attention the standard Wayland way, if there is one, and custco implements it.
 - custco supports the data-control clipboard protocols (`ext-data-control` and `wlr-data-control`), so copying a password from 1Password works.
 - The user wants to be able to type Japanese into their WhatsApp PWA in a custco session. custco does its part of making input methods work.
 - An activation token only works when it's made with an input serial no older than the keyboard's last change of focus, so a background app can't raise itself. With nothing focused, any token with a serial works. A token lasts 10 seconds and is good for one activation, and a request without a valid token is ignored. custco's own spawns (Win+Enter, Win+Space) don't hand out tokens.
@@ -438,3 +440,6 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - Said they want to type Japanese into their WhatsApp PWA, and asked what the compositor's part in input methods is, what to install on the system, and what custco would need to implement.
 - Asked for custco's part of input method support to be implemented.
+- Asked whether Wayland has a standard way for a window to grab the user's attention, and for it to be implemented if so.
+- Asked for the layout bar's numbers to have a more subdued colour behind them, and to be highlighted only when a window from that layout is asking for attention.
+- Asked for Super+0, for one more layout slot.

@@ -2,7 +2,8 @@
 //!
 //! Each layout has a button, in the order they're numbered: the number that Win and a digit
 //! brings it up with, its primary window's icon and name, and a +1 or so when it has other
-//! windows beside that one. The button of the layout that's up is in its app's colour, and
+//! windows beside that one. The number's tile is plain, and lights up while one of the
+//! layout's windows is asking for attention. The button of the layout that's up is in its app's colour, and
 //! the rest are washed out. The buttons sit in the middle of the bar.
 //!
 //! The bar fits itself to the screen. On a big one, where windows are unlikely to need the
@@ -116,8 +117,10 @@ const CELL_LINE: f32 = 1.5;
 pub const DRAG_FROM: f64 = 8.0;
 
 const PAPER: Rgb = rgb(0xf4f1ea);
-/// The tile a layout's number is on.
-const NUMBER_TILE: Rgb = rgb(0xffd84a);
+/// The tile a layout's number is on, which keeps out of the way.
+const NUMBER_TILE: Rgb = rgb(0xdad5c8);
+/// The tile while one of the layout's windows is asking for attention.
+const ATTENTION_TILE: Rgb = rgb(0xffd84a);
 /// How faint everything is on the button of a layout that isn't up.
 const ELSEWHERE_TEXT: f32 = 0.6;
 const TITLE_TEXT: f32 = 0.7;
@@ -163,6 +166,8 @@ pub struct BarEntry {
     pub others: usize,
     /// Whether it's the layout that's up.
     pub current: bool,
+    /// Whether any of its windows is asking for attention (`crate::attention`).
+    pub attention: bool,
 }
 
 /// What the bar shows.
@@ -311,6 +316,7 @@ struct ButtonLook {
     others: usize,
     current: bool,
     focused: bool,
+    attention: bool,
     width: i32,
     metrics: &'static Metrics,
     buffer_scale: i32,
@@ -428,6 +434,7 @@ impl BarPainter {
                 others: entry.others,
                 current: entry.current,
                 focused: entry.current && is_activated(&entry.window),
+                attention: entry.attention,
                 width: (width.round() as i32).max(1),
                 metrics,
                 buffer_scale,
@@ -487,7 +494,8 @@ fn paint_back(width: i32, height: i32, scale: i32) -> MemoryRenderBuffer {
     )
 }
 
-/// A layout's button: its number on a tile, its primary window's icon, and if there's room
+/// A layout's button: its number on a tile, lit up while a window of its is asking for
+/// attention, its primary window's icon, and if there's room
 /// the window's name and how many others are with it. It's in the app's colour for the layout
 /// that's up, with a foot under it while its primary window has the keyboard, and washed out
 /// otherwise.
@@ -521,7 +529,12 @@ fn paint_button(
     let mut x = line;
     if let Some(number) = look.number {
         let tile = metrics.number * scale;
-        canvas.fill(x, line, x + tile, height - line, NUMBER_TILE);
+        let paint = if look.attention {
+            ATTENTION_TILE
+        } else {
+            NUMBER_TILE
+        };
+        canvas.fill(x, line, x + tile, height - line, paint);
         canvas.fill(x + tile, line, x + tile + line, height - line, INK);
         let digit = text.shape(
             &number.to_string(),

@@ -165,10 +165,17 @@ fn screenshot_action(key_state: KeyState, keysym: u32) -> Option<Action> {
     }
 }
 
-/// The layout that a key press asks for, which Win+1 to Win+9 do, counting from 0.
+/// The layout that a key press asks for, which Win+1 to Win+9 and then Win+0 do, counting
+/// from 0. Win+0 is the tenth, as 0 comes after 9 along the keyboard.
 fn layout_key(modifiers: &ModifiersState, keysym: u32) -> Option<usize> {
-    (win_alone(modifiers) && (keysyms::KEY_1..=keysyms::KEY_9).contains(&keysym))
-        .then(|| (keysym - keysyms::KEY_1) as usize)
+    if !win_alone(modifiers) {
+        return None;
+    }
+    match keysym {
+        keysyms::KEY_1..=keysyms::KEY_9 => Some((keysym - keysyms::KEY_1) as usize),
+        keysyms::KEY_0 => Some(9),
+        _ => None,
+    }
 }
 
 /// Whether this is Win+Tab, with or without Shift, which goes through the layouts from the
@@ -908,11 +915,13 @@ mod tests {
         let win = modifiers(true, false, false, false);
         assert_eq!(layout_key(&win, keysyms::KEY_1), Some(0));
         assert_eq!(layout_key(&win, keysyms::KEY_9), Some(8));
-        assert_eq!(layout_key(&win, keysyms::KEY_0), None);
+        assert_eq!(layout_key(&win, keysyms::KEY_0), Some(9));
+        assert_eq!(layout_key(&win, keysyms::KEY_a), None);
         let none = modifiers(false, false, false, false);
         assert_eq!(layout_key(&none, keysyms::KEY_1), None);
         let win_shift = modifiers(true, false, true, false);
         assert_eq!(layout_key(&win_shift, keysyms::KEY_1), None);
+        assert_eq!(layout_key(&none, keysyms::KEY_0), None);
     }
 
     #[test]

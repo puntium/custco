@@ -56,6 +56,7 @@ use smithay::{
 };
 
 use crate::{
+    attention,
     backend::{Backend, Painters},
     bar::{self, BarPainter},
     brightness::{self, Backlight},
@@ -538,7 +539,10 @@ impl State {
     /// way, the dialog gets both instead, over the window.
     pub fn focus_window(&mut self, window: &Window, serial: Serial) {
         let dialog = self.modal_dialog_of(window);
+        // Whatever either was asking for attention for, the user is looking now.
+        attention::clear(window);
         let window = dialog.as_ref().unwrap_or(window);
+        attention::clear(window);
         self.raise_window(window, true);
         switcher::note_focused(window);
         let surface = window.toplevel().map(|t| t.wl_surface().clone());

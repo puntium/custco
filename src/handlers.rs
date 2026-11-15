@@ -83,7 +83,7 @@ use smithay::{
 };
 
 use crate::{
-    fullscreen, layers, snap,
+    attention, fullscreen, layers, snap,
     state::{ClientState, State},
     titlebar,
 };
@@ -640,6 +640,9 @@ impl KeyboardShortcutsInhibitHandler for State {
     }
 }
 
+/// Marks an activation token that isn't good for bringing a window to the front.
+struct Rejected;
+
 /// How long a client has to use an activation token after it's given one.
 const ACTIVATION_TOKEN_LIFETIME: Duration = Duration::from_secs(10);
 
@@ -680,15 +683,17 @@ impl XdgActivationHandler for State {
             );
             return true;
         }
-        // A refused token still goes to the client, and Smithay drops the activation it's used
-        // for without a word, so this is the only place a refusal can be logged.
         tracing::info!(
             app_id,
             // The app the token says it's for, which a launcher sets to what it's starting.
             token_app_id = data.app_id.as_deref().unwrap_or(""),
             "rejected an activation token, because {problem}"
         );
-        false
+        // Smithay drops an activation whose token it doesn't know without a word, so a
+        // rejected token is kept, marked, to hear which window it's used on. That window
+        // isn't brought to the front, but is marked as asking for attention.
+        data.user_data.insert_if_missing_threadsafe(|| Rejected);
+        true
     }
 
     fn request_activation(
@@ -713,6 +718,10 @@ impl XdgActivationHandler for State {
         let Some(window) = self.window_for_surface(&surface) else {
             return;
         };
+        if token_data.user_data.get::<Rejected>().is_some() {
+            self.ask_for_attention(&window);
+            return;
+        }
         tracing::debug!(
             app_id = titlebar::toplevel_names(&window).1.as_deref().unwrap_or(""),
             "bringing a window to the front for an activation request"
@@ -725,6 +734,24 @@ impl XdgActivationHandler for State {
 }
 
 impl State {
+    /// Marks `window` as asking for attention, which the bar shows, until it's next focused.
+    /// A window that has the keyboard already has the user's attention.
+    fn ask_for_attention(&mut self, window: &Window) {
+        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        let focused = keyboard.current_focus();
+        let surface = window.toplevel().map(|toplevel| toplevel.wl_surface());
+        if focused.is_some() && focused.as_ref() == surface {
+            return;
+        }
+        if attention::ask(window) {
+            tracing::info!(
+                app_id = titlebar::toplevel_names(window).1.as_deref().unwrap_or(""),
+                "a window is asking for attention, with an activation token that was rejected"
+            );
+            self.queue_redraw();
+        }
+    }
+
     /// The window whose toplevel `surface` is, whether it's on screen or not
     /// shown by the current layout.
     pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {

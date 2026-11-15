@@ -40,6 +40,7 @@ use smithay::{
 
 use crate::{
     arrange::{arrange, Wanted},
+    attention,
     backend::is_activated,
     bar::{BarEntry, BarView},
     config::WindowNames,
@@ -91,6 +92,20 @@ impl Layout {
     fn shows(&self, window: &Window) -> bool {
         self.lives_here(window) || self.guests.contains(window)
     }
+
+    /// Every window it shows: the ones that live here and the ones summoned here.
+    fn shown(&self) -> impl Iterator<Item = &Window> {
+        let lodgers = self.subs.iter().chain(&self.guests);
+        std::iter::once(&self.primary).chain(lodgers)
+    }
+}
+
+/// How many layouts have a key: Win+1 to Win+9, and Win+0 for the tenth.
+const NUMBERED: usize = 10;
+
+/// The digit that brings up the layout `index` along the order with Win, if it has one.
+fn digit_of(index: usize) -> Option<usize> {
+    (index < NUMBERED).then_some((index + 1) % 10)
 }
 
 /// How a window stands with the layouts.
@@ -945,7 +960,8 @@ impl State {
                 title: properties.title_in_layout_list(&title),
                 name: properties.layout_name,
                 window: layout.primary.clone(),
-                number: (index < 9).then_some(index + 1),
+                number: digit_of(index),
+                attention: layout.shown().any(attention::wanted_by),
                 others: layout.subs.len() + layout.guests.len(),
                 current: Some(layout.id) == current,
             }
@@ -1011,6 +1027,14 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_ten_layouts_have_a_digit_and_the_tenth_has_zero() {
+        assert_eq!(digit_of(0), Some(1));
+        assert_eq!(digit_of(8), Some(9));
+        assert_eq!(digit_of(9), Some(0));
+        assert_eq!(digit_of(10), None);
+    }
 
     #[test]
     fn a_fade_runs_from_one_opacity_to_the_other() {

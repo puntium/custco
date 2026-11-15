@@ -1,5 +1,6 @@
 mod accel;
 mod arrange;
+mod attention;
 mod backend;
 mod bar;
 mod brightness;
