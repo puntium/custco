@@ -12,7 +12,6 @@ use std::sync::{
 use smithay::{
     backend::allocator::{Fourcc, Modifier},
     desktop::{Space, Window},
-    output::Output,
     reexports::wayland_server::{
         backend::ClientId, protocol::wl_buffer::WlBuffer, Client, DataInit, Dispatch,
         DisplayHandle, GlobalDispatch, New, Resource, WEnum,
@@ -244,7 +243,7 @@ impl GlobalDispatch<ExtOutputImageCaptureSourceManagerV1, ()> for State {
 
 impl Dispatch<ExtOutputImageCaptureSourceManagerV1, ()> for State {
     fn request(
-        _state: &mut Self,
+        state: &mut Self,
         _client: &Client,
         _manager: &ExtOutputImageCaptureSourceManagerV1,
         request: ext_output_image_capture_source_manager_v1::Request,
@@ -257,7 +256,7 @@ impl Dispatch<ExtOutputImageCaptureSourceManagerV1, ()> for State {
                 source,
                 output,
             } => {
-                let target = Output::from_resource(&output).map(Target::Output);
+                let target = state.lit_output(&output).map(Target::Output);
                 data_init.init(source, SourceData(target));
             }
             ext_output_image_capture_source_manager_v1::Request::Destroy => {}

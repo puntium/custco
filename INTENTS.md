@@ -191,6 +191,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - Clamshell mode: with an external screen plugged in and the laptop's lid closed, only the external screen is on. Opening the lid turns the built-in panel on as well. Unplugging the external screen with the lid closed puts the laptop to sleep. custco does whatever compositors usually do for this.
 - At startup, custco logs logind's lid settings when they'd stop clamshell mode working as expected, so a future agent can work out why it isn't.
+- custco is robust to a quickly changing screen topology, such as while docking to the XDR, where a screen can appear and then be removed or modified a moment later. Screens coming and going quickly doesn't take down the apps that are running.
 
 ### Clients and protocols
 
@@ -445,3 +446,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for the layout bar's numbers to have a more subdued colour behind them, and to be highlighted only when a window from that layout is asking for attention.
 - Asked for Super+0, for one more layout slot.
 - Asked for a Super+Tab layout switcher UI like Alt+Tab's: each layout's icon and title with a zoomed-out preview of its windows, in most-recently-used order, with the strip sliding leftwards under the current selection as Tab is pressed.
+
+### 2026-11-16
+
+- Docked the machine with a custco session running, and lost the Quickshell bar and every open window. After hearing that a screen which appeared and went away again within milliseconds had disconnected every app, asked for custco to be made more robust to a quickly changing screen topology, with the change suggested: a screen that goes away is withdrawn from apps first and only removed for good a little later.

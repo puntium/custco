@@ -21,7 +21,7 @@ use smithay::{
         wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode as KdeDecorationMode,
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
-            protocol::{wl_seat::WlSeat, wl_surface::WlSurface},
+            protocol::{wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface},
             Display, DisplayHandle,
         },
     },
@@ -600,6 +600,13 @@ impl State {
     pub fn pointer_location(&self) -> Point<f64, Logical> {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         pointer.current_location()
+    }
+
+    /// The screen a client means by its `wl_output`, if that screen is lit. A screen that has
+    /// gone dark can still be attached to and named for a little while (see `globals`), and
+    /// nothing can be shown on it or captured from it.
+    pub fn lit_output(&self, output: &WlOutput) -> Option<Output> {
+        Output::from_resource(output).filter(|output| self.space.output_geometry(output).is_some())
     }
 
     /// The output showing `pos`, or failing that the first one.

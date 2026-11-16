@@ -58,6 +58,7 @@ use super::{
 use crate::{
     accel, capture,
     config::{Config, DeviceId},
+    globals,
     lid::{self, is_built_in},
     power_key,
     state::State,
@@ -618,7 +619,17 @@ impl State {
             layer.layer_surface().send_close();
         }
         self.space.unmap_output(&surface.output);
-        self.display_handle.remove_global::<State>(surface.global);
+
+        // A screen can go dark moments after it lit up: a dock's screens come and go while they
+        // settle, and the lid can close on a screen that has only just turned on. Apps that
+        // are still asking to attach to it must find it there.
+        let handle = self.udev().handle.clone();
+        globals::retire(
+            &self.display_handle,
+            &handle,
+            surface.global,
+            globals::LINGER,
+        );
     }
 
     fn on_vblank(&mut self, crtc: crtc::Handle, metadata: Option<DrmEventMetadata>) {

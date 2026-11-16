@@ -25,7 +25,6 @@ use smithay::{
         pointer::{CursorImageStatus, Focus, GrabStartData},
         Seat, SeatHandler, SeatState,
     },
-    output::Output,
     reexports::{
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
@@ -399,8 +398,7 @@ impl XdgShellHandler for State {
         };
         let output = output
             .as_ref()
-            .and_then(Output::from_resource)
-            .filter(|output| self.space.output_geometry(output).is_some())
+            .and_then(|output| self.lit_output(output))
             .or_else(|| self.output_of_window(&window).cloned())
             .or_else(|| self.output_at(self.pointer_location()).cloned());
         match output {
@@ -572,7 +570,7 @@ impl WlrLayerShellHandler for State {
     ) {
         let output = output
             .as_ref()
-            .and_then(Output::from_resource)
+            .and_then(|output| self.lit_output(output))
             .or_else(|| self.output_at(self.pointer_location()).cloned());
         let Some(output) = output else {
             surface.send_close();

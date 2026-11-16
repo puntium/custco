@@ -83,7 +83,8 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for State {
             _ => unreachable!("screencopy has no other requests"),
         };
 
-        let target = Output::from_resource(&output)
+        let target = state
+            .lit_output(&output)
             .and_then(|output| region_in_output(&output, region).map(|region| (output, region)));
         let frame = data_init.init(
             frame,

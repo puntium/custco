@@ -12,6 +12,7 @@ mod dialogs;
 mod fade;
 mod fit;
 mod fullscreen;
+mod globals;
 mod grabs;
 mod handlers;
 mod handles;
