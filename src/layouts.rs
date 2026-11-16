@@ -101,6 +101,33 @@ impl Layout {
     }
 }
 
+/// A layout that shows a window, as the window search (`crate::search`) lists it.
+pub struct Place {
+    pub layout: LayoutId,
+    /// The layout's number, counting from 1.
+    pub number: usize,
+    /// The layout's primary window, when the window is a guest there rather than living there.
+    pub host: Option<Window>,
+}
+
+/// Sorts `layouts` into the most recently up first: the one that's up, then the rest as
+/// `recent` has them, and last any that have never been up, in the order they came.
+fn most_recently_up_first<T>(
+    layouts: &mut [T],
+    id: impl Fn(&T) -> LayoutId,
+    current: Option<LayoutId>,
+    recent: &[LayoutId],
+) {
+    layouts.sort_by_key(|layout| {
+        let id = id(layout);
+        if Some(id) == current {
+            return 0;
+        }
+        let rank = recent.iter().position(|other| *other == id);
+        rank.map_or(usize::MAX, |rank| rank + 1)
+    });
+}
+
 /// How many layouts have a key: Win+1 to Win+9, and Win+0 for the tenth.
 const NUMBERED: usize = 10;
 
@@ -980,6 +1007,48 @@ impl State {
         }
     }
 
+    /// The layouts that show `window`, the most recently up first.
+    fn places_of(&self, window: &Window) -> Vec<Place> {
+        let layouts = self.layouts.order.iter().enumerate();
+        let mut places: Vec<Place> = layouts
+            .filter(|(_, layout)| layout.shows(window))
+            .map(|(index, layout)| Place {
+                layout: layout.id,
+                number: index + 1,
+                host: (!layout.lives_here(window)).then(|| layout.primary.clone()),
+            })
+            .collect();
+        let (current, recent) = (self.layouts.current, &self.layouts.recent);
+        most_recently_up_first(&mut places, |place| place.layout, current, recent);
+        places
+    }
+
+    /// Every window there is to go to, in the order they opened, each with the layouts that
+    /// show it, the most recently up first. A window that no layout places has none.
+    pub fn findable_windows(&self) -> Vec<(Window, Vec<Place>)> {
+        let windows = self.layouts.windows.iter();
+        windows
+            .filter(|window| window.alive() && role(window) != Role::New)
+            .map(|window| (window.clone(), self.places_of(window)))
+            .collect()
+    }
+
+    /// Brings `window` to the front in `layout`, bringing that layout up if it isn't. When
+    /// the layout no longer shows it, or none is named, it's brought to the front wherever
+    /// it is.
+    pub fn show_window_in(&mut self, window: &Window, layout: Option<LayoutId>) {
+        let layout = layout.and_then(|id| self.layouts.get(id));
+        match layout.filter(|layout| layout.shows(window)).map(|l| l.id) {
+            Some(id) => {
+                self.go_to(id);
+                if self.is_on_screen(window) {
+                    self.focus_window(window, SERIAL_COUNTER.next_serial());
+                }
+            }
+            None => self.reveal_window(window),
+        }
+    }
+
     /// Whether `window` could be summoned into the layout that's up: it lives in a layout,
     /// and this one doesn't show it already.
     pub fn can_summon(&self, window: &Window) -> bool {
@@ -1162,6 +1231,18 @@ mod tests {
         layouts.touch(4);
         layouts.touch(2);
         assert_eq!(layouts.recent, [2, 4]);
+    }
+
+    #[test]
+    fn a_windows_layouts_go_by_when_each_was_last_up() {
+        // In the order the bar has them. 7 is up, and 3 has never been.
+        let mut layouts = [3, 5, 7, 9];
+        most_recently_up_first(&mut layouts, |id| *id, Some(7), &[9, 7, 5]);
+        assert_eq!(layouts, [7, 9, 5, 3]);
+        // Mid Win+Tab, what's up isn't the first of the recent ones yet.
+        let mut layouts = [3, 5, 7, 9];
+        most_recently_up_first(&mut layouts, |id| *id, Some(5), &[9, 7, 5]);
+        assert_eq!(layouts, [5, 9, 7, 3]);
     }
 
     #[test]

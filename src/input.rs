@@ -55,6 +55,8 @@ enum Action {
     OpenTerminalLayout,
     /// Win+S: the list of windows to summon.
     Summon,
+    /// Win+/: the list of windows to go to.
+    SearchWindows,
     OpenLauncher,
     Snap(Direction),
     /// Win+1 and so on.
@@ -463,6 +465,9 @@ impl State {
                 if win_alone(modifiers) && sym == keysyms::KEY_s {
                     return FilterResult::Intercept(Action::Summon);
                 }
+                if win_alone(modifiers) && sym == keysyms::KEY_slash {
+                    return FilterResult::Intercept(Action::SearchWindows);
+                }
                 if win_alone(modifiers) && sym == keysyms::KEY_space {
                     return FilterResult::Intercept(Action::OpenLauncher);
                 }
@@ -517,6 +522,7 @@ impl State {
             Some(Action::OpenTerminal) => self.spawn_terminal(),
             Some(Action::OpenTerminalLayout) => self.spawn_terminal_layout(),
             Some(Action::Summon) => self.open_summon_picker(),
+            Some(Action::SearchWindows) => self.open_window_search(),
             Some(Action::OpenLauncher) => self.spawn_launcher(),
             Some(Action::Snap(direction)) => self.snap_focused_window(direction),
             Some(Action::GoToLayout(layout)) => self.go_to_layout(layout),

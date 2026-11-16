@@ -159,13 +159,13 @@ pub fn note_focused(window: &Window) {
     last.0.set(Some(Instant::now()));
 }
 
-fn last_focused(window: &Window) -> Option<Instant> {
+pub(crate) fn last_focused(window: &Window) -> Option<Instant> {
     window.user_data().get::<LastFocused>()?.0.get()
 }
 
 /// Sorts `windows` into the most recently used first, by when each was last used, leaving the
 /// ones never used at the end in the order they came.
-fn most_recent_first<T>(windows: &mut [T], last_used: impl Fn(&T) -> Option<Instant>) {
+pub(crate) fn most_recent_first<T>(windows: &mut [T], last_used: impl Fn(&T) -> Option<Instant>) {
     windows.sort_by_key(|window| Reverse(last_used(window)));
 }
 

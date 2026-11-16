@@ -124,6 +124,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Super+1 to 9 call up the first nine layouts, and Super+0 is one more slot after them. The rest are reached by click and Super+Tab, and reordering decides which ones have numbers.
 - Windows from other layouts can be "summoned" into the current one, for when the user needs a side by side. A summoned window still lives in its own dedicated layout too.
 - Super+S brings up a type-ahead for summoning a window. Super+clicking an entry in the layout list summons too.
+- Super+/ brings up a type-ahead for searching for a window. A window that appears in multiple layouts appears once for each, and the one for the most recently used layout takes precedence.
 - Terminals are a special case, optimized around Ghostty for now. Starting a terminal with Super+Enter in a non-terminal app's layout doesn't create a new layout for it, for now: the terminal's window is added to the current layout, and the windows are rearranged automatically. Terminals are treated as "sub" windows, which tend to get a smaller allocated size and placement.
 - On a large, wide screen with room for a layout's terminals side by side at their preferred sizes, they go side by side, rather than being stacked in one column and squashed.
 - Super+Shift+Enter creates a new layout where a terminal can be the primary app.
@@ -446,6 +447,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for the layout bar's numbers to have a more subdued colour behind them, and to be highlighted only when a window from that layout is asking for attention.
 - Asked for Super+0, for one more layout slot.
 - Asked for a Super+Tab layout switcher UI like Alt+Tab's: each layout's icon and title with a zoomed-out preview of its windows, in most-recently-used order, with the strip sliding leftwards under the current selection as Tab is pressed.
+- Asked for a way to search for windows with a type-ahead, on Super+/. A window that appears in multiple layouts has the most recently used layout take precedence, but both appear.
 
 ### 2026-11-16
 

@@ -67,10 +67,11 @@ use crate::{
     layers::Under,
     layouts::{LayoutId, Layouts},
     locale1,
+    picker::{Picked, Picker},
     screenshot::{Screenshot, ScreenshotPainter, Taken},
     scroll_move::Scroll,
+    search::Found,
     shell_click::ShellClick,
-    summon::Summoning,
     super_hover::Zone,
     switcher::{self, Switcher, SwitcherPainter},
     titlebar::{self, ButtonLook, TitleButton, TitlebarPainter, TITLEBAR_HEIGHT},
@@ -124,9 +125,13 @@ pub struct State {
     /// The press on a layout's button in the bar that's still down.
     pub bar_press: Option<BarPress>,
     /// The list of windows to summon, while Win+S has it up.
-    pub summoning: Summoning,
+    pub summoning: Picker<Window>,
     /// Where a list of windows to summon sends what was picked from it.
-    pub summon_sender: channel::Sender<crate::summon::Picked>,
+    pub summon_sender: channel::Sender<Picked>,
+    /// The list of windows to go to, while Win+/ has it up.
+    pub searching: Picker<Found>,
+    /// Where a list of windows to go to sends what was picked from it.
+    pub search_sender: channel::Sender<Picked>,
     pub active_resize: Option<(Window, ResizeEdge)>,
     /// The window whose resize last ended, and when, for its size to stay up a moment.
     pub resize_ended: Option<(Window, std::time::Instant)>,
@@ -249,6 +254,15 @@ impl State {
                 }
             })
             .expect("the event loop takes a channel");
+        let (search_sender, receiver) = channel::channel();
+        event_loop
+            .handle()
+            .insert_source(receiver, |event, _, state: &mut Self| {
+                if let channel::Event::Msg(picked) = event {
+                    state.search_picked(picked);
+                }
+            })
+            .expect("the event loop takes a channel");
 
         let (dmabuf_state, dmabuf_global) = init_dmabuf(&dh, backend.renderer());
         let fade = FadeProgram::compile(backend.renderer()).expect("the fade shader compiles");
@@ -280,8 +294,10 @@ impl State {
             screenshots_taken,
             layouts: Layouts::new(),
             bar_press: None,
-            summoning: Summoning::default(),
+            summoning: Picker::default(),
             summon_sender,
+            searching: Picker::default(),
+            search_sender,
             active_resize: None,
             resize_ended: None,
             resize_edge_in_reach: None,
