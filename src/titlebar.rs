@@ -241,6 +241,12 @@ pub fn remember_process(window: &Window, pid: Option<i32>) {
     window.user_data().insert_if_missing(|| process);
 }
 
+/// The name of the program `pid` is running now, or nothing if it can't be read.
+pub(crate) fn process_name_of_pid(pid: i32) -> String {
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok();
+    process_name(pid, cmdline.as_deref()).unwrap_or_default()
+}
+
 /// The name of the program behind `window`, as remembered when it opened.
 pub(crate) fn process_name_of(window: &Window) -> String {
     window

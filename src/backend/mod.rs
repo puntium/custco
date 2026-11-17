@@ -1,4 +1,5 @@
 pub mod pacing;
+pub mod settle;
 pub mod udev;
 pub mod wayland;
 

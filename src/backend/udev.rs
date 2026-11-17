@@ -53,7 +53,9 @@ use smithay_drm_extras::drm_scanner::DrmScanner;
 
 use super::{
     pacing::{Pacer, Slot},
-    scene_elements, take_presentation_feedback, Backend, Element, BACKGROUND,
+    scene_elements,
+    settle::Settling,
+    take_presentation_feedback, Backend, Element, BACKGROUND,
 };
 use crate::{
     accel, capture,
@@ -108,6 +110,11 @@ pub struct Udev {
     outputs: Outputs,
     scanner: DrmScanner,
     surfaces: HashMap<crtc::Handle, Surface>,
+    /// How long each connector has had its screen, so one that's only just been plugged in
+    /// can be left to settle.
+    settling: Settling<connector::Handle>,
+    /// Goes off when the next screen has settled, while any is settling.
+    settle_timer: Option<RegistrationToken>,
     /// Whether the machine has a lid, which is when clamshell mode applies.
     has_lid: bool,
     lid_closed: bool,
@@ -251,6 +258,8 @@ pub fn start(
         outputs,
         scanner: DrmScanner::new(),
         surfaces: HashMap::new(),
+        settling: Settling::default(),
+        settle_timer: None,
         has_lid: false,
         lid_closed: lid::is_closed(),
         lid_inhibitor: lid::Inhibitor::default(),
@@ -428,15 +437,28 @@ impl State {
 
     /// Every connected screen is lit, except that the laptop's own screen goes dark while the
     /// lid is closed and another screen is lit. When the other screens can't be lit, it stays
-    /// on, so there's always something to see.
+    /// on, so there's always something to see. A screen that has only just been plugged in
+    /// isn't lit until it has settled, and counts as not there until then.
     fn sync_screens(&mut self) {
         let udev = self.udev();
+        let plugged_in: Vec<connector::Handle> = udev
+            .scanner
+            .connectors()
+            .values()
+            .filter(|info| info.state() == connector::State::Connected)
+            .map(|info| info.handle())
+            .collect();
+        let now = Instant::now();
+        udev.settling.look(&plugged_in, now);
         let connected: Vec<(connector::Info, crtc::Handle)> = udev
             .scanner
             .crtcs()
             .filter(|(info, _)| info.state() == connector::State::Connected)
+            .filter(|(info, _)| udev.settling.is_settled(info.handle(), now))
             .map(|(info, crtc)| (info.clone(), crtc))
             .collect();
+        self.await_settling(now);
+        let udev = self.udev();
 
         // Screens that were unplugged, or whose connector now drives a different CRTC.
         let gone: Vec<crtc::Handle> = udev
@@ -479,6 +501,29 @@ impl State {
         }
 
         self.update_lid_inhibitor();
+    }
+
+    /// Comes back to the screens once the next one that's settling has settled.
+    fn await_settling(&mut self, now: Instant) {
+        let udev = self.udev();
+        if let Some(timer) = udev.settle_timer.take() {
+            udev.handle.remove(timer);
+        }
+        let Some(wait) = udev.settling.next_due(now) else {
+            return;
+        };
+        tracing::info!(?wait, "waiting for a newly plugged-in screen to settle");
+        let timer = udev
+            .handle
+            .insert_source(Timer::from_duration(wait), |_, _, state| {
+                state.udev().settle_timer = None;
+                state.refresh_screens();
+                TimeoutAction::Drop
+            });
+        match timer {
+            Ok(timer) => udev.settle_timer = Some(timer),
+            Err(error) => tracing::error!(%error, "failed to wait for a screen to settle"),
+        }
     }
 
     /// Holds logind's lid switch inhibitor while a screen besides the laptop's own is lit. See

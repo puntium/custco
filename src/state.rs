@@ -1,7 +1,7 @@
 use std::{
     ffi::OsString,
     process::{Command, Stdio},
-    sync::{atomic::AtomicBool, Arc},
+    sync::{atomic::AtomicBool, Arc, OnceLock},
 };
 
 use smithay::{
@@ -22,7 +22,7 @@ use smithay::{
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::{wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface},
-            Display, DisplayHandle,
+            Client, Display, DisplayHandle,
         },
     },
     utils::{ClockSource, Logical, Monotonic, Point, Rectangle, Serial, SERIAL_COUNTER},
@@ -934,11 +934,12 @@ fn init_wayland_listener(display: Display<State>, event_loop: &mut EventLoop<Sta
 
     handle
         .insert_source(socket, |stream, _, state| {
-            if let Err(error) = state
+            let client = state
                 .display_handle
-                .insert_client(stream, Arc::new(ClientState::default()))
-            {
-                tracing::warn!(%error, "failed to add a client");
+                .insert_client(stream, Arc::new(ClientState::default()));
+            match client {
+                Ok(client) => remember_client_process(&client, &state.display_handle),
+                Err(error) => tracing::warn!(%error, "failed to add a client"),
             }
         })
         .expect("failed to add the socket to the event loop");
@@ -964,11 +965,54 @@ pub struct ClientState {
     pub compositor_state: CompositorClientState,
     /// Whether the client has opened a window yet, open still or not.
     pub has_had_a_window: AtomicBool,
+    /// The process that connected, looked up then, since it may be gone by the time it's wanted.
+    process: OnceLock<ClientProcess>,
+}
+
+struct ClientProcess {
+    pid: i32,
+    name: String,
+}
+
+/// Looks up and keeps which process `client` is, for the log to name it when it disconnects.
+fn remember_client_process(client: &Client, display: &DisplayHandle) {
+    let (Ok(credentials), Some(data)) = (
+        client.get_credentials(display),
+        client.get_data::<ClientState>(),
+    ) else {
+        return;
+    };
+    let _ = data.process.set(ClientProcess {
+        pid: credentials.pid,
+        name: titlebar::process_name_of_pid(credentials.pid),
+    });
 }
 
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+
+    /// Says in the log which client went and why. A client that custco cuts off for breaking
+    /// the protocol only finds out that its connection broke, so this is the one place the
+    /// reason is written down.
+    fn disconnected(&self, _client_id: ClientId, reason: DisconnectReason) {
+        let process = self.process.get();
+        let pid = process.map(|process| process.pid);
+        let name = process.map(|process| process.name.as_str()).unwrap_or("");
+        match reason {
+            DisconnectReason::ConnectionClosed => {
+                tracing::info!(process = name, pid, "a client disconnected");
+            }
+            DisconnectReason::ProtocolError(error) => tracing::warn!(
+                process = name,
+                pid,
+                interface = error.object_interface,
+                object = error.object_id,
+                code = error.code,
+                error = error.message,
+                "disconnected a client for a protocol error"
+            ),
+        }
+    }
 }
 
 #[cfg(test)]

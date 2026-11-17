@@ -195,6 +195,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Clamshell mode: with an external screen plugged in and the laptop's lid closed, only the external screen is on. Opening the lid turns the built-in panel on as well. Unplugging the external screen with the lid closed puts the laptop to sleep. custco does whatever compositors usually do for this.
 - At startup, custco logs logind's lid settings when they'd stop clamshell mode working as expected, so a future agent can work out why it isn't.
 - custco is robust to a quickly changing screen topology, such as while docking to the XDR, where a screen can appear and then be removed or modified a moment later. Screens coming and going quickly doesn't take down the apps that are running.
+- A newly plugged-in screen isn't announced to apps until it has stayed connected for a short settle time, so a screen that appears and is gone again a moment later is never seen by any app.
 
 ### Clients and protocols
 
@@ -208,6 +209,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - An activation token only works when it's made with an input serial no older than the keyboard's last change of focus, so a background app can't raise itself. With nothing focused, any token with a serial works. A token lasts 10 seconds and is good for one activation, and a request without a valid token is ignored. custco's own spawns (Win+Enter, Win+Space) don't hand out tokens.
 - Clicking a notification brings the app's window to the front. For that, custco honours an activation request that arrives shortly after a click on the shell (a notification toast, the bar or one of its popups) whatever is wrong with its token: within that time window any raise is allowed, whether the token's serial is stale or it has no serial at all. This applies only when the user has just clicked a layer-shell surface that sits above the windows, and one click allows one activation. Clicks on the wallpaper don't count. It can be made more restrictive later, once more apps support the proper protocol.
 - There's no global switch that accepts every stale token, the way niri's `honor-xdg-activation-with-invalid-serial` does, since that lets any app raise itself at any time. A per-app allow-list in the config may be wanted later, but isn't built for now.
+- custco logs when a client disconnects, with the reason, so the log can say directly why an app lost its connection.
 - custco logs when it rejects an activation token and when it accepts one because of a click on the shell, since rejecting silently made this hard to diagnose.
 - As the root compositor, custco times each frame from how long drawing actually takes, starting just that long before the next vblank, rather than a fixed share of the frame. It only redraws when something has changed, lined up with the screen's vblanks, rather than on a timer while idle.
 
@@ -460,3 +462,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### 2026-11-17
 
 - Plugged into a smaller monitor at work, found the layout gets weird when a window's preferred size doesn't fit, and asked that a preferred size that fits in only one dimension be used for that dimension, with the other dimension maximized. This changes the earlier rule that a window is maximized whenever the screen is too small for its preferred size.
+- Docked again and reported apps losing their connection to custco. The log showed Chrome crashing as a dock connector's screen was lit and gone 17 ms later. Asked for both changes suggested: a screen isn't announced to apps until it has stayed connected for a short settle time, and custco logs client disconnects with their reason.
