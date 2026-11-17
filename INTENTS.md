@@ -115,6 +115,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Each app, except for terminals, gets its own layout when it's launched. That layout is the window's primary layout.
 - In its layout the window is sized automatically, from a preferred size setting for that window in the config file. If the screen it's on is too small for that, the window is maximized automatically. Otherwise it's placed in the centre of the screen, as close as possible to its target setting.
 - webmux's window has a preferred size of basically the whole free area of the screen.
+- kagami's window has a preferred size that makes it exactly 4K at 2x scaling.
+- The Claude Chrome app's window has a preferred size of 1400x1400.
 - A window rule can give a window a minimum size hint, with `minimum-width` and `minimum-height` attributes, for windows like a terminal, where fewer than 80 characters across is really painful. The layout algorithm tries to account for these.
 - Layouts are per window, not per app: every top-level window gets its own layout.
 - For now, layout is strictly automatic, as something to try: the arrangement of a layout's windows isn't a starting point that manual moves then override.
@@ -452,3 +454,5 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### 2026-11-16
 
 - Docked the machine with a custco session running, and lost the Quickshell bar and every open window. After hearing that a screen which appeared and went away again within milliseconds had disconnected every app, asked for custco to be made more robust to a quickly changing screen topology, with the change suggested: a screen that goes away is withdrawn from apps first and only removed for good a little later.
+- Asked for kagami's windows to have a preferred size in the config of exactly 4K at 2x scaling.
+- Asked for a rule that makes the Chrome app that was open, Claude's, prefer a size of 1400x1400.
