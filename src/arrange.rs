@@ -6,10 +6,13 @@
 //! they'd like. When they don't, and the room is wide enough, they spread over as many columns
 //! as it takes, so a wide screen has its terminals side by side rather than squashed into a
 //! stack. Each window has a size it would like, and when the columns fit side by side at those
-//! sizes that's what they get, as a group in the middle of the room. When they don't, or one is
-//! too tall for the room, the room is too small for them, and they fill it: every column the
-//! room's full height, sharing its width in proportion to what they wanted. For a window on its
-//! own that's being maximized.
+//! sizes that's what they get, as a group in the middle of the room.
+//!
+//! When the room is too small for that, it's too small one way at a time. Columns that don't
+//! fit across the room fill its width, sharing it in proportion to what they wanted, and keep
+//! the heights they'd like. A window too tall for the room gets the room's full height, and
+//! keeps its width. So a window on its own is only maximized when it's both too wide and too
+//! tall, and otherwise keeps the size it would like the way that fits.
 //!
 //! A window can also have a least size it should be, for one that's painful any smaller, like a
 //! terminal under 80 columns. Sharing the room out keeps every window to its least where the
@@ -174,11 +177,11 @@ pub fn arrange(
     let columns = wanted.len() as i32;
     let gaps = gap * (columns - 1);
     let total: i32 = wanted.iter().sum();
-    let tight = total + gaps > room.size.w || mains.iter().any(|main| main.size().h > room.size.h);
+    let too_wide = total + gaps > room.size.w;
 
     // Each column's left edge and width.
     let mut spans = Vec::with_capacity(wanted.len());
-    if tight {
+    if too_wide {
         // A column is no narrower than the least of anything in it.
         let leasts: Vec<i32> = mains
             .iter()
@@ -203,11 +206,7 @@ pub fn arrange(
     }
 
     let column = |(x, width): (i32, i32), height: i32| {
-        let height = if tight {
-            room.size.h
-        } else {
-            height.min(room.size.h)
-        };
+        let height = height.min(room.size.h);
         let y = room.loc.y + (room.size.h - height) / 2;
         Rectangle::new((x, y).into(), (width, height).into())
     };
@@ -230,13 +229,7 @@ pub fn arrange(
         let heights: Vec<i32> = column
             .iter()
             .zip(shares)
-            .map(|(sub, share)| {
-                if tight {
-                    share
-                } else {
-                    sub.size().h.min(share)
-                }
-            })
+            .map(|(sub, share)| sub.size().h.min(share))
             .collect();
         let stack: i32 = heights.iter().sum::<i32>() + gap * (count - 1);
         let mut y = room.loc.y + ((room.size.h - stack) / 2).max(0);
@@ -279,12 +272,31 @@ mod tests {
     }
 
     #[test]
-    fn a_window_too_big_for_the_room_fills_it() {
+    fn a_window_too_big_both_ways_fills_the_room() {
+        let room = rect(10, 40, 1260, 700);
+        let arranged = arrange(room, 10, &[size(1400, 900)], &[]);
+        assert_eq!(arranged.mains, [room]);
+    }
+
+    #[test]
+    fn a_window_too_big_one_way_fills_the_room_that_way_and_keeps_its_size_the_other() {
         let room = rect(10, 40, 1260, 700);
         let too_wide = arrange(room, 10, &[size(1400, 600)], &[]);
-        assert_eq!(too_wide.mains, [room]);
+        assert_eq!(too_wide.mains, [rect(10, 90, 1260, 600)]);
         let too_tall = arrange(room, 10, &[size(1000, 900)], &[]);
-        assert_eq!(too_tall.mains, [room]);
+        assert_eq!(too_tall.mains, [rect(140, 40, 1000, 700)]);
+    }
+
+    #[test]
+    fn a_window_too_tall_leaves_the_ones_beside_it_as_they_were() {
+        let arranged = arrange(
+            rect(0, 0, 3000, 1000),
+            10,
+            &[size(1400, 1400)],
+            &[size(700, 500)],
+        );
+        assert_eq!(arranged.mains, [rect(445, 0, 1400, 1000)]);
+        assert_eq!(arranged.subs, [rect(1855, 250, 700, 500)]);
     }
 
     #[test]
@@ -301,16 +313,16 @@ mod tests {
     }
 
     #[test]
-    fn windows_that_dont_fit_side_by_side_share_the_whole_room() {
+    fn windows_that_dont_fit_side_by_side_share_the_rooms_width() {
         let arranged = arrange(
             rect(0, 0, 1610, 900),
             10,
             &[size(1400, 800)],
             &[size(600, 500)],
         );
-        // 1600 between them, 7 parts to 3.
-        assert_eq!(arranged.mains, [rect(0, 0, 1120, 900)]);
-        assert_eq!(arranged.subs, [rect(1130, 0, 480, 900)]);
+        // 1600 between them, 7 parts to 3, at the heights they wanted.
+        assert_eq!(arranged.mains, [rect(0, 50, 1120, 800)]);
+        assert_eq!(arranged.subs, [rect(1130, 200, 480, 500)]);
     }
 
     #[test]
@@ -425,8 +437,8 @@ mod tests {
         let room = rect(0, 0, 1610, 900);
         // Without a least the terminal would get 480, as above.
         let arranged = arrange(room, 10, &[size(1400, 800)], &[least(600, 500, 740, 0)]);
-        assert_eq!(arranged.mains, [rect(0, 0, 860, 900)]);
-        assert_eq!(arranged.subs, [rect(870, 0, 740, 900)]);
+        assert_eq!(arranged.mains, [rect(0, 50, 860, 800)]);
+        assert_eq!(arranged.subs, [rect(870, 200, 740, 500)]);
     }
 
     #[test]

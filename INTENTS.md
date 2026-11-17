@@ -113,7 +113,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - A workspace system that has 'layouts' in place of traditional workspaces. The first prototype's model, with a task bar listing every window, was lived with for a day and doesn't work. The model below replaces it, and moves towards more automated window layout.
 - Each app, except for terminals, gets its own layout when it's launched. That layout is the window's primary layout.
-- In its layout the window is sized automatically, from a preferred size setting for that window in the config file. If the screen it's on is too small for that, the window is maximized automatically. Otherwise it's placed in the centre of the screen, as close as possible to its target setting.
+- In its layout the window is sized automatically, from a preferred size setting for that window in the config file. If the preferred size fits the screen in only one dimension, the window uses that size for that dimension and is maximized in the other. If it fits in neither, the window is maximized. Otherwise it's placed in the centre of the screen, as close as possible to its target setting.
 - webmux's window has a preferred size of basically the whole free area of the screen.
 - kagami's window has a preferred size that makes it exactly 4K at 2x scaling.
 - The Claude Chrome app's window has a preferred size of 1400x1400.
@@ -456,3 +456,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Docked the machine with a custco session running, and lost the Quickshell bar and every open window. After hearing that a screen which appeared and went away again within milliseconds had disconnected every app, asked for custco to be made more robust to a quickly changing screen topology, with the change suggested: a screen that goes away is withdrawn from apps first and only removed for good a little later.
 - Asked for kagami's windows to have a preferred size in the config of exactly 4K at 2x scaling.
 - Asked for a rule that makes the Chrome app that was open, Claude's, prefer a size of 1400x1400.
+
+### 2026-11-17
+
+- Plugged into a smaller monitor at work, found the layout gets weird when a window's preferred size doesn't fit, and asked that a preferred size that fits in only one dimension be used for that dimension, with the other dimension maximized. This changes the earlier rule that a window is maximized whenever the screen is too small for its preferred size.
