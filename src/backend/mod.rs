@@ -1,3 +1,4 @@
+pub mod connectors;
 pub mod pacing;
 pub mod settle;
 pub mod udev;

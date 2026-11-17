@@ -52,6 +52,7 @@ use smithay::{
 use smithay_drm_extras::drm_scanner::DrmScanner;
 
 use super::{
+    connectors::Report,
     pacing::{Pacer, Slot},
     scene_elements,
     settle::Settling,
@@ -110,6 +111,8 @@ pub struct Udev {
     outputs: Outputs,
     scanner: DrmScanner,
     surfaces: HashMap<crtc::Handle, Surface>,
+    /// What each connector last reported, so the log only says what has changed.
+    reported: HashMap<connector::Handle, Report>,
     /// How long each connector has had its screen, so one that's only just been plugged in
     /// can be left to settle.
     settling: Settling<connector::Handle>,
@@ -258,6 +261,7 @@ pub fn start(
         outputs,
         scanner: DrmScanner::new(),
         surfaces: HashMap::new(),
+        reported: HashMap::new(),
         settling: Settling::default(),
         settle_timer: None,
         has_lid: false,
@@ -420,7 +424,26 @@ impl State {
             tracing::warn!(%error, "failed to scan connectors");
             return;
         }
+        self.log_connector_changes();
         self.refresh_screens();
+    }
+
+    /// Says in the log what each connector reports, where that's different from last time. A
+    /// connector that has never had a screen isn't worth a line.
+    fn log_connector_changes(&mut self) {
+        let udev = self.udev();
+        let device = udev.outputs.device();
+        for (handle, info) in udev.scanner.connectors() {
+            let report = Report::read(device, info, connector_name(info));
+            let before = udev.reported.get(handle);
+            if before == Some(&report) {
+                continue;
+            }
+            if report.connected || before.is_some() {
+                report.log();
+            }
+            udev.reported.insert(*handle, report);
+        }
     }
 
     /// Lights the screens that should be lit, going by the connectors as last scanned and the
@@ -457,11 +480,19 @@ impl State {
             .filter(|(info, _)| udev.settling.is_settled(info.handle(), now))
             .map(|(info, crtc)| (info.clone(), crtc))
             .collect();
-        self.await_settling(now);
+        let settling: Vec<String> = udev
+            .scanner
+            .connectors()
+            .values()
+            .filter(|info| plugged_in.contains(&info.handle()))
+            .filter(|info| !udev.settling.is_settled(info.handle(), now))
+            .map(connector_name)
+            .collect();
+        self.await_settling(now, &settling);
         let udev = self.udev();
 
         // Screens that were unplugged, or whose connector now drives a different CRTC.
-        let gone: Vec<crtc::Handle> = udev
+        let gone: Vec<(crtc::Handle, &str)> = udev
             .surfaces
             .iter()
             .filter(|(&crtc, surface)| {
@@ -469,10 +500,17 @@ impl State {
                     .iter()
                     .any(|(info, to)| *to == crtc && info.handle() == surface.connector)
             })
-            .map(|(&crtc, _)| crtc)
+            .map(|(&crtc, surface)| {
+                let reason = if plugged_in.contains(&surface.connector) {
+                    "its connector moved to another CRTC"
+                } else {
+                    "it was unplugged"
+                };
+                (crtc, reason)
+            })
             .collect();
-        for crtc in gone {
-            self.turn_off_screen(crtc);
+        for (crtc, reason) in gone {
+            self.turn_off_screen(crtc, reason);
         }
 
         let (built_in, others): (Vec<_>, Vec<_>) = connected
@@ -495,8 +533,7 @@ impl State {
             if built_in_lit && !lit {
                 self.turn_on_screen(info, *crtc);
             } else if !built_in_lit && lit {
-                tracing::info!(name = connector_name(info), "the lid is closed");
-                self.turn_off_screen(*crtc);
+                self.turn_off_screen(*crtc, "the lid is closed and another screen is lit");
             }
         }
 
@@ -504,7 +541,7 @@ impl State {
     }
 
     /// Comes back to the screens once the next one that's settling has settled.
-    fn await_settling(&mut self, now: Instant) {
+    fn await_settling(&mut self, now: Instant, settling: &[String]) {
         let udev = self.udev();
         if let Some(timer) = udev.settle_timer.take() {
             udev.handle.remove(timer);
@@ -512,7 +549,11 @@ impl State {
         let Some(wait) = udev.settling.next_due(now) else {
             return;
         };
-        tracing::info!(?wait, "waiting for a newly plugged-in screen to settle");
+        tracing::info!(
+            ?wait,
+            ?settling,
+            "waiting for a newly plugged-in screen to settle"
+        );
         let timer = udev
             .handle
             .insert_source(Timer::from_duration(wait), |_, _, state| {
@@ -650,7 +691,7 @@ impl State {
 
     /// Dropping the screen's DRM output turns its CRTC off, which is what tells logind that a
     /// screen is no longer lit.
-    fn turn_off_screen(&mut self, crtc: crtc::Handle) {
+    fn turn_off_screen(&mut self, crtc: crtc::Handle, reason: &str) {
         let udev = self.udev();
         let Some(surface) = udev.surfaces.remove(&crtc) else {
             return;
@@ -659,7 +700,7 @@ impl State {
             udev.handle.remove(timer);
         }
 
-        tracing::info!(name = surface.output.name(), "screen turned off");
+        tracing::info!(name = surface.output.name(), reason, "screen turned off");
         for layer in layer_map_for_output(&surface.output).layers() {
             layer.layer_surface().send_close();
         }
