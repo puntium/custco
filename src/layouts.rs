@@ -635,7 +635,15 @@ impl State {
 
         let placements = self.placements();
         self.layouts.placed = placements.clone();
+        // A window that was off screen while the screens changed still has the room of the
+        // screen it was last on as its bounds, and some clients, GTK's among them, won't be
+        // made bigger than their bounds.
+        let layout = self.layouts.current_layout();
+        let area = layout
+            .and_then(|layout| self.output_of(layout))
+            .map_or_else(Rectangle::default, |output| self.usable_area(output));
         for (window, target) in placements {
+            self.set_bounds(&window, area);
             let on_screen = self.is_on_screen(&window);
             // A fullscreen window is fullscreen whatever the layout, on the screen it was on.
             if fullscreen::is_fullscreen(&window) {
@@ -652,6 +660,8 @@ impl State {
                 self.fade_in(&window, now);
             } else if !self.is_at(&window, target) {
                 self.glide(&window, |state| state.put_at(&window, target));
+            } else {
+                send_changes(&window);
             }
         }
 
@@ -664,11 +674,13 @@ impl State {
             let hidden_at = in_layouts(window).hidden_at.get();
             let location = hidden_at.unwrap_or_else(|| self.next_window_location());
             self.map_window(window, location, false);
+            self.set_bounds(window, self.usable_area_of(window));
             if fullscreen::is_fullscreen(window) {
                 self.refit_fullscreen(window);
             } else {
                 self.fit_window(window);
             }
+            send_changes(window);
             self.fade_in(window, now);
         }
 
@@ -1194,6 +1206,16 @@ impl State {
                 (leaving.window.clone(), leaving.location, opacity)
             })
             .collect()
+    }
+}
+
+/// Sends `window`'s client whatever it hasn't been told yet, if there's anything, once it has
+/// had its first configure.
+fn send_changes(window: &Window) {
+    if let Some(toplevel) = window.toplevel() {
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
     }
 }
 
