@@ -38,12 +38,12 @@ use smithay::{
 
 use crate::{
     backend::{is_activated, Element},
-    icons::{self, Icon},
     layouts::LayoutId,
-    switcher::{draw_icon, icon_key},
+    switcher::{draw_icon, find_icon, forget_icons_past, icon_key, Icons, ICONS_KEPT},
     titlebar::{
         self, app_color, rgb, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE, TITLE_TRACKING,
     },
+    toplevel_icon::{self, OwnIcon},
     transition,
 };
 
@@ -312,6 +312,8 @@ struct ButtonLook {
     name: Option<String>,
     app_id: Option<String>,
     process: String,
+    /// The icon the window has set for itself, if any.
+    own_icon: Option<OwnIcon>,
     number: Option<usize>,
     others: usize,
     current: bool,
@@ -335,9 +337,6 @@ struct Strip {
     back: Option<MemoryRenderBuffer>,
     buttons: Vec<Button>,
 }
-
-/// By the name looked up and the size in pixels.
-type Icons = HashMap<(String, i32), Option<Icon>>;
 
 /// Paints the bar, and keeps where its buttons have got to. Icons are kept once looked up,
 /// as the switcher's are.
@@ -381,6 +380,7 @@ impl BarPainter {
             self.strips.clear();
         }
         let Self { strips, icons } = self;
+        forget_icons_past(icons, ICONS_KEPT);
         let strip = strips.entry(key).or_default();
         let cells = Cells::new(view.entries.len(), size.w, metrics);
         let bar_top = size.h - metrics.height;
@@ -430,6 +430,7 @@ impl BarPainter {
                 name: entry.name.clone(),
                 app_id,
                 process: titlebar::process_name_of(&entry.window),
+                own_icon: toplevel_icon::of(&entry.window),
                 number: entry.number,
                 others: entry.others,
                 current: entry.current,
@@ -567,10 +568,11 @@ fn paint_button(
     };
     let icon_top = (height - icon_pixels) / 2;
     let tint = (!look.current).then_some(wash_out as fn(Rgb) -> Rgb);
-    let key = (icon_key(look.app_id.as_deref(), &look.process), icon_pixels);
+    let (own, app_id) = (look.own_icon.as_ref(), look.app_id.as_deref());
+    let key = (icon_key(own, app_id, &look.process), icon_pixels);
     let icon = icons
         .entry(key)
-        .or_insert_with(|| icons::find(look.app_id.as_deref(), &look.process, icon_pixels));
+        .or_insert_with(|| find_icon(own, app_id, &look.process, icon_pixels));
     match icon {
         Some(icon) => {
             let left = icon_left + (icon_pixels - icon.width) / 2;

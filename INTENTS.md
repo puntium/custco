@@ -212,6 +212,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - An activation token only works when it's made with an input serial no older than the keyboard's last change of focus, so a background app can't raise itself. With nothing focused, any token with a serial works. A token lasts 10 seconds and is good for one activation, and a request without a valid token is ignored. custco's own spawns (Win+Enter, Win+Space) don't hand out tokens.
 - Clicking a notification brings the app's window to the front. For that, custco honours an activation request that arrives shortly after a click on the shell (a notification toast, the bar or one of its popups) whatever is wrong with its token: within that time window any raise is allowed, whether the token's serial is stale or it has no serial at all. This applies only when the user has just clicked a layer-shell surface that sits above the windows, and one click allows one activation. Clicks on the wallpaper don't count. It can be made more restrictive later, once more apps support the proper protocol.
 - There's no global switch that accepts every stale token, the way niri's `honor-xdg-activation-with-invalid-serial` does, since that lets any app raise itself at any time. A per-app allow-list in the config may be wanted later, but isn't built for now.
+- custco supports the xdg-toplevel-icon protocol (`xdg_toplevel_icon_v1`), which lets apps set their windows' icons, and logs enough to know when apps are setting icons.
+- The icons that apps set for their windows this way are used in the layout bar and the Alt+Tab switcher.
 - custco logs when a client disconnects, with the reason, so the log can say directly why an app lost its connection.
 - custco logs when it rejects an activation token and when it accepts one because of a click on the shell, since rejecting silently made this hard to diagnose.
 - As the root compositor, custco times each frame from how long drawing actually takes, starting just that long before the next vblank, rather than a fixed share of the frame. It only redraws when something has changed, lined up with the screen's vblanks, rather than on a timer while idle.
@@ -472,3 +474,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - Reported that the Alt+Tab popover overflows when there are too many windows, so the selection can't be seen. Asked for it to take up to 80% of the screen's width and wrap the icons into a second and third row.
 - Asked for Alt+Tab to show the window of the currently selected icon, previewing the switch to another layout when the window is in one, with the selected window shown normally and the others recessed.
+- Asked whether Wayland has a standard way for apps to communicate badge counts or draw badges on dynamic icons, and which open apps use frameworks that set a window icon. Asked for custco to implement the xdg-toplevel-icon protocol, with enough logging to know when apps are setting icons.
+
+### 2026-11-21
+
+- Asked for the icons that apps set through xdg-toplevel-icon to be used in the layout bar and the Alt+Tab switcher.

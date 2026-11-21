@@ -22,10 +22,20 @@ pub fn find(app_id: Option<&str>, process: &str, size: i32) -> Option<Icon> {
     let names = icon_names(app_id, process);
     let dirs = data_dirs();
     let path = names.iter().find_map(|name| icon_path(name, size, &dirs))?;
-    let icon = if is_svg(&path) {
-        load_svg(&path, size)?
+    load(&path, size)
+}
+
+/// The icon called `name` in the icon themes, `size` pixels across.
+pub fn named(name: &str, size: i32) -> Option<Icon> {
+    load(&icon_path(name, size, &data_dirs())?, size)
+}
+
+/// The icon in the file at `path`, `size` pixels across.
+fn load(path: &Path, size: i32) -> Option<Icon> {
+    let icon = if is_svg(path) {
+        load_svg(path, size)?
     } else {
-        load_png(&path)?
+        load_png(path)?
     };
     Some(icon.fit(size))
 }
@@ -307,7 +317,7 @@ fn pixels_of<const N: usize>(bytes: &[u8], pixel: impl Fn(&[u8; N]) -> [f32; 4])
 impl Icon {
     /// The icon scaled to fit in `size` pixels square, keeping its shape. Each new pixel
     /// averages the old ones it covers, so shrinking stays smooth.
-    fn fit(self, size: i32) -> Icon {
+    pub(crate) fn fit(self, size: i32) -> Icon {
         let longest = self.width.max(self.height).max(1);
         if longest == size {
             return self;

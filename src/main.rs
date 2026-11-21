@@ -44,6 +44,7 @@ mod summon;
 mod super_hover;
 mod switcher;
 mod titlebar;
+mod toplevel_icon;
 mod toplevels;
 mod transition;
 mod windows;

@@ -36,12 +36,12 @@ use smithay::{
 use crate::{
     backend::Element,
     bar::{baseline, slab},
-    icons::{self, Icon},
     layouts::LayoutId,
-    switcher::{draw_icon, icon_key},
+    switcher::{draw_icon, find_icon, forget_icons_past, icon_key, Icons, ICONS_KEPT},
     titlebar::{
         self, app_color, rgb, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE, TITLE_TRACKING,
     },
+    toplevel_icon::{self, OwnIcon},
 };
 
 // Sizes are in logical pixels.
@@ -259,6 +259,8 @@ struct CardLook {
     name: Option<String>,
     app_id: Option<String>,
     process: String,
+    /// The icon the window has set for itself, if any.
+    own_icon: Option<OwnIcon>,
     chosen: bool,
     preview: Size<i32, Logical>,
     size: Size<i32, Logical>,
@@ -266,9 +268,6 @@ struct CardLook {
     minis: Vec<Mini>,
     buffer_scale: i32,
 }
-
-/// By the name looked up and the size in pixels.
-type Icons = HashMap<(String, i32), Option<Icon>>;
 
 /// Paints the layout switcher. Cards are kept until they'd look different, and icons once
 /// looked up, as the window switcher's are.
@@ -325,6 +324,7 @@ impl LayoutSwitcherPainter {
         // gone, aren't kept.
         self.cards
             .retain(|(id, ..)| view.cards.iter().any(|card| card.id == *id));
+        forget_icons_past(&mut self.icons, ICONS_KEPT);
         for (index, card) in view.cards.iter().enumerate() {
             let left = strip.card_left(index, view.position);
             if left + f64::from(strip.card.w) <= 0.0 || left >= f64::from(size.w) {
@@ -348,6 +348,7 @@ impl LayoutSwitcherPainter {
                 name: card.name.clone(),
                 app_id,
                 process: titlebar::process_name_of(&card.window),
+                own_icon: toplevel_icon::of(&card.window),
                 chosen: index == view.cursor,
                 preview: strip.preview,
                 size: strip.card,
@@ -516,10 +517,11 @@ fn paint_card(
     let icon_left = pad;
     let icon_top = caption_top + (CAPTION_HEIGHT * scale - icon_pixels) / 2;
     let tint = (!look.chosen).then_some(wash_out as fn(Rgb) -> Rgb);
-    let key = (icon_key(look.app_id.as_deref(), &look.process), icon_pixels);
+    let (own, app_id) = (look.own_icon.as_ref(), look.app_id.as_deref());
+    let key = (icon_key(own, app_id, &look.process), icon_pixels);
     let icon = icons
         .entry(key)
-        .or_insert_with(|| icons::find(look.app_id.as_deref(), &look.process, icon_pixels));
+        .or_insert_with(|| find_icon(own, app_id, &look.process, icon_pixels));
     match icon {
         Some(icon) => {
             let left = icon_left + (icon_pixels - icon.width) / 2;

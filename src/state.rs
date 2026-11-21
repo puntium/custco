@@ -267,6 +267,7 @@ impl State {
         let (dmabuf_state, dmabuf_global) = init_dmabuf(&dh, backend.renderer());
         let fade = FadeProgram::compile(backend.renderer()).expect("the fade shader compiles");
         let capture = crate::capture::Capture::new(&dh, backend.renderer());
+        crate::toplevel_icon::init(&dh);
 
         Self {
             socket_name: init_wayland_listener(display, event_loop),

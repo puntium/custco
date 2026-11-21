@@ -42,6 +42,7 @@ use crate::{
     titlebar::{
         self, app_color, rgb, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE, TITLE_TRACKING,
     },
+    toplevel_icon::{self, OwnIcon},
 };
 use cosmic_text::Weight;
 
@@ -443,8 +444,8 @@ impl State {
 /// What the strip showed last time, to know whether to paint it again.
 #[derive(PartialEq)]
 struct Appearance {
-    /// Each window's title, app ID and process name.
-    entries: Vec<(String, Option<String>, String)>,
+    /// Each window's title, app ID and process name, and the icon it has set, if any.
+    entries: Vec<(String, Option<String>, String, Option<OwnIcon>)>,
     cursor: usize,
     output_width: i32,
     buffer_scale: i32,
@@ -454,8 +455,7 @@ struct Appearance {
 /// through the icon themes.
 pub struct SwitcherPainter {
     painted: Option<(Appearance, MemoryRenderBuffer)>,
-    /// By the name looked up and the size in pixels.
-    icons: HashMap<(String, i32), Option<Icon>>,
+    icons: Icons,
 }
 
 impl SwitcherPainter {
@@ -481,7 +481,8 @@ impl SwitcherPainter {
                 .iter()
                 .map(|window| {
                     let (title, app_id) = titlebar::toplevel_names(window);
-                    (title, app_id, titlebar::process_name_of(window))
+                    let process = titlebar::process_name_of(window);
+                    (title, app_id, process, toplevel_icon::of(window))
                 })
                 .collect(),
             cursor: view.cursor,
@@ -507,14 +508,6 @@ impl SwitcherPainter {
         )
     }
 
-    /// The icon for an app, `pixels` across, if one can be found.
-    fn icon(&mut self, app_id: Option<&str>, process: &str, pixels: i32) -> Option<&Icon> {
-        self.icons
-            .entry((icon_key(app_id, process), pixels))
-            .or_insert_with(|| icons::find(app_id, process, pixels))
-            .as_ref()
-    }
-
     /// A paper slab outlined in black, with a cell per window in rows across it and the chosen
     /// window's title underneath. The chosen cell is filled in its app's colour, and the
     /// other icons are washed out like the windows behind them.
@@ -528,8 +521,12 @@ impl SwitcherPainter {
         let s = scale as f32;
 
         let icon_pixels = ICON * scale;
-        for (_, app_id, process) in &appearance.entries {
-            self.icon(app_id.as_deref(), process, icon_pixels);
+        forget_icons_past(&mut self.icons, ICONS_KEPT);
+        for (_, app_id, process, own) in &appearance.entries {
+            let (own, app_id) = (own.as_ref(), app_id.as_deref());
+            self.icons
+                .entry((icon_key(own, app_id, process), icon_pixels))
+                .or_insert_with(|| find_icon(own, app_id, process, icon_pixels));
         }
 
         let (width, height) = (layout.size.w * scale, layout.size.h * scale);
@@ -541,7 +538,7 @@ impl SwitcherPainter {
         canvas.fill(0, 0, line, height, INK);
         canvas.fill(width - line, 0, width, height, INK);
 
-        for (i, (_, app_id, process)) in appearance.entries.iter().enumerate() {
+        for (i, (_, app_id, process, own)) in appearance.entries.iter().enumerate() {
             let chosen = i == appearance.cursor;
             let cell = layout.cell(i as i32);
             let (cell_left, row_top) = (cell.x * scale, cell.y * scale);
@@ -571,10 +568,10 @@ impl SwitcherPainter {
             } else {
                 Some(wash_out as fn(Rgb) -> Rgb)
             };
-            match self
-                .icons
-                .get(&(icon_key(app_id.as_deref(), process), icon_pixels))
-            {
+            match self.icons.get(&(
+                icon_key(own.as_ref(), app_id.as_deref(), process),
+                icon_pixels,
+            )) {
                 Some(Some(icon)) => {
                     // Centred in the room the icon has, in case it isn't square.
                     let left = icon_left + (icon_pixels - icon.width) / 2;
@@ -606,7 +603,7 @@ impl SwitcherPainter {
         }
 
         // The chosen window's title, or its process when it has no title yet.
-        let (title, _, process) = &appearance.entries[appearance.cursor];
+        let (title, _, process, _) = &appearance.entries[appearance.cursor];
         let caption = if title.is_empty() { process } else { title };
         let ellipsis = text.shape("…", Weight::EXTRA_BOLD, CAPTION_SIZE * s, TITLE_TRACKING);
         let caption = text
@@ -634,9 +631,39 @@ impl SwitcherPainter {
     }
 }
 
-/// What an app's icon is kept under.
-pub(crate) fn icon_key(app_id: Option<&str>, process: &str) -> String {
-    format!("{}\0{process}", app_id.unwrap_or_default())
+/// How many icons a painter keeps before it forgets them all and looks them up again, so
+/// that an app that keeps redrawing its icon doesn't fill memory with old ones.
+pub(crate) const ICONS_KEPT: usize = 256;
+
+/// By what `icon_key` gives and the size in pixels.
+pub(crate) type Icons = HashMap<(String, i32), Option<Icon>>;
+
+/// Empties `icons` if it holds more than `most`. For the start of a painting pass, before
+/// the icons it needs are looked up.
+pub(crate) fn forget_icons_past(icons: &mut Icons, most: usize) {
+    if icons.len() > most {
+        icons.clear();
+    }
+}
+
+/// What a window's icon is kept under: the icon it set for itself, or else its app.
+pub(crate) fn icon_key(own: Option<&OwnIcon>, app_id: Option<&str>, process: &str) -> String {
+    match own {
+        Some(own) => own.key(),
+        None => format!("{}\0{process}", app_id.unwrap_or_default()),
+    }
+}
+
+/// A window's icon, `pixels` across: the one it set for itself, or else its app's, if one
+/// can be found.
+pub(crate) fn find_icon(
+    own: Option<&OwnIcon>,
+    app_id: Option<&str>,
+    process: &str,
+    pixels: i32,
+) -> Option<Icon> {
+    own.and_then(|own| own.at(pixels))
+        .or_else(|| icons::find(app_id, process, pixels))
 }
 
 /// Blends `icon` onto the canvas with its top-left corner at (`left`, `top`), with its colours
