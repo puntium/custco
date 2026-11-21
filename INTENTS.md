@@ -105,6 +105,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Alt+Tab goes through the windows in pure most-recently-used order, whichever layout each one is in. Switching back and forth between two windows from different layouts is the most common case, and it has to work.
 - The switcher's popover is a horizontal list of the windows' icons.
 - When there are many icons to show, the popover takes up to 80% of the width of the screen and wraps the icons into a second and a third row, so the selection is always visible rather than overflowing.
+- The popover has a minimum width, so the window title isn't cut off when there are only a few icons.
 - While the switcher is up, the chosen window looks normal and is drawn on top of all the others. Every other window is faded, desaturated and transparent, so the selection pops.
 - The switcher shows the window of the currently selected icon. If that window is in a different layout, it previews the switch to that layout, with the selected window shown normally and all the other windows recessed.
 - Windows transition between the two looks as the user tabs from one to the next, rather than snapping.
@@ -479,3 +480,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### 2026-11-21
 
 - Asked for the icons that apps set through xdg-toplevel-icon to be used in the layout bar and the Alt+Tab switcher.
+- Asked for the Alt+Tab popover to have a minimum width, so the window title isn't cut off when there are only a few icons.

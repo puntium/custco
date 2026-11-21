@@ -9,7 +9,8 @@
 //! back to the one the switcher started in.
 //!
 //! The strip takes up to `WIDEST` of the screen's width, and with more icons than fit across
-//! that, wraps them into as many rows as they need.
+//! that, wraps them into as many rows as they need. It's never narrower than `NARROWEST`,
+//! where the screen has room for that, so that a few icons still leave room for a title.
 //!
 //! The pointer works the strip too. Moving it over an icon chooses that window, and clicking
 //! an icon lands on it. A pointer that's merely sitting where the strip comes up chooses
@@ -53,6 +54,9 @@ const CELL: i32 = 72;
 const CELL_GAP: i32 = 8;
 /// The most of the screen's width the strip takes, as a fraction, before its icons wrap.
 const WIDEST: (i32, i32) = (4, 5);
+/// The least width the strip has, on a screen that `WIDEST` leaves room for it on, so that the
+/// title under a few icons isn't cut short. The icons go in the middle of it.
+const NARROWEST: i32 = 480;
 const ICON: i32 = 48;
 /// Space between the strip and the chosen window's title under it.
 const CAPTION_GAP: i32 = 10;
@@ -111,7 +115,7 @@ impl Layout {
         let fit = ((widest - 2 * PADDING + CELL_GAP) / pitch).max(1);
         let rows = ((count + fit - 1) / fit).max(1);
         let columns = ((count + rows - 1) / rows).max(1);
-        let width = columns * pitch - CELL_GAP + 2 * PADDING;
+        let width = (columns * pitch - CELL_GAP + 2 * PADDING).max(NARROWEST.min(widest));
         let height = PADDING + rows * pitch - CELL_GAP + CAPTION_GAP + CAPTION_HEIGHT + PADDING;
         Self {
             count,
@@ -133,11 +137,17 @@ impl Layout {
             .into()
     }
 
+    /// How far in from the slab's left side the cells start. They're in the middle of it,
+    /// which is further in than the padding when the slab is wider than they need.
+    fn inset(&self) -> i32 {
+        (self.size.w - (self.columns * (CELL + CELL_GAP) - CELL_GAP)) / 2
+    }
+
     /// A cell's top-left corner, from the slab's.
     fn cell(&self, index: i32) -> Point<i32, Logical> {
         let pitch = CELL + CELL_GAP;
         (
-            PADDING + index % self.columns * pitch,
+            self.inset() + index % self.columns * pitch,
             PADDING + index / self.columns * pitch,
         )
             .into()
@@ -159,7 +169,7 @@ impl Layout {
             return None;
         }
         let pitch = (CELL + CELL_GAP) as f64;
-        let x = pos.x - slab.loc.x - PADDING as f64;
+        let x = pos.x - slab.loc.x - self.inset() as f64;
         let y = pos.y - slab.loc.y - PADDING as f64;
         if x < 0.0 || y < 0.0 {
             return Some(StripPart::Slab);
@@ -743,8 +753,9 @@ mod tests {
 
     #[test]
     fn the_strip_knows_which_cell_a_point_is_on() {
-        // Three windows make a slab 264 by 128, which on this output is at (368, 336), with
-        // cells 72 across and 8 apart starting 16 in from its corner.
+        // Three windows need 264 across, so the slab is the narrowest it gets, 480 by 128,
+        // which on this output is at (260, 336). Its cells are 72 across and 8 apart, in the
+        // middle of it, starting 124 across and 16 down from its corner.
         let output = Size::from((1000, 800));
         let layout = Layout::new(3, output.w);
         let part_at = |x: f64, y: f64| layout.part_at(output, (x, y).into());
@@ -752,13 +763,16 @@ mod tests {
         assert_eq!(part_at(455.5, 423.5), Some(StripPart::Cell(0)));
         assert_eq!(part_at(500.0, 380.0), Some(StripPart::Cell(1)));
         assert_eq!(part_at(615.0, 380.0), Some(StripPart::Cell(2)));
-        // Between two cells, on the padding, and on the caption.
+        // Between two cells, on either side of the cells, and on the caption.
         assert_eq!(part_at(460.0, 380.0), Some(StripPart::Slab));
         assert_eq!(part_at(370.0, 380.0), Some(StripPart::Slab));
+        assert_eq!(part_at(270.0, 380.0), Some(StripPart::Slab));
         assert_eq!(part_at(620.0, 380.0), Some(StripPart::Slab));
+        assert_eq!(part_at(730.0, 380.0), Some(StripPart::Slab));
         assert_eq!(part_at(500.0, 440.0), Some(StripPart::Slab));
         // Off the slab.
-        assert_eq!(part_at(360.0, 380.0), None);
+        assert_eq!(part_at(250.0, 380.0), None);
+        assert_eq!(part_at(750.0, 380.0), None);
         assert_eq!(part_at(500.0, 470.0), None);
     }
 
@@ -770,12 +784,13 @@ mod tests {
         // Ten go in two rows of five, and twenty in three rows of seven, the last one short.
         let ten = Layout::new(10, output.w);
         assert_eq!((ten.columns, ten.rows()), (5, 2));
-        assert_eq!(ten.size, Size::from((424, 208)));
+        assert_eq!(ten.size, Size::from((480, 208)));
         let twenty = Layout::new(20, output.w);
         assert_eq!((twenty.columns, twenty.rows()), (7, 3));
         assert!(twenty.size.w <= 800);
 
-        // The slab for ten is at (288, 296), and its second row starts 80 below its first.
+        // The slab for ten is at (260, 296), with its cells starting 44 across, and its second
+        // row starts 80 below its first.
         let part_at = |x: f64, y: f64| ten.part_at(output, (x, y).into());
         assert_eq!(part_at(310.0, 320.0), Some(StripPart::Cell(0)));
         assert_eq!(part_at(310.0, 400.0), Some(StripPart::Cell(5)));
@@ -802,6 +817,19 @@ mod tests {
     fn a_screen_too_narrow_for_two_cells_still_gets_one() {
         let layout = Layout::new(3, 100);
         assert_eq!((layout.columns, layout.rows()), (1, 3));
+        assert_eq!(layout.size.w, 104);
+    }
+
+    #[test]
+    fn a_few_icons_still_leave_room_for_a_title() {
+        // One window's cell is in the middle of a slab as wide as the narrowest.
+        let one = Layout::new(1, 1000);
+        assert_eq!(one.size.w, NARROWEST);
+        assert_eq!(one.cell(0).x, (NARROWEST - CELL) / 2);
+        // Enough windows to be wider than that are as wide as they need.
+        assert_eq!(Layout::new(6, 1000).size.w, 504);
+        // A screen without room for the narrowest gets what `WIDEST` allows.
+        assert_eq!(Layout::new(1, 500).size.w, 400);
     }
 
     #[test]
