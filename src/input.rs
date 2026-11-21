@@ -629,9 +629,9 @@ impl State {
         if state == ButtonState::Pressed && !was_grabbed {
             let under = self.under(pointer.current_location());
             // A click anywhere but on the switcher picks a window itself, so the switcher has
-            // nothing left to do.
+            // nothing left to do. What was clicked is in the layout it's showing, which stays.
             if !matches!(under, Some(Under::Switcher(_))) {
-                self.cancel_switch();
+                self.leave_switch();
             }
             match under {
                 // A click on the switcher's strip is the switcher's, and goes no further.

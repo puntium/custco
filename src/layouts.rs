@@ -709,6 +709,20 @@ impl State {
     /// Takes whatever is up down and brings `target` up. Returns whether it did, which it
     /// doesn't in the middle of a drag unless it's made to with `force`.
     fn show_layout(&mut self, target: Option<LayoutId>, force: bool) -> bool {
+        if !self.bring_up(target, force) {
+            return false;
+        }
+        // Whatever the window switcher was showing, this is what's up now.
+        self.drop_switch();
+        self.focus_topmost_window(SERIAL_COUNTER.next_serial());
+        self.refresh_pointer_focus();
+        true
+    }
+
+    /// Has the screen show `target` in place of whatever is up, without focusing anything.
+    /// Returns whether it did, which it doesn't in the middle of a drag unless it's made to
+    /// with `force`.
+    fn bring_up(&mut self, target: Option<LayoutId>, force: bool) -> bool {
         if target == self.layouts.current {
             return false;
         }
@@ -716,7 +730,6 @@ impl State {
         if pointer.is_grabbed() && !force {
             return false;
         }
-        self.cancel_switch();
 
         let stack: Vec<Window> = self.space.elements().cloned().collect();
         if let Some(from) = self.layouts.current {
@@ -729,9 +742,38 @@ impl State {
 
         let had = self.layouts.current_layout().map(|l| l.stack.clone());
         self.sync_screen(Some(had.unwrap_or_default()));
-        self.focus_topmost_window(SERIAL_COUNTER.next_serial());
-        self.refresh_pointer_focus();
         true
+    }
+
+    /// The layout that's up.
+    pub fn layout_up(&self) -> Option<LayoutId> {
+        self.layouts.current
+    }
+
+    /// The layout `window` lives in, or for a dialog, the one its parent does.
+    pub fn home_layout_of(&self, window: &Window) -> Option<LayoutId> {
+        self.layouts.home_of(&self.root_of(window))
+    }
+
+    /// Has the screen show `target` for the window switcher (`crate::switcher`) to show a
+    /// window in, or with none, no layout at all. Nothing is focused, and the layout doesn't
+    /// count as used until `settle_on_layout` says so. Returns whether the screen changed.
+    pub fn preview_layout(&mut self, target: Option<LayoutId>) -> bool {
+        if target.is_some_and(|id| self.layouts.get(id).is_none()) {
+            return false;
+        }
+        let changed = self.bring_up(target, false);
+        if changed {
+            self.refresh_pointer_focus();
+        }
+        changed
+    }
+
+    /// Counts the layout that's up as the one in use, after `preview_layout` brought it up.
+    pub fn settle_on_layout(&mut self) {
+        if let Some(current) = self.layouts.current {
+            self.layouts.touch(current);
+        }
     }
 
     /// Brings the layout `id` up, as the one in use from now on.

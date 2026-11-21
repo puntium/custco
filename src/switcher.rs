@@ -2,8 +2,14 @@
 //! a strip of their icons across the screen and every window but the chosen one faded, and
 //! letting go of Alt lands on the chosen one. Which layout a window is in makes no difference
 //! to the order, so Alt+Tab goes back and forth between two windows in different layouts.
-//! Landing on a window the current layout doesn't show brings up the layout it was most
-//! recently used in.
+//!
+//! The chosen window is always there to look at. When the layout that's up doesn't show it,
+//! the layout it lives in comes up for as long as it's chosen, without anything being focused
+//! or either layout counting as used. Letting go of Alt keeps that layout, and Escape goes
+//! back to the one the switcher started in.
+//!
+//! The strip takes up to `WIDEST` of the screen's width, and with more icons than fit across
+//! that, wraps them into as many rows as they need.
 //!
 //! The pointer works the strip too. Moving it over an icon chooses that window, and clicking
 //! an icon lands on it. A pointer that's merely sitting where the strip comes up chooses
@@ -26,9 +32,12 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Size, Transform},
 };
 
+use smithay::utils::SERIAL_COUNTER;
+
 use crate::{
     fade,
     icons::{self, Icon},
+    layouts::LayoutId,
     state::State,
     titlebar::{
         self, app_color, rgb, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE, TITLE_TRACKING,
@@ -41,6 +50,8 @@ const PADDING: i32 = 16;
 /// A cell in the strip, holding one window's icon.
 const CELL: i32 = 72;
 const CELL_GAP: i32 = 8;
+/// The most of the screen's width the strip takes, as a fraction, before its icons wrap.
+const WIDEST: (i32, i32) = (4, 5);
 const ICON: i32 = 48;
 /// Space between the strip and the chosen window's title under it.
 const CAPTION_GAP: i32 = 10;
@@ -63,6 +74,10 @@ pub struct Switcher {
     /// there it chooses nothing, however it's nudged, so the strip coming up under the pointer
     /// leaves the choice with the keyboard.
     pointer_rest: Option<Point<f64, Logical>>,
+    /// The layout that was up when the switcher came up, and the windows it had on screen.
+    /// Choosing one of those shows that layout, and so does calling the switcher off.
+    origin: Option<LayoutId>,
+    here: Vec<Window>,
 }
 
 /// The part of the strip at some point.
@@ -77,26 +92,35 @@ pub enum StripPart {
 /// Where the strip's parts are, in logical pixels.
 struct Layout {
     count: i32,
+    /// How many cells go across. The windows fill the rows in order, so only the last row can
+    /// be short.
+    columns: i32,
     /// The slab's size.
     size: Size<i32, Logical>,
-    /// The first cell's left edge, from the slab's. The row sits centred, so this is off the
-    /// slab when the slab was cut down to fit the screen.
-    row_left: i32,
 }
 
 impl Layout {
-    /// The strip for `count` windows, on an output `output_width` wide.
+    /// The strip for `count` windows, on an output `output_width` wide. With more windows
+    /// than fit across `WIDEST` of that, they go in as few rows as hold them, about as many
+    /// to a row.
     fn new(count: usize, output_width: i32) -> Self {
         let count = count as i32;
-        let row_width = count * CELL + (count - 1).max(0) * CELL_GAP;
-        let max_width = output_width - 2 * PADDING;
-        let width = (row_width + 2 * PADDING).min(max_width.max(CELL));
-        let height = PADDING + CELL + CAPTION_GAP + CAPTION_HEIGHT + PADDING;
+        let pitch = CELL + CELL_GAP;
+        let widest = output_width * WIDEST.0 / WIDEST.1;
+        let fit = ((widest - 2 * PADDING + CELL_GAP) / pitch).max(1);
+        let rows = ((count + fit - 1) / fit).max(1);
+        let columns = ((count + rows - 1) / rows).max(1);
+        let width = columns * pitch - CELL_GAP + 2 * PADDING;
+        let height = PADDING + rows * pitch - CELL_GAP + CAPTION_GAP + CAPTION_HEIGHT + PADDING;
         Self {
             count,
+            columns,
             size: (width, height).into(),
-            row_left: (width - row_width) / 2,
         }
+    }
+
+    fn rows(&self) -> i32 {
+        (self.count + self.columns - 1) / self.columns
     }
 
     /// The slab's top-left corner on an output `output_size` big, which it's in the middle of.
@@ -108,9 +132,19 @@ impl Layout {
             .into()
     }
 
-    /// A cell's left edge, from the slab's.
-    fn cell_left(&self, index: i32) -> i32 {
-        self.row_left + index * (CELL + CELL_GAP)
+    /// A cell's top-left corner, from the slab's.
+    fn cell(&self, index: i32) -> Point<i32, Logical> {
+        let pitch = CELL + CELL_GAP;
+        (
+            PADDING + index % self.columns * pitch,
+            PADDING + index / self.columns * pitch,
+        )
+            .into()
+    }
+
+    /// The top of the caption under the cells, from the slab's.
+    fn caption_top(&self) -> i32 {
+        PADDING + self.rows() * (CELL + CELL_GAP) - CELL_GAP + CAPTION_GAP
     }
 
     /// The part of the strip at `pos` on an output `output_size` big.
@@ -123,15 +157,20 @@ impl Layout {
         if !slab.contains(pos) {
             return None;
         }
-        let x = pos.x - slab.loc.x;
+        let pitch = (CELL + CELL_GAP) as f64;
+        let x = pos.x - slab.loc.x - PADDING as f64;
         let y = pos.y - slab.loc.y - PADDING as f64;
-        let cell = (0..self.count).find(|&index| {
-            let left = self.cell_left(index) as f64;
-            (left..left + CELL as f64).contains(&x)
-        });
-        Some(match cell {
-            Some(index) if (0.0..CELL as f64).contains(&y) => StripPart::Cell(index as usize),
-            _ => StripPart::Slab,
+        if x < 0.0 || y < 0.0 {
+            return Some(StripPart::Slab);
+        }
+        let (column, row) = ((x / pitch) as i32, (y / pitch) as i32);
+        let on_cell =
+            x - column as f64 * pitch < CELL as f64 && y - row as f64 * pitch < CELL as f64;
+        let index = row * self.columns + column;
+        Some(if on_cell && column < self.columns && index < self.count {
+            StripPart::Cell(index as usize)
+        } else {
+            StripPart::Slab
         })
     }
 }
@@ -208,6 +247,8 @@ impl State {
                 windows,
                 cursor,
                 pointer_rest: None,
+                origin: self.layout_up(),
+                here: self.space.elements().cloned().collect(),
             });
             // The strip is over whatever the pointer was on.
             self.refresh_pointer_focus();
@@ -224,6 +265,23 @@ impl State {
             switcher.cursor = (switcher.cursor as isize + by).rem_euclid(len) as usize;
             switcher.pointer_rest = Some(pointer);
         }
+        self.preview_chosen();
+    }
+
+    /// Has the chosen window on screen to look at: brings up the layout it lives in, unless
+    /// the layout the switcher started in shows it, which comes back up instead. Nothing is
+    /// focused, and neither layout counts as used for it.
+    fn preview_chosen(&mut self) {
+        let Some(switcher) = &self.switcher else {
+            return;
+        };
+        let chosen = &switcher.windows[switcher.cursor];
+        let target = if switcher.here.contains(chosen) {
+            switcher.origin
+        } else {
+            self.home_layout_of(chosen).or(switcher.origin)
+        };
+        self.preview_layout(target);
     }
 
     /// Call when the user moves the pointer to `location`: over a window's cell in the strip,
@@ -246,7 +304,11 @@ impl State {
             switcher.pointer_rest = None;
         }
         if let Some(StripPart::Cell(index)) = part {
-            switcher.cursor = index;
+            let index = index.min(switcher.windows.len() - 1);
+            if switcher.cursor != index {
+                switcher.cursor = index;
+                self.preview_chosen();
+            }
         }
     }
 
@@ -271,12 +333,36 @@ impl State {
             .part_at(geometry.size, pos - geometry.loc.to_f64())
     }
 
-    /// Puts the switcher away without changing anything.
+    /// Puts the switcher away without changing anything, which brings back the layout it
+    /// started in if it was showing another.
     pub fn cancel_switch(&mut self) {
-        if self.switcher.take().is_some() {
-            // The strip was over whatever the pointer is on now.
-            self.refresh_pointer_focus();
+        let Some(switcher) = self.switcher.take() else {
+            return;
+        };
+        if self.preview_layout(switcher.origin) {
+            // Going off screen took the focused look off the window in use.
+            self.focus_topmost_window(SERIAL_COUNTER.next_serial());
         }
+        // The strip was over whatever the pointer is on now.
+        self.refresh_pointer_focus();
+    }
+
+    /// Puts the switcher away and stays in the layout it's showing, for a click on something
+    /// there.
+    pub fn leave_switch(&mut self) {
+        let Some(switcher) = self.switcher.take() else {
+            return;
+        };
+        if self.layout_up() != switcher.origin {
+            self.settle_on_layout();
+            self.focus_topmost_window(SERIAL_COUNTER.next_serial());
+        }
+        self.refresh_pointer_focus();
+    }
+
+    /// Puts the switcher away where it is, for something else that's changing the layout.
+    pub fn drop_switch(&mut self) {
+        self.switcher = None;
     }
 
     /// Letting go of Alt: focuses the window under the cursor, bringing up a layout that shows
@@ -286,6 +372,8 @@ impl State {
         if let Some(switcher) = self.switcher.take() {
             let window = switcher.windows[switcher.cursor].clone();
             self.show_window(&window);
+            // The layout that was only being shown is the one in use now.
+            self.settle_on_layout();
             // The strip has gone from over the pointer, and the windows under it have moved.
             self.refresh_pointer_focus();
         }
@@ -324,16 +412,21 @@ impl State {
             .switcher
             .as_ref()
             .map(|switcher| switcher.windows[switcher.cursor].clone());
-        for window in self.space.elements() {
+        // The ones off screen too, so that a window is already as it should look when the
+        // switcher brings its layout up, and isn't left faded by one that went.
+        for window in self.space.elements().chain(self.layouts.windows()) {
             let faded = chosen.as_ref().is_some_and(|chosen| chosen != window);
             fade::set_target(window, if faded { 1.0 } else { 0.0 }, now);
         }
     }
 
-    /// How faded each window is at `now`, leaving out the ones that aren't at all.
+    /// How faded each window is at `now`, leaving out the ones that aren't at all. The windows
+    /// off screen are in it, since one may still be drawn, fading out where it was.
     pub fn window_fades(&self, now: Instant) -> Vec<(Window, f32)> {
+        let off_screen = self.layouts.windows().iter();
         self.space
             .elements()
+            .chain(off_screen.filter(|window| !self.is_on_screen(window)))
             .map(|window| (window.clone(), fade::amount(window, now)))
             .filter(|(_, amount)| *amount > 0.0)
             .collect()
@@ -422,7 +515,7 @@ impl SwitcherPainter {
             .as_ref()
     }
 
-    /// A paper slab outlined in black, with a cell per window across it and the chosen
+    /// A paper slab outlined in black, with a cell per window in rows across it and the chosen
     /// window's title underneath. The chosen cell is filled in its app's colour, and the
     /// other icons are washed out like the windows behind them.
     fn paint(
@@ -448,10 +541,10 @@ impl SwitcherPainter {
         canvas.fill(0, 0, line, height, INK);
         canvas.fill(width - line, 0, width, height, INK);
 
-        let row_top = PADDING * scale;
         for (i, (_, app_id, process)) in appearance.entries.iter().enumerate() {
             let chosen = i == appearance.cursor;
-            let cell_left = layout.cell_left(i as i32) * scale;
+            let cell = layout.cell(i as i32);
+            let (cell_left, row_top) = (cell.x * scale, cell.y * scale);
             let color = app_color(app_id.as_deref().unwrap_or(process));
             let cell_size = CELL * scale;
             if chosen {
@@ -524,7 +617,7 @@ impl SwitcherPainter {
                 TITLE_TRACKING,
             )
             .fit((width - 2 * PADDING * scale) as f32, &ellipsis);
-        let caption_top = (row_top + CELL * scale + CAPTION_GAP * scale) as f32;
+        let caption_top = (layout.caption_top() * scale) as f32;
         let baseline = caption_top
             + (CAPTION_HEIGHT as f32 * s + titlebar::CAP_HEIGHT * CAPTION_SIZE * s) / 2.0;
         let left = (width as f32 - caption.width()) / 2.0;
@@ -643,18 +736,45 @@ mod tests {
     }
 
     #[test]
-    fn a_strip_cut_down_to_fit_only_has_the_cells_that_show() {
-        // Five windows want 424 across, and get 168, at 16 from the left. The row stays
-        // centred, so the middle cell is whole and its neighbours are cut off at the edges.
-        let output = Size::from((200, 400));
-        let layout = Layout::new(5, output.w);
-        let part_at = |x: f64| layout.part_at(output, (x, 200.0).into());
-        assert_eq!(part_at(10.0), None);
-        assert_eq!(part_at(20.0), Some(StripPart::Cell(1)));
-        assert_eq!(part_at(60.0), Some(StripPart::Slab));
-        assert_eq!(part_at(100.0), Some(StripPart::Cell(2)));
-        assert_eq!(part_at(180.0), Some(StripPart::Cell(3)));
-        assert_eq!(part_at(190.0), None);
+    fn more_icons_than_fit_across_wrap_into_rows() {
+        // Four fifths of this output is 800 across, which has room for nine cells.
+        let output = Size::from((1000, 800));
+        assert_eq!(Layout::new(9, output.w).size, Size::from((744, 128)));
+        // Ten go in two rows of five, and twenty in three rows of seven, the last one short.
+        let ten = Layout::new(10, output.w);
+        assert_eq!((ten.columns, ten.rows()), (5, 2));
+        assert_eq!(ten.size, Size::from((424, 208)));
+        let twenty = Layout::new(20, output.w);
+        assert_eq!((twenty.columns, twenty.rows()), (7, 3));
+        assert!(twenty.size.w <= 800);
+
+        // The slab for ten is at (288, 296), and its second row starts 80 below its first.
+        let part_at = |x: f64, y: f64| ten.part_at(output, (x, y).into());
+        assert_eq!(part_at(310.0, 320.0), Some(StripPart::Cell(0)));
+        assert_eq!(part_at(310.0, 400.0), Some(StripPart::Cell(5)));
+        assert_eq!(part_at(690.0, 400.0), Some(StripPart::Cell(9)));
+        // Between the rows, and on the caption.
+        assert_eq!(part_at(310.0, 388.0), Some(StripPart::Slab));
+        assert_eq!(part_at(310.0, 480.0), Some(StripPart::Slab));
+        // Where the short last row has no cell.
+        let part_at = |x: f64, y: f64| twenty.part_at(output, (x, y).into());
+        let slab = twenty.location(output);
+        let last = twenty.cell(20) + slab;
+        assert_eq!(
+            part_at(last.x as f64 + 10.0, last.y as f64 + 10.0),
+            Some(StripPart::Slab)
+        );
+        let nineteenth = twenty.cell(19) + slab;
+        assert_eq!(
+            part_at(nineteenth.x as f64 + 10.0, nineteenth.y as f64 + 10.0),
+            Some(StripPart::Cell(19))
+        );
+    }
+
+    #[test]
+    fn a_screen_too_narrow_for_two_cells_still_gets_one() {
+        let layout = Layout::new(3, 100);
+        assert_eq!((layout.columns, layout.rows()), (1, 3));
     }
 
     #[test]

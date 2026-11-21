@@ -104,7 +104,9 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Alt+Tab switches between windows, not between apps the way macOS does.
 - Alt+Tab goes through the windows in pure most-recently-used order, whichever layout each one is in. Switching back and forth between two windows from different layouts is the most common case, and it has to work.
 - The switcher's popover is a horizontal list of the windows' icons.
+- When there are many icons to show, the popover takes up to 80% of the width of the screen and wraps the icons into a second and a third row, so the selection is always visible rather than overflowing.
 - While the switcher is up, the chosen window looks normal and is drawn on top of all the others. Every other window is faded, desaturated and transparent, so the selection pops.
+- The switcher shows the window of the currently selected icon. If that window is in a different layout, it previews the switch to that layout, with the selected window shown normally and all the other windows recessed.
 - Windows transition between the two looks as the user tabs from one to the next, rather than snapping.
 - Clicking an icon in the switcher's popover raises that window.
 - Moving the mouse over an icon selects that window and temporarily raises it, but only if the mouse moves. A mouse that happens to be right over the popover doesn't select an entry when the user didn't intentionally move it there.
@@ -465,3 +467,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Plugged into a smaller monitor at work, found the layout gets weird when a window's preferred size doesn't fit, and asked that a preferred size that fits in only one dimension be used for that dimension, with the other dimension maximized. This changes the earlier rule that a window is maximized whenever the screen is too small for its preferred size.
 - Docked again and reported apps losing their connection to custco. The log showed Chrome crashing as a dock connector's screen was lit and gone 17 ms later. Asked for both changes suggested: a screen isn't announced to apps until it has stayed connected for a short settle time, and custco logs client disconnects with their reason.
 - Explained that the system has a workaround that removes certain interfaces after they show up, because the wrong modes get picked on 5K and 6K monitors, and asked whether custco could recognise those monitors itself. Asked whether the log shows what custco sees of monitor changes, and for the missing parts to be added: per-connector state changes with the monitor's identity, modes and tile information, and a reason on every screen turning off.
+
+### 2026-11-20
+
+- Reported that the Alt+Tab popover overflows when there are too many windows, so the selection can't be seen. Asked for it to take up to 80% of the screen's width and wrap the icons into a second and third row.
+- Asked for Alt+Tab to show the window of the currently selected icon, previewing the switch to another layout when the window is in one, with the selected window shown normally and the others recessed.
