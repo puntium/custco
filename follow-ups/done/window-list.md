@@ -1,6 +1,6 @@
 # Window list for the panel
 
-Status: done 2026-11-21, not committed yet. Asked for 2026-11-08.
+Status: done 2026-11-21, in commit 541d9e3. Asked for 2026-11-08.
 
 ## What shipped
 
