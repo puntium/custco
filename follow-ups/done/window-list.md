@@ -1,6 +1,42 @@
 # Window list for the panel
 
-Status: idea, not started. Asked for 2026-11-08.
+Status: done 2026-11-21, not committed yet. Asked for 2026-11-08.
+
+## What shipped
+
+- **`wlr-foreign-toplevel-management-unstable-v1`, version 3**, in
+  `src/toplevel_management.rs`: the manager global, a handle per window for each client,
+  and the requests. The ext list in `src/toplevels.rs` stays as it was, so custco speaks
+  both.
+- **What a client is told about each window:** its title and app ID, whether it's focused,
+  maximized or fullscreen, the screen it's on, and its parent if it's a dialog. Every
+  window is listed, whichever layout it's in. One that the layout that's up doesn't show
+  is on no screen.
+- **No hooks.** Rather than calls from `new_toplevel`, `focus_window` and the rest, as the
+  write-up had it, `State::refresh_toplevel_management` runs once each turn of the event
+  loop (`src/main.rs`), works out what's true of every window and sends what differs from
+  what was last sent. It does nothing while no client is attached.
+- **Requests.** Activate goes through `State::show_window`, as a click on an icon in the
+  Alt+Tab strip does: the window's layout comes up if it isn't on screen, and the window
+  is raised and focused. Close is the title bar's X (`close_or_dismiss`). Maximize and
+  unmaximize share `State::set_maximized` (`src/snap.rs`) with the window's own requests.
+  Minimize is `dismiss`, as the window's own minimize request is.
+- **A task list in the VM's panel** (`nix/quickshell/shell.qml`): a button per window from
+  Quickshell's `ToplevelManager`, the focused one lit up. A click goes to the window and
+  a middle click closes it.
+
+## Left out
+
+- **Fullscreen requests from a panel** are ignored, since fullscreen is only ever the
+  window's own app's to ask for.
+- **A minimized state.** No window is ever reported as minimized, and a request to
+  unminimize does nothing.
+- **`set_rectangle`**, which tells the compositor where a window's button is so that a
+  minimize animation can aim at it.
+- **An order shared with Alt+Tab.** Windows are announced in the order they opened. The
+  protocol has no notion of order, so there was nothing for the shared function to feed.
+
+## The write-up before the work
 
 ## The problem
 

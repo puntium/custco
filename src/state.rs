@@ -179,6 +179,7 @@ pub struct State {
     pub wlr_data_control_state: wlr_data_control::DataControlState,
     pub dmabuf_state: DmabufState,
     pub foreign_toplevel_list_state: ForeignToplevelListState,
+    pub toplevel_management: crate::toplevel_management::ToplevelManagement,
     pub kde_decoration_state: KdeDecorationState,
     pub layer_shell_state: WlrLayerShellState,
     pub idle_notifier_state: IdleNotifierState<Self>,
@@ -268,6 +269,7 @@ impl State {
         let fade = FadeProgram::compile(backend.renderer()).expect("the fade shader compiles");
         let capture = crate::capture::Capture::new(&dh, backend.renderer());
         crate::toplevel_icon::init(&dh);
+        crate::toplevel_management::init(&dh);
 
         Self {
             socket_name: init_wayland_listener(display, event_loop),
@@ -347,6 +349,7 @@ impl State {
             ),
             dmabuf_state,
             foreign_toplevel_list_state: ForeignToplevelListState::new::<Self>(&dh),
+            toplevel_management: Default::default(),
             kde_decoration_state: KdeDecorationState::new::<Self>(&dh, KdeDecorationMode::Server),
             layer_shell_state: WlrLayerShellState::new::<Self>(&dh),
             idle_notifier_state: IdleNotifierState::new(&dh, event_loop.handle()),

@@ -45,6 +45,7 @@ mod super_hover;
 mod switcher;
 mod titlebar;
 mod toplevel_icon;
+mod toplevel_management;
 mod toplevels;
 mod transition;
 mod windows;
@@ -197,6 +198,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // This can't wait for the next frame, since there are none while on another VT.
     let result = event_loop.run(None, &mut state, |state| {
+        state.refresh_toplevel_management();
         let _ = state.display_handle.flush_clients();
     });
     windows::stop_serving(&state.socket_name);

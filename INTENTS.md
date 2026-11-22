@@ -215,6 +215,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - There's no global switch that accepts every stale token, the way niri's `honor-xdg-activation-with-invalid-serial` does, since that lets any app raise itself at any time. A per-app allow-list in the config may be wanted later, but isn't built for now.
 - custco supports the xdg-toplevel-icon protocol (`xdg_toplevel_icon_v1`), which lets apps set their windows' icons, and logs enough to know when apps are setting icons.
 - The icons that apps set for their windows this way are used in the layout bar and the Alt+Tab switcher.
+- custco supports the wlr-foreign-toplevel-management protocol, so programs like Quickshell that are interested in which windows the user focuses are notified.
 - custco logs when a client disconnects, with the reason, so the log can say directly why an app lost its connection.
 - custco logs when it rejects an activation token and when it accepts one because of a click on the shell, since rejecting silently made this hard to diagnose.
 - As the root compositor, custco times each frame from how long drawing actually takes, starting just that long before the next vblank, rather than a fixed share of the frame. It only redraws when something has changed, lined up with the screen's vblanks, rather than on a timer while idle.
@@ -245,8 +246,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - `INTENTS.md` stores all of the user's decisions and the things they said they want, including a log of changes, and no agent-made decisions. `CLAUDE.md` indicates this.
 - `follow-ups/` holds a Markdown file per piece of future work to keep track of. When one has been implemented, its file moves to `follow-ups/done/`, its status line says when and in which commit, it gets a "What shipped" and a "Left out" section with the original write-up kept below, and anything left out that's still wanted gets its own follow-up. `CLAUDE.md` describes all this.
-- Open follow-ups: saved layouts, better visuals for the resize handles, adjustable screen splits, a window list, built-in brightness for external monitors, custco as its own portal backend, screen brightness from the ambient light sensor, and remembering a window's size on each monitor.
-- Done follow-ups: Alt+Tab, config file reloading, maximize and fullscreen, custom acceleration curves per input device, support for the wp_viewporter protocol, replacing winit in nested mode, screen capture, and toggling whether a window is always on top.
+- Open follow-ups: saved layouts, better visuals for the resize handles, adjustable screen splits, built-in brightness for external monitors, custco as its own portal backend, screen brightness from the ambient light sensor, and remembering a window's size on each monitor.
+- Done follow-ups: Alt+Tab, config file reloading, maximize and fullscreen, custom acceleration curves per input device, support for the wp_viewporter protocol, replacing winit in nested mode, screen capture, toggling whether a window is always on top, and a window list.
 - `follow-ups/` also holds a dated record of the survey of what mutter and niri support that custco doesn't, to refer to later: `follow-ups/2026-11-09-mutter-niri-comparison.md`.
 
 ## Change log
@@ -481,3 +482,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - Asked for the icons that apps set through xdg-toplevel-icon to be used in the layout bar and the Alt+Tab switcher.
 - Asked for the Alt+Tab popover to have a minimum width, so the window title isn't cut off when there are only a few icons.
+- Asked whether there's a standard way, such as a Wayland protocol, for programs like Quickshell to be notified of which windows the user focuses. On hearing it's wlr-foreign-toplevel-management, which custco didn't have, asked for it to be built.

@@ -198,6 +198,18 @@ impl State {
         self.glide(window, |state| state.move_to_place(window, here, next));
     }
 
+    /// Maximizes `window` or puts it back, whichever `maximized` asks for, and returns whether
+    /// that changed anything. Neither fullscreen windows nor ones off the screen have anywhere
+    /// to maximize to, so those stay as they are.
+    pub fn set_maximized(&mut self, window: &Window, maximized: bool) -> bool {
+        let stays = fullscreen::is_fullscreen(window) || !self.is_on_screen(window);
+        if stays || is_maximized(window) == maximized {
+            return false;
+        }
+        self.toggle_maximize(window);
+        true
+    }
+
     /// Puts `window` in `place`, and returns where it went and the configure asking for its
     /// new size. `here` is where the window is unsnapped, if it isn't snapped now.
     fn move_to_place(

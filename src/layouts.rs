@@ -1080,11 +1080,16 @@ impl State {
     /// Every window there is to go to, in the order they opened, each with the layouts that
     /// show it, the most recently up first. A window that no layout places has none.
     pub fn findable_windows(&self) -> Vec<(Window, Vec<Place>)> {
-        let windows = self.layouts.windows.iter();
-        windows
-            .filter(|window| window.alive() && role(window) != Role::New)
+        self.known_windows()
             .map(|window| (window.clone(), self.places_of(window)))
             .collect()
+    }
+
+    /// Every window that has got as far as being shown somewhere, in the order they opened,
+    /// whether the layout that's up shows it or not.
+    pub fn known_windows(&self) -> impl Iterator<Item = &Window> {
+        let windows = self.layouts.windows.iter();
+        windows.filter(|window| window.alive() && role(window) != Role::New)
     }
 
     /// Brings `window` to the front in `layout`, bringing that layout up if it isn't. When

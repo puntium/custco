@@ -82,7 +82,7 @@ use smithay::{
 };
 
 use crate::{
-    attention, fullscreen, layers, snap,
+    attention, fullscreen, layers,
     state::{ClientState, State},
     titlebar,
 };
@@ -264,7 +264,11 @@ impl wlr_data_control::DataControlHandler for State {
 impl ClientDndGrabHandler for State {}
 impl ServerDndGrabHandler for State {}
 
-impl OutputHandler for State {}
+impl OutputHandler for State {
+    fn output_bound(&mut self, output: smithay::output::Output, wl_output: WlOutput) {
+        self.toplevel_management.output_bound(&output, &wl_output);
+    }
+}
 
 impl XdgShellHandler for State {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
@@ -366,15 +370,9 @@ impl XdgShellHandler for State {
         let Some(window) = self.window_for_surface(surface.wl_surface()) else {
             return;
         };
-        // Neither fullscreen windows nor ones off the screen have anywhere to maximize to.
-        let stays = fullscreen::is_fullscreen(&window) || !self.is_on_screen(&window);
-        if snap::is_maximized(&window) || stays {
-            // The protocol wants a configure in answer, even when nothing changes.
-            if surface.is_initial_configure_sent() {
-                surface.send_configure();
-            }
-        } else {
-            self.toggle_maximize(&window);
+        // The protocol wants a configure in answer, even when nothing changes.
+        if !self.set_maximized(&window, true) && surface.is_initial_configure_sent() {
+            surface.send_configure();
         }
     }
 
@@ -382,10 +380,7 @@ impl XdgShellHandler for State {
         let Some(window) = self.window_for_surface(surface.wl_surface()) else {
             return;
         };
-        let stays = fullscreen::is_fullscreen(&window) || !self.is_on_screen(&window);
-        if snap::is_maximized(&window) && !stays {
-            self.toggle_maximize(&window);
-        } else if surface.is_initial_configure_sent() {
+        if !self.set_maximized(&window, false) && surface.is_initial_configure_sent() {
             surface.send_configure();
         }
     }
