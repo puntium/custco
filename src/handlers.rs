@@ -36,7 +36,8 @@ use smithay::{
         wayland_server::{
             backend::ClientId,
             protocol::{
-                wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface,
+                wl_buffer::WlBuffer, wl_data_source::WlDataSource, wl_output::WlOutput,
+                wl_seat::WlSeat, wl_surface::WlSurface,
             },
             Client, Resource, WEnum,
         },
@@ -147,6 +148,7 @@ impl CompositorHandler for State {
         }
 
         self.on_layer_commit(surface);
+        self.on_drag_icon_commit(surface);
 
         self.popups.commit(surface);
         match self.popups.find_popup(surface) {
@@ -261,7 +263,22 @@ impl wlr_data_control::DataControlHandler for State {
     }
 }
 
-impl ClientDndGrabHandler for State {}
+impl ClientDndGrabHandler for State {
+    fn started(
+        &mut self,
+        source: Option<WlDataSource>,
+        icon: Option<WlSurface>,
+        _seat: Seat<Self>,
+    ) {
+        self.show_drag_icon(icon);
+        self.drag_started(source.as_ref());
+    }
+
+    fn dropped(&mut self, _target: Option<WlSurface>, validated: bool, _seat: Seat<Self>) {
+        self.hide_drag_icon();
+        self.drag_dropped(validated);
+    }
+}
 impl ServerDndGrabHandler for State {}
 
 impl OutputHandler for State {

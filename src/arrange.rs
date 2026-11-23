@@ -1,8 +1,9 @@
 //! Where a layout's windows go, which is worked out for them rather than left to the user.
 //!
-//! A layout has its primary window, the windows summoned in beside it, and the terminals that
-//! were opened in it. The primary and each summoned window get a column of their own, and the
-//! terminals go after them, stacked down one more column while they fit down it at the heights
+//! A layout has its primary window, the windows beside it, which are the ones summoned in and
+//! the tabs pulled out of its windows, and the terminals that were opened in it. The primary
+//! and each window beside it get a column of their own, and the terminals go after them,
+//! stacked down one more column while they fit down it at the heights
 //! they'd like. When they don't, and the room is wide enough, they spread over as many columns
 //! as it takes, so a wide screen has its terminals side by side rather than squashed into a
 //! stack. Each window has a size it would like, and when the columns fit side by side at those
@@ -42,7 +43,7 @@ impl Wanted {
 /// Where everything goes.
 #[derive(Debug, PartialEq)]
 pub struct Arranged {
-    /// The primary window, then the summoned ones, as they were given.
+    /// The primary window, then the ones beside it, as they were given.
     pub mains: Vec<Rectangle<i32, Logical>>,
     /// The terminals, as they were given, from the top down.
     pub subs: Vec<Rectangle<i32, Logical>>,

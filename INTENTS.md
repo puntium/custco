@@ -121,7 +121,10 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - kagami's window has a preferred size that makes it exactly 4K at 2x scaling.
 - The Claude Chrome app's window has a preferred size of 1400x1400.
 - A window rule can give a window a minimum size hint, with `minimum-width` and `minimum-height` attributes, for windows like a terminal, where fewer than 80 characters across is really painful. The layout algorithm tries to account for these.
-- Layouts are per window, not per app: every top-level window gets its own layout.
+- Layouts are per window, not per app: a top-level window gets its own layout, except in the cases below where it joins the layout it came from.
+- custco doesn't always have to create a new layout when a new window appears. Tearing a tab off a Chrome window is one of those cases: the new window appears in the same layout and doesn't get a layout of its own, the same as Super+Enter opening a Ghostty in the current layout.
+- Each layout tracks which of its windows is the "main" window and which are secondary windows.
+- While a tab is being dragged outside Chrome's tab bar, the image Chrome provides for the drag is drawn with the cursor.
 - For now, layout is strictly automatic, as something to try: the arrangement of a layout's windows isn't a starting point that manual moves then override.
 - A window the user has resized stays that way while nothing is switched. It doesn't snap back to the automatic arrangement because of something unrelated, like pressing Enter in a terminal.
 - While a window is being resized, its size is displayed, so the user can read off sizes to give as preferred sizes.
@@ -483,3 +486,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for the icons that apps set through xdg-toplevel-icon to be used in the layout bar and the Alt+Tab switcher.
 - Asked for the Alt+Tab popover to have a minimum width, so the window title isn't cut off when there are only a few icons.
 - Asked whether there's a standard way, such as a Wayland protocol, for programs like Quickshell to be notified of which windows the user focuses. On hearing it's wlr-foreign-toplevel-management, which custco didn't have, asked for it to be built.
+
+### 2026-11-22
+
+- Asked whether custco can tell when a tab is pulled out of Chrome's tab bar into a new window. Then asked for custco not to always have to create a new layout when a new window appears, with this as one of the cases: a window made by tearing a tab off a Chrome window appears in the same layout rather than getting its own, the same as Super+Enter opening a Ghostty in the current layout. Said each layout needs to track which window is the "main" window and which are secondary. This changes the earlier rule that every top-level window gets its own layout.
+- Tested tearing tabs off in a nested session and said it looks good. Reported that no image follows the cursor while the tab is outside the tab bar, and asked whether Chrome provides one and for it to be drawn if so.

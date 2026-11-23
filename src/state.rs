@@ -61,6 +61,7 @@ use crate::{
     bar::{self, BarPainter},
     brightness::{self, Backlight},
     config::{Config, Xkb},
+    drag_icon::DragIcon,
     fade::FadeProgram,
     fullscreen, handles,
     input::TitlebarPress,
@@ -74,6 +75,7 @@ use crate::{
     shell_click::ShellClick,
     super_hover::Zone,
     switcher::{self, Switcher, SwitcherPainter},
+    tear_off::TearOff,
     titlebar::{self, ButtonLook, TitleButton, TitlebarPainter, TITLEBAR_HEIGHT},
 };
 
@@ -122,6 +124,10 @@ pub struct State {
     pub screenshots_taken: channel::Sender<Taken>,
     /// The layouts, and what each one shows of the windows.
     pub layouts: Layouts,
+    /// The picture of what's being dragged, while a drag and drop that has one is going.
+    pub drag_icon: Option<DragIcon>,
+    /// The tab that was last pulled out of a window, until its own window opens.
+    pub tear_off: Option<TearOff>,
     /// The press on a layout's button in the bar that's still down.
     pub bar_press: Option<BarPress>,
     /// The list of windows to summon, while Win+S has it up.
@@ -296,6 +302,8 @@ impl State {
             screenshot: None,
             screenshots_taken,
             layouts: Layouts::new(),
+            drag_icon: None,
+            tear_off: None,
             bar_press: None,
             summoning: Picker::default(),
             summon_sender,

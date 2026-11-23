@@ -19,8 +19,9 @@ use smithay::{
     desktop::{
         layer_map_for_output,
         utils::{
-            surface_presentation_feedback_flags_from_states, surface_primary_scanout_output,
-            update_surface_primary_scanout_output, OutputPresentationFeedback,
+            send_frames_surface_tree, surface_presentation_feedback_flags_from_states,
+            surface_primary_scanout_output, update_surface_primary_scanout_output,
+            OutputPresentationFeedback,
         },
         Space, Window,
     },
@@ -42,6 +43,7 @@ use crate::{
     bar::{BarPainter, BarView},
     config::Config,
     cursor::Cursor,
+    drag_icon,
     fade::{self, FadeProgram, Faded},
     fullscreen, handles,
     layers::BELOW_WINDOWS,
@@ -168,6 +170,8 @@ pub struct Marks {
     /// The windows fading out after their layout went, from bottom to top, with where each is
     /// drawn and how opaque.
     leaving: Vec<(Window, Point<i32, Logical>, f32)>,
+    /// The picture of what's being dragged in a drag and drop, with where its top left goes.
+    drag_icon: Option<(WlSurface, Point<f64, Logical>)>,
     /// When this frame is drawn, since custco started.
     time: Duration,
 }
@@ -233,6 +237,7 @@ impl State {
             screenshot: self.screenshot_view(),
             opacities: self.window_opacities(Instant::now()),
             leaving: self.leaving_windows(Instant::now()),
+            drag_icon: self.drag_icon_view(),
             time: self.start_time.elapsed(),
         }
     }
@@ -252,6 +257,7 @@ impl State {
                 self.cursor_status = CursorImageStatus::default_named();
             }
         }
+        self.drop_dead_drag_icon();
     }
 
     /// Call after drawing `output`, to let the clients on it draw their next frame.
@@ -281,6 +287,16 @@ impl State {
         for layer in layer_map_for_output(output).layers() {
             layer.with_surfaces(|surface, states| send_scale(surface, states, scale));
             layer.send_frame(
+                output,
+                self.start_time.elapsed(),
+                Some(Duration::ZERO),
+                |_, _| Some(output.clone()),
+            );
+        }
+
+        if let Some(icon) = self.drag_icon_surface() {
+            send_frames_surface_tree(
+                icon,
                 output,
                 self.start_time.elapsed(),
                 Some(Duration::ZERO),
@@ -348,7 +364,12 @@ pub fn scene_elements(
 ) -> Vec<Element> {
     let mut elements = Vec::new();
     let geometry = space.output_geometry(output);
-    // The screenshot overlay is in front of everything: what marks out the region, then the
+    // What's being dragged goes with the pointer, over everything.
+    if let Some((geometry, (icon, location))) = geometry.zip(marks.drag_icon.as_ref()) {
+        let location = *location - geometry.loc.to_f64();
+        elements.extend(drag_icon::elements(renderer, icon, location, scale));
+    }
+    // The screenshot overlay is in front of everything else: what marks out the region, then the
     // window being shown whole, which goes in further down, then the dimming.
     let mut raised_at = 0;
     if let Some((geometry, view)) = geometry.zip(marks.screenshot.as_ref()) {

@@ -1,11 +1,13 @@
 //! Layouts, which stand where workspaces do on other desktops.
 //!
-//! Every window that isn't a terminal gets a layout of its own as it opens, which it's the
-//! primary window of. A terminal opened with Win+Enter joins the layout that's up instead, as
-//! a sub window of it, and only gets a layout of its own when it's asked for one with
-//! Win+Shift+Enter or there's no layout for it to join. Either way that's the layout the
-//! window lives in. A window can also be summoned into other layouts, as a guest, to have it
-//! side by side with what's there, and it goes on living in its own.
+//! A window gets a layout of its own as it opens, which it's the primary window of, unless
+//! it's one of two kinds that join a layout there already is, as a sub window of it. A
+//! terminal opened with Win+Enter joins the layout that's up, and only gets a layout of its
+//! own when it's asked for one with Win+Shift+Enter or there's no layout for it to join. A tab
+//! pulled out of a window (`crate::tear_off`) joins the layout it was pulled out in. Either
+//! way that's the layout the window lives in. A window can also be summoned into other
+//! layouts, as a guest, to have it side by side with what's there, and it goes on living in
+//! its own.
 //!
 //! Where a layout's windows go isn't the user's to say: `crate::arrange` works it out from
 //! the sizes the windows would like, whenever the layout comes up and whenever what it shows
@@ -75,7 +77,8 @@ const GHOSTTY: &str = "com.mitchellh.ghostty";
 struct Layout {
     id: LayoutId,
     primary: Window,
-    /// The other windows that live here, which are terminals, in the order they joined.
+    /// The other windows that live here, in the order they joined: the terminals opened here
+    /// and the tabs pulled out of windows here.
     subs: Vec<Window>,
     /// The windows summoned here from the layouts they live in.
     guests: Vec<Window>,
@@ -408,11 +411,21 @@ impl State {
         }
 
         data.role.set(Role::Tiled);
-        let own = !self.is_terminal(window) || self.layouts.take_own_layout_ask();
-        let launched_in = data.launched_in.get();
-        let host = launched_in
-            .filter(|id| self.layouts.get(*id).is_some())
-            .or(self.layouts.current);
+        // The layout it was pulled out in may have gone since, if the tab was its window's
+        // last and took the window with it.
+        let torn_off_from = self.torn_off_from(window);
+        let is_there = |id: &LayoutId| self.layouts.get(*id).is_some();
+        let torn_off_from = torn_off_from.filter(is_there);
+        let launched_in = data.launched_in.get().filter(is_there);
+        let own = torn_off_from.is_none()
+            && (!self.is_terminal(window) || self.layouts.take_own_layout_ask());
+        let host = torn_off_from.or(launched_in).or(self.layouts.current);
+        if let Some(layout) = torn_off_from {
+            tracing::info!(
+                layout,
+                "the tab's window joins the layout it was pulled out in"
+            );
+        }
         match host.filter(|_| !own) {
             Some(host) => {
                 if let Some(layout) = self.layouts.get_mut(host) {
@@ -574,13 +587,17 @@ impl State {
         let margin = self.config.window_margin;
         let room = inset_for_moves(area, margin);
 
+        // A sub window that isn't a terminal is as much of a window as the primary one, and
+        // gets a column of its own as that does, rather than a place in the terminals' stack.
+        let (subs, beside): (Vec<&Window>, Vec<&Window>) =
+            layout.subs.iter().partition(|sub| self.is_terminal(sub));
         let mains: Vec<&Window> = std::iter::once(&layout.primary)
+            .chain(beside)
             .chain(&layout.guests)
             .collect();
         let sizes = |windows: &[&Window]| -> Vec<Wanted> {
             windows.iter().map(|w| self.wanted(w)).collect()
         };
-        let subs: Vec<&Window> = layout.subs.iter().collect();
         let arranged = arrange(room, margin, &sizes(&mains), &sizes(&subs));
 
         let placed = |windows: &[&Window], frames: &[Rectangle<i32, Logical>]| {
