@@ -50,6 +50,11 @@ const EXTRA_BOLD: &[u8] = include_bytes!(concat!(
 const SEMI_BOLD: &[u8] =
     include_bytes!(concat!(env!("CUSTCO_FONTS"), "/JetBrainsMono-SemiBold.otf"));
 const FAMILY: &str = "JetBrains Mono";
+/// Iosevka, which is narrower, for where room is short. Half an em a letter where JetBrains
+/// Mono takes 0.6.
+const NARROW_EXTRA_BOLD: &[u8] =
+    include_bytes!(concat!(env!("CUSTCO_FONTS"), "/Iosevka-ExtraBold.ttf"));
+const NARROW_FAMILY: &str = "Iosevka";
 
 pub(crate) type Rgb = [f32; 3];
 
@@ -308,15 +313,16 @@ enum SlabSlot {
     ResizeSize,
 }
 
-/// Text, weight, size and tracking.
-type ShapeKey = (String, u16, u32, u32);
+/// Text, whether it's in the narrow font, weight, size and tracking.
+type ShapeKey = (String, bool, u16, u32, u32);
 
 /// How many laid out strings to keep before starting over.
 const SHAPED_LIMIT: usize = 64;
 
 impl TitlebarPainter {
     pub fn new() -> Self {
-        let fonts = [EXTRA_BOLD, SEMI_BOLD].map(|data| fontdb::Source::Binary(Arc::new(data)));
+        let fonts = [EXTRA_BOLD, SEMI_BOLD, NARROW_EXTRA_BOLD]
+            .map(|data| fontdb::Source::Binary(Arc::new(data)));
         Self {
             font_system: FontSystem::new_with_fonts(fonts),
             swash_cache: SwashCache::new(),
@@ -645,8 +651,25 @@ impl TitlebarPainter {
     /// Lays `text` out on one line, `size` pixels high, with `tracking` (a fraction of the size)
     /// between letters.
     pub(crate) fn shape(&mut self, text: &str, weight: Weight, size: f32, tracking: f32) -> Text {
+        self.shape_in(false, text, weight, size, tracking)
+    }
+
+    /// The same in the narrow font, which only comes extra bold.
+    pub(crate) fn shape_narrow(&mut self, text: &str, size: f32, tracking: f32) -> Text {
+        self.shape_in(true, text, Weight::EXTRA_BOLD, size, tracking)
+    }
+
+    fn shape_in(
+        &mut self,
+        narrow: bool,
+        text: &str,
+        weight: Weight,
+        size: f32,
+        tracking: f32,
+    ) -> Text {
         let key = (
             text.to_string(),
+            narrow,
             weight.0,
             size.to_bits(),
             tracking.to_bits(),
@@ -657,17 +680,25 @@ impl TitlebarPainter {
         if self.shaped.len() >= SHAPED_LIMIT {
             self.shaped.clear();
         }
-        let shaped = self.shape_uncached(text, weight, size, tracking);
+        let shaped = self.shape_uncached(narrow, text, weight, size, tracking);
         self.shaped.insert(key, shaped.clone());
         shaped
     }
 
-    fn shape_uncached(&mut self, text: &str, weight: Weight, size: f32, tracking: f32) -> Text {
+    fn shape_uncached(
+        &mut self,
+        narrow: bool,
+        text: &str,
+        weight: Weight,
+        size: f32,
+        tracking: f32,
+    ) -> Text {
         let font_system = &mut self.font_system;
         let mut buffer = Buffer::new(font_system, Metrics::new(size, size));
         buffer.set_wrap(font_system, Wrap::None);
         buffer.set_size(font_system, None, None);
-        let attrs = Attrs::new().family(Family::Name(FAMILY)).weight(weight);
+        let family = if narrow { NARROW_FAMILY } else { FAMILY };
+        let attrs = Attrs::new().family(Family::Name(family)).weight(weight);
         let text = text.replace(['\n', '\r'], " ");
         buffer.set_text(font_system, &text, attrs, Shaping::Advanced);
         buffer.shape_until_scroll(font_system, false);
@@ -690,15 +721,28 @@ impl TitlebarPainter {
         baseline: f32,
         opacity: f32,
     ) {
+        self.draw_text_in(canvas, text, x, baseline, INK, opacity);
+    }
+
+    /// Draws `text` in `color` rather than ink.
+    pub(crate) fn draw_text_in(
+        &mut self,
+        canvas: &mut Canvas,
+        text: &Text,
+        x: f32,
+        baseline: f32,
+        color: Rgb,
+        opacity: f32,
+    ) {
         for (i, glyph) in text.glyphs.iter().enumerate() {
             let physical = glyph.physical((x + i as f32 * text.tracking, baseline), 1.0);
             self.swash_cache.with_pixels(
                 &mut self.font_system,
                 physical.cache_key,
                 Color::rgb(0, 0, 0),
-                |gx, gy, color| {
-                    let alpha = color.a() as f32 / 255.0 * opacity;
-                    canvas.blend(physical.x + gx, physical.y + gy, INK, alpha);
+                |gx, gy, coverage| {
+                    let alpha = coverage.a() as f32 / 255.0 * opacity;
+                    canvas.blend(physical.x + gx, physical.y + gy, color, alpha);
                 },
             );
         }

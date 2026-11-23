@@ -1,15 +1,18 @@
 //! The bar along the bottom of every screen, which lists the layouts (`crate::layouts`).
 //!
-//! Each layout has a button, in the order they're numbered: the number that Win and a digit
-//! brings it up with, its primary window's icon and name, and a +1 or so when it has other
-//! windows beside that one. The number's tile is plain, and lights up while one of the
-//! layout's windows is asking for attention. The button of the layout that's up is in its app's colour, and
-//! the rest are washed out. The buttons sit in the middle of the bar.
+//! Each layout has a button, in the order they're numbered: its primary window's icon and
+//! name, over the number that Win and a digit brings it up with, which is a big digit a shade
+//! lighter than the button, behind the text at its right end. The digit lights up while one of
+//! the layout's windows is asking for attention. Every button is the same colour but the one
+//! for the layout that's up, which has a colour of its own. Those two colours and the bar's
+//! are the config file's (`layout-bar`). The buttons sit in the middle of the bar.
 //!
 //! The bar fits itself to the screen. On a big one, where windows are unlikely to need the
 //! whole height, it's about twice as tall, with big icons and the window's title under its
 //! app's name. On a laptop's it's a slim strip. Either way, when there are too many layouts
-//! for full buttons, they all narrow, down to just the number and the icon.
+//! for full buttons, they all narrow. The text is in a narrow font and stays for as long as
+//! a few letters of it fit, and after that a button is just its icon, with its number on a
+//! little tag in the corner, since the icon would hide the big digit.
 //!
 //! Each button is drawn on its own, over the bar, so that when the layouts change places, as
 //! they do when one is dragged along the bar or one goes, the buttons slide to where they
@@ -20,7 +23,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cosmic_text::Weight;
 use smithay::{
     backend::{
         allocator::Fourcc,
@@ -37,7 +39,8 @@ use smithay::{
 };
 
 use crate::{
-    backend::{is_activated, Element},
+    backend::Element,
+    config::{Color, LayoutBar},
     layouts::LayoutId,
     switcher::{draw_icon, find_icon, forget_icons_past, icon_key, Icons, ICONS_KEPT},
     titlebar::{
@@ -60,16 +63,19 @@ pub struct Metrics {
     /// Space between two buttons.
     gap: i32,
     icon: i32,
-    /// How wide the tile with the layout's number is.
-    number: i32,
+    /// How wide and tall the tag with the layout's number is, in the top-right corner of a
+    /// button with no room for a name.
+    tag: i32,
+    tag_size: f32,
+    /// The size of the big digit behind a button's text, which fits inside the button.
+    ghost_size: f32,
     /// Space between the things on a button.
     pad: i32,
+    /// The size of the initial that stands in for an icon.
     digit_size: f32,
     /// The size of the app's name, when it has a line to itself over the title.
     name_size: Option<f32>,
     title_size: f32,
-    /// How thick the foot is under the button of the layout that's up.
-    foot: i32,
 }
 
 /// For a laptop's screen.
@@ -77,15 +83,16 @@ const SLIM: Metrics = Metrics {
     height: 40,
     inset: 4,
     button: 210,
-    button_min: 62,
-    gap: 4,
-    icon: 18,
-    number: 20,
-    pad: 8,
+    button_min: 30,
+    gap: 2,
+    icon: 16,
+    tag: 10,
+    tag_size: 8.0,
+    ghost_size: 27.0,
+    pad: 6,
     digit_size: 11.0,
     name_size: None,
     title_size: 10.5,
-    foot: 3,
 };
 
 /// For a big screen.
@@ -93,15 +100,16 @@ const TALL: Metrics = Metrics {
     height: 78,
     inset: 8,
     button: 330,
-    button_min: 110,
-    gap: 8,
-    icon: 44,
-    number: 30,
-    pad: 12,
+    button_min: 56,
+    gap: 4,
+    icon: 36,
+    tag: 16,
+    tag_size: 11.0,
+    ghost_size: 60.0,
+    pad: 9,
     digit_size: 16.0,
     name_size: Some(14.0),
     title_size: 11.0,
-    foot: 4,
 };
 
 /// A screen at least this big, in logical pixels, gets the tall bar. A 5K or 6K display at
@@ -116,11 +124,16 @@ const CELL_LINE: f32 = 1.5;
 /// rather than clicking it.
 pub const DRAG_FROM: f64 = 8.0;
 
-const PAPER: Rgb = rgb(0xf4f1ea);
-/// The tile a layout's number is on, which keeps out of the way.
-const NUMBER_TILE: Rgb = rgb(0xdad5c8);
-/// The tile while one of the layout's windows is asking for attention.
-const ATTENTION_TILE: Rgb = rgb(0xffd84a);
+/// The tag a layout's number is on, on a button with no room for a name.
+const NUMBER_TAG: Rgb = rgb(0xdad5c8);
+/// A layout's number while one of its windows is asking for attention.
+const ATTENTION: Rgb = rgb(0xffd84a);
+/// How far towards white the big digit behind a button's text is from the button's colour.
+const GHOST_LIGHTER: f32 = 0.45;
+/// Space between the big digit and the button's right end.
+const GHOST_PAD: i32 = 4;
+/// The least room a button's text is worth showing in: a few letters' worth.
+const TEXT_ROOM_MIN: i32 = 24;
 /// How faint everything is on the button of a layout that isn't up.
 const ELSEWHERE_TEXT: f32 = 0.6;
 const TITLE_TEXT: f32 = 0.7;
@@ -162,8 +175,6 @@ pub struct BarEntry {
     pub name: Option<String>,
     /// The digit that brings it up with Win, for the layouts that have one.
     pub number: Option<usize>,
-    /// How many windows it has besides its primary one.
-    pub others: usize,
     /// Whether it's the layout that's up.
     pub current: bool,
     /// Whether any of its windows is asking for attention (`crate::attention`).
@@ -174,6 +185,28 @@ pub struct BarEntry {
 pub struct BarView {
     /// The layouts in the order they're numbered.
     pub entries: Vec<BarEntry>,
+    pub colors: BarColors,
+}
+
+/// The bar's colours, which the config file sets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BarColors {
+    /// The bar itself.
+    background: Rgb,
+    /// A layout's button, and the button of the layout that's up.
+    button: Rgb,
+    active_button: Rgb,
+}
+
+impl From<&LayoutBar> for BarColors {
+    fn from(config: &LayoutBar) -> Self {
+        let rgb = |Color(r, g, b): Color| [r, g, b].map(|part| f32::from(part) / 255.0);
+        Self {
+            background: rgb(config.background),
+            button: rgb(config.button),
+            active_button: rgb(config.active_button),
+        }
+    }
 }
 
 impl BarView {
@@ -315,10 +348,9 @@ struct ButtonLook {
     /// The icon the window has set for itself, if any.
     own_icon: Option<OwnIcon>,
     number: Option<usize>,
-    others: usize,
     current: bool,
-    focused: bool,
     attention: bool,
+    colors: BarColors,
     width: i32,
     metrics: &'static Metrics,
     buffer_scale: i32,
@@ -334,7 +366,8 @@ struct Button {
 /// The bar as it's drawn on outputs of one size and scale.
 #[derive(Default)]
 struct Strip {
-    back: Option<MemoryRenderBuffer>,
+    /// The bar itself, and the colour it was painted in.
+    back: Option<(Rgb, MemoryRenderBuffer)>,
     buttons: Vec<Button>,
 }
 
@@ -432,10 +465,9 @@ impl BarPainter {
                 process: titlebar::process_name_of(&entry.window),
                 own_icon: toplevel_icon::of(&entry.window),
                 number: entry.number,
-                others: entry.others,
                 current: entry.current,
-                focused: entry.current && is_activated(&entry.window),
                 attention: entry.attention,
+                colors: view.colors,
                 width: (width.round() as i32).max(1),
                 metrics,
                 buffer_scale,
@@ -455,9 +487,12 @@ impl BarPainter {
         }
         strip.buttons = buttons;
 
-        let back = strip
-            .back
-            .get_or_insert_with(|| paint_back(size.w, metrics.height, buffer_scale));
+        let paper = view.colors.background;
+        if strip.back.as_ref().map(|(painted, _)| *painted) != Some(paper) {
+            let buffer = paint_back(size.w, metrics.height, buffer_scale, paper);
+            strip.back = Some((paper, buffer));
+        }
+        let (_, back) = strip.back.as_ref().expect("just painted");
         let back = draw(back, physical(0.0, bar_top));
 
         let mut elements = flying;
@@ -489,10 +524,10 @@ pub(crate) fn slab(
     canvas.fill(x0 + line, y0 + line, x1 - line, y1 - line, fill);
 }
 
-/// The bar itself: paper with a rule along its top.
-fn paint_back(width: i32, height: i32, scale: i32) -> MemoryRenderBuffer {
+/// The bar itself: `paper` with a rule along its top.
+fn paint_back(width: i32, height: i32, scale: i32, paper: Rgb) -> MemoryRenderBuffer {
     let (width, height) = (width * scale, height * scale);
-    let mut canvas = Canvas::new(width, height, PAPER);
+    let mut canvas = Canvas::new(width, height, paper);
     canvas.fill(0, 0, width, OUTLINE * scale, INK);
     MemoryRenderBuffer::from_slice(
         &canvas.into_argb(),
@@ -504,11 +539,11 @@ fn paint_back(width: i32, height: i32, scale: i32) -> MemoryRenderBuffer {
     )
 }
 
-/// A layout's button: its number on a tile, lit up while a window of its is asking for
-/// attention, its primary window's icon, and if there's room
-/// the window's name and how many others are with it. It's in the app's colour for the layout
-/// that's up, with a foot under it while its primary window has the keyboard, and washed out
-/// otherwise.
+/// A layout's button: its primary window's icon and, if there's room, the window's name over
+/// the layout's number, a big digit a shade lighter than the button. With no room, the number
+/// is on a tag in the corner. Either lights up while a window of the layout's is asking for
+/// attention. The button of the layout that's up has a colour of its own, and on the rest the
+/// icon and the text are washed out.
 fn paint_button(
     text: &mut TitlebarPainter,
     icons: &mut Icons,
@@ -525,48 +560,36 @@ fn paint_button(
     let app = look.app_id.as_deref().unwrap_or(&look.process);
     let color = app_color(app);
     let (fill, opacity) = if look.current {
-        (color, 1.0)
+        (look.colors.active_button, 1.0)
     } else {
-        (wash_out(color), ELSEWHERE_TEXT)
+        (look.colors.button, ELSEWHERE_TEXT)
     };
     let mut canvas = Canvas::new(width, height, INK);
     canvas.fill(line, line, width - line, height - line, fill);
-    if look.focused {
-        canvas.fill(0, height - metrics.foot * scale, width, height, INK);
-    }
 
-    // The number, on a tile down the button's left end.
-    let mut x = line;
-    if let Some(number) = look.number {
-        let tile = metrics.number * scale;
-        let paint = if look.attention {
-            ATTENTION_TILE
-        } else {
-            NUMBER_TILE
-        };
-        canvas.fill(x, line, x + tile, height - line, paint);
-        canvas.fill(x + tile, line, x + tile + line, height - line, INK);
-        let digit = text.shape(
-            &number.to_string(),
-            Weight::EXTRA_BOLD,
-            metrics.digit_size * s,
-            0.0,
-        );
-        let digit_x = x as f32 + (tile as f32 - digit.width()) / 2.0;
-        let y = baseline(0, height, metrics.digit_size, s);
-        text.draw_text(&mut canvas, &digit, digit_x, y, 1.0);
-        x += tile + line;
-    }
-
-    // With no room for a name, the icon has the rest of the button to itself.
+    // With no room for a name, the icon has the button to itself.
     let icon_pixels = metrics.icon * scale;
-    let with_name = width - x >= icon_pixels + 2 * pad + 60 * scale;
+    let text_room_min = (TEXT_ROOM_MIN * scale) as f32;
+    let text_left = (line + pad + icon_pixels + pad) as f32;
+    let text_right = (width - line - pad) as f32;
+    let with_name = text_right - text_left >= text_room_min;
     let icon_left = if with_name {
-        x + pad
+        line + pad
     } else {
-        x + ((width - line - x - icon_pixels) / 2).max(0)
+        ((width - icon_pixels) / 2).max(0)
     };
     let icon_top = (height - icon_pixels) / 2;
+
+    // The number goes under everything else, as part of the button's background.
+    let number_paint = |plain: Rgb| if look.attention { ATTENTION } else { plain };
+    if let (Some(number), true) = (look.number, with_name) {
+        let size = metrics.ghost_size;
+        let digit = text.shape_narrow(&number.to_string(), size * s, 0.0);
+        let digit_x = (width - line - GHOST_PAD * scale) as f32 - digit.width();
+        let y = baseline(0, height, size, s);
+        let paint = number_paint(fill.map(|part| part + (1.0 - part) * GHOST_LIGHTER));
+        text.draw_text_in(&mut canvas, &digit, digit_x, y, paint, 1.0);
+    }
     let tint = (!look.current).then_some(wash_out as fn(Rgb) -> Rgb);
     let (own, app_id) = (look.own_icon.as_ref(), look.app_id.as_deref());
     let key = (icon_key(own, app_id, &look.process), icon_pixels);
@@ -597,39 +620,41 @@ fn paint_button(
                 || "?".to_string(),
                 |initial| initial.to_uppercase().to_string(),
             );
-            let letter = text.shape(&initial, Weight::EXTRA_BOLD, metrics.digit_size * s, 0.0);
+            let letter = text.shape_narrow(&initial, metrics.digit_size * s, 0.0);
             let letter_x = (icon_left + right) as f32 / 2.0 - letter.width() / 2.0;
             let y = baseline(icon_top, bottom, metrics.digit_size, s);
             text.draw_text(&mut canvas, &letter, letter_x, y, opacity);
         }
     }
 
-    if with_name {
-        let mut text_right = (width - line - pad) as f32;
-        if look.others > 0 {
-            let badge = text.shape(
-                &format!("+{}", look.others),
-                Weight::EXTRA_BOLD,
-                metrics.digit_size * s,
-                0.0,
-            );
-            let badge_x = text_right - badge.width();
-            let y = baseline(0, height, metrics.digit_size, s);
-            text.draw_text(&mut canvas, &badge, badge_x, y, opacity);
-            text_right = badge_x - pad as f32;
-        }
+    // With no room for a name the icon would hide a big digit, so the number is on a tag in
+    // the button's top-right corner, over the icon's corner.
+    if let (Some(number), false) = (look.number, with_name) {
+        let tag = metrics.tag * scale;
+        let tag_left = width - tag - line;
+        let paint = number_paint(NUMBER_TAG);
+        slab(
+            &mut canvas,
+            tag_left,
+            0,
+            width,
+            tag + line,
+            line,
+            INK,
+            paint,
+        );
+        let digit = text.shape_narrow(&number.to_string(), metrics.tag_size * s, 0.0);
+        let digit_x = (tag_left + line) as f32 + ((tag - line) as f32 - digit.width()) / 2.0;
+        let y = baseline(line, tag, metrics.tag_size, s);
+        text.draw_text(&mut canvas, &digit, digit_x, y, 1.0);
+    }
 
-        let text_left = (icon_left + icon_pixels + pad) as f32;
+    if with_name {
         let room = text_right - text_left;
         let mut line_of = |canvas: &mut Canvas, words: &str, size: f32, y: f32, opacity: f32| {
-            let ellipsis = text.shape("…", Weight::EXTRA_BOLD, size * s, TITLE_TRACKING);
+            let ellipsis = text.shape_narrow("…", size * s, TITLE_TRACKING);
             let words = text
-                .shape(
-                    &words.to_uppercase(),
-                    Weight::EXTRA_BOLD,
-                    size * s,
-                    TITLE_TRACKING,
-                )
+                .shape_narrow(&words.to_uppercase(), size * s, TITLE_TRACKING)
                 .fit(room, &ellipsis);
             text.draw_text(canvas, &words, text_left, y, opacity);
         };

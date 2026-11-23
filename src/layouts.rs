@@ -1244,12 +1244,12 @@ impl State {
                 window: layout.primary.clone(),
                 number: digit_of(index),
                 attention: layout.shown().any(attention::wanted_by),
-                others: layout.subs.len() + layout.guests.len(),
                 current: Some(layout.id) == current,
             }
         };
         BarView {
             entries: self.layouts.order.iter().enumerate().map(entry).collect(),
+            colors: (&self.config.layout_bar).into(),
         }
     }
 

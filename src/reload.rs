@@ -203,6 +203,8 @@ impl State {
             // Read each time a screenshot is saved.
             screenshot_dir: _,
             window_margin,
+            // Read each time the bar is drawn.
+            layout_bar: _,
             cursor,
             keyboard: Keyboard { xkb },
             touchpad,

@@ -20,8 +20,20 @@
           wayland
         ];
 
-      # Title bar fonts, built into the binary.
-      fontsFor = pkgs: "${pkgs.jetbrains-mono}/share/fonts/opentype";
+      # Fonts built into the binary: JetBrains Mono for title bars, and Iosevka, which is
+      # narrower, for the layout bar. Iosevka is cut down to the scripts JetBrains Mono
+      # covers, since the whole font is over 11 MB.
+      fontsFor =
+        pkgs:
+        pkgs.runCommand "custco-fonts" { nativeBuildInputs = [ pkgs.python3Packages.fonttools ]; } ''
+          mkdir $out
+          cp ${pkgs.jetbrains-mono}/share/fonts/opentype/JetBrainsMono-{ExtraBold,SemiBold}.otf $out/
+          pyftsubset ${pkgs.iosevka}/share/fonts/truetype/Iosevka-ExtraBold.ttf \
+            --unicodes=U+0020-052F,U+2000-206F,U+20A0-20BF,U+2190-21FF,U+2200-22FF \
+            --layout-features= \
+            --name-IDs='*' \
+            --output-file=$out/Iosevka-ExtraBold.ttf
+        '';
 
       # Linked against at build time.
       nativeLibsFor =

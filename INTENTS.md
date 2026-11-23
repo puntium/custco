@@ -16,6 +16,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Use Nix facilities for dev dependencies and the toolchain.
 - Agents and the user test within a nested Wayland session, because the compositor will need restarting a lot in the early days.
 - There is a QEMU-based test VM the user can play with, for trying custco as the root compositor. It runs Quickshell with a sample configuration on startup, and resizing its window resizes custco's screen to match.
+- The user wants to be able to iterate on custco without restarting a running session all the time, without sacrificing performance. The point is to run with tweakable behaviour on their main desktop, so whatever makes behaviour swappable has to work in the real daily session, not only nested or in the VM. They've asked for architectural options for this, and haven't picked one.
 
 ### Rendering
 
@@ -146,9 +147,13 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 ### Layout list
 
-- In place of the task bar at the bottom, there's a list of layouts. Each entry shows the layout's number and its primary app, and something like a "(+1)" when other windows have been summoned into that app's layout.
+- In place of the task bar at the bottom, there's a list of layouts. Each entry shows the layout's number and its primary app. It no longer shows something like a "(+1)" when other windows have been summoned into that app's layout.
 - The list adapts to screen real estate. On a large 5K or 6K display, where the main windows likely won't fill the screen, it can be double height with large icons. On a 13 inch laptop screen it needs to be smaller.
 - From the list the user can click to the right app, and can easily see which Super+number combo calls that app up.
+- The list keeps showing the text labels for as long as it can as the entries narrow, rather than giving up on the titles early. To that end the space between entries is small, the icons are a little smaller than they first were, and the text is in a taller, narrower font, like the Iosevka the user's Quickshell bar uses.
+- A numbered layout's number is a large digit in a lighter colour that sits behind the entry's title, on the right, the way a video game might present it, so that it's almost part of the button's background. The digit fits entirely within the button. This came after a little tag in the top-left corner cut into the icon, and one in the top-right corner fixed that but wasn't liked either.
+- Entries don't have per-app swatch colours. All the inactive layouts' buttons share one background colour and look the same, and the active layout's button has another. The active one has no thick bottom edge, since its colour makes it obvious.
+- The default background colour of a layout button, the bar's background colour, and the active button's background colour are configurable in the config file.
 - The colour behind the numbers is subdued. A layout's number is highlighted only when a window from that layout is asking for attention.
 - The entries can be reordered by dragging them, which changes their number assignments.
 - App icons that only come as an SVG are shown, like Slack's.
@@ -491,9 +496,17 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 ### 2026-11-22
 
+- Said they're looking for an architectural change that lets custco be iterated on without restarting a running session all the time, without sacrificing performance, and asked for options.
+- Said the whole point of that is tweakable behaviour on their main desktop, so the swappable part is loaded dynamically in the daily session. Asked whether a core plus reloadable shell split would also allow adding new Wayland protocols on the fly.
 - Asked whether custco can tell when a tab is pulled out of Chrome's tab bar into a new window. Then asked for custco not to always have to create a new layout when a new window appears, with this as one of the cases: a window made by tearing a tab off a Chrome window appears in the same layout rather than getting its own, the same as Super+Enter opening a Ghostty in the current layout. Said each layout needs to track which window is the "main" window and which are secondary. This changes the earlier rule that every top-level window gets its own layout.
 - Tested tearing tabs off in a nested session and said it looks good. Reported that no image follows the cursor while the tab is outside the tab bar, and asked whether Chrome provides one and for it to be drawn if so.
 
 ### 2026-11-23
 
 - Asked for a way for weblet to tell custco that a window wants to be a sub window of a layout, and agreed to the one proposed: a protocol of custco's own, where an app says so before the window first appears and can name another of its windows to join the layout of, with the layout its command was started in as the fallback. The ticket form, for naming another program's window, is left for later.
+- Showed the layout list on the XDR 6K screen with 19 layouts, where the numbered entries had already dropped their titles, and said it gives up on showing titles too quickly. Asked for less space between the buttons, a slightly smaller icon, a little corner tag for the numbered layouts' numbers, and a taller font that fits more in a narrow space, like the Iosevka used in Quickshell. Said the text labels should show for as long as they can.
+- Didn't love how the corner tags still sometimes cut into the icon, and asked to explore other designs for the numbering. From the six mocked up, chose to try the tag in the top-right corner.
+- Tried the top-right tag: it fixes the issue, but they don't love it either. Asked for more mockups: no per-app swatch colours, just one consistent background colour for inactive layouts and one for the active layout, with a large digit in a lighter colour behind the layout's title, the way a video game might present it, so that it's almost part of the button's background.
+- From the new mockups, liked the one with the large digit on the right, except that the digit should fit entirely within the button, and all the inactive buttons should look the same. Asked for the mockup to be updated.
+- Asked for the large-digit design to be built, with the "+1" dropped altogether, the thick bottom edge on the currently highlighted layout's button dropped since the different colour makes it obvious, and the layout button's default background colour, the bar's, and the active button's all configurable in the config file. Asked to see it in a nested instance.
+- Tried the built version in a nested session, said it looks good, and asked for it to be committed and pushed.

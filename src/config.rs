@@ -37,6 +37,7 @@ pub struct Config {
     /// The gap, in logical pixels, that snapped and maximized windows keep from the edges of
     /// the screen and from each other, and that moved windows keep from the sides and bottom.
     pub window_margin: i32,
+    pub layout_bar: LayoutBar,
     pub cursor: CursorConfig,
     pub keyboard: Keyboard,
     pub touchpad: Touchpad,
@@ -62,6 +63,7 @@ impl Default for Config {
             brightness_command: None,
             screenshot_dir: "~/Screenshots".to_owned(),
             window_margin: 10,
+            layout_bar: LayoutBar::default(),
             cursor: CursorConfig::default(),
             keyboard: Keyboard::default(),
             touchpad: Touchpad::default(),
@@ -246,6 +248,50 @@ impl Pattern {
 impl PartialEq for Pattern {
     fn eq(&self, other: &Self) -> bool {
         self.0.as_str() == other.0.as_str()
+    }
+}
+
+/// The colours of the bar that lists the layouts, from `layout-bar { ... }`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayoutBar {
+    /// The bar itself.
+    pub background: Color,
+    /// A layout's button.
+    pub button: Color,
+    /// The button of the layout that's up.
+    pub active_button: Color,
+}
+
+impl Default for LayoutBar {
+    fn default() -> Self {
+        Self {
+            background: Color(0xf4, 0xf1, 0xea),
+            button: Color(0xcd, 0xc8, 0xba),
+            active_button: Color(0x8f, 0xe6, 0xdc),
+        }
+    }
+}
+
+/// A colour, as red, green and blue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Color(pub u8, pub u8, pub u8);
+
+impl Color {
+    /// A colour written the way CSS writes them in hex, `#rrggbb` or `#rgb`.
+    fn parse(text: &str) -> Option<Self> {
+        let hex = text.strip_prefix('#')?;
+        if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        let part = |at: usize, len: usize| {
+            let part = u8::from_str_radix(&hex[at * len..(at + 1) * len], 16).ok()?;
+            Some(if len == 1 { part * 17 } else { part })
+        };
+        match hex.len() {
+            3 => Some(Self(part(0, 1)?, part(1, 1)?, part(2, 1)?)),
+            6 => Some(Self(part(0, 2)?, part(1, 2)?, part(2, 2)?)),
+            _ => None,
+        }
     }
 }
 
@@ -635,6 +681,7 @@ fn parse_document(text: &str) -> Result<(Parsed, Vec<Problem>), Vec<Problem>> {
             }
             "screenshot-dir" => folder(node).map(|dir| parsed.config.screenshot_dir = dir),
             "window-margin" => margin(node).map(|margin| parsed.config.window_margin = margin),
+            "layout-bar" => layout_bar(node, text, &mut parsed.config.layout_bar, &mut problems),
             "cursor" => cursor(node, text, &mut parsed.config.cursor, &mut problems),
             "input" => input(node, text, &mut parsed, &mut problems),
             "window-rules" => {
@@ -691,6 +738,37 @@ fn cursor(
         }
     }
     Ok(())
+}
+
+/// The `layout-bar` block, which sets the colours of the bar that lists the layouts.
+fn layout_bar(
+    node: &KdlNode,
+    text: &str,
+    bar: &mut LayoutBar,
+    problems: &mut Vec<Problem>,
+) -> Result<(), String> {
+    for setting in children(node)? {
+        let line = line_of(text, setting.span().offset());
+        let result = match setting.name().value() {
+            "background" => color(setting).map(|color| bar.background = color),
+            "button" => color(setting).map(|color| bar.button = color),
+            "active-button" => color(setting).map(|color| bar.active_button = color),
+            name => Err(format!("custco doesn't know `layout-bar {{ {name} }}`")),
+        };
+        if let Err(message) = result {
+            problems.push(Problem::at(line, message));
+        }
+    }
+    Ok(())
+}
+
+/// A setting that takes a colour, like `background "#f4f1ea"`.
+fn color(node: &KdlNode) -> Result<Color, String> {
+    let name = node.name().value();
+    let written = string(node)?;
+    Color::parse(&written).ok_or_else(|| {
+        format!("`{name}` takes a colour like \"#f4f1ea\" or \"#fff\", and \"{written}\" isn't one")
+    })
 }
 
 /// The `window-rules` block, which holds a `window` node for each rule.
@@ -1495,6 +1573,23 @@ mod tests {
         ] {
             assert!(parse(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn the_layout_bars_colours_are_the_defaults_unless_set() {
+        assert_eq!(ok("").layout_bar, LayoutBar::default());
+        let bar = ok("layout-bar {\n    background \"#101010\"\n    active-button \"#fa0\"\n}")
+            .layout_bar;
+        assert_eq!(bar.background, Color(0x10, 0x10, 0x10));
+        assert_eq!(bar.active_button, Color(0xff, 0xaa, 0x00));
+        assert_eq!(bar.button, LayoutBar::default().button);
+    }
+
+    #[test]
+    fn a_layout_bar_colour_has_to_be_hex() {
+        let text = "layout-bar {\n    background \"teal\"\n    button \"#12345\"\n    \
+                    active-button 7\n    foot \"#fff\"\n}";
+        assert_eq!(lines(text), [Some(2), Some(3), Some(4), Some(5)]);
     }
 
     #[test]
