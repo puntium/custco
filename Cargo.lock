@@ -422,6 +422,7 @@ dependencies = [
  "wayland-egl",
  "wayland-protocols",
  "wayland-protocols-wlr",
+ "wayland-scanner",
  "xcursor",
  "zbus",
 ]

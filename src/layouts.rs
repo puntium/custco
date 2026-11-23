@@ -1,13 +1,14 @@
 //! Layouts, which stand where workspaces do on other desktops.
 //!
 //! A window gets a layout of its own as it opens, which it's the primary window of, unless
-//! it's one of two kinds that join a layout there already is, as a sub window of it. A
+//! it's one of three kinds that join a layout there already is, as a sub window of it. A
 //! terminal opened with Win+Enter joins the layout that's up, and only gets a layout of its
 //! own when it's asked for one with Win+Shift+Enter or there's no layout for it to join. A tab
-//! pulled out of a window (`crate::tear_off`) joins the layout it was pulled out in. Either
-//! way that's the layout the window lives in. A window can also be summoned into other
-//! layouts, as a guest, to have it side by side with what's there, and it goes on living in
-//! its own.
+//! pulled out of a window (`crate::tear_off`) joins the layout it was pulled out in. And a
+//! window whose app asked for it to join one (`crate::join`) joins the layout of the window
+//! the app named, or with none named, the one a terminal would. Whichever it is, that's the
+//! layout the window lives in. A window can also be summoned into other layouts, as a guest,
+//! to have it side by side with what's there, and it goes on living in its own.
 //!
 //! Where a layout's windows go isn't the user's to say: `crate::arrange` works it out from
 //! the sizes the windows would like, whenever the layout comes up and whenever what it shows
@@ -46,7 +47,9 @@ use crate::{
     backend::is_activated,
     bar::{BarEntry, BarView},
     config::WindowNames,
-    dialogs, fullscreen, launch,
+    dialogs, fullscreen,
+    join::Joining,
+    launch,
     layout_switcher::{self, Card, LayoutSwitcherView},
     squeeze::inset_for_moves,
     state::State,
@@ -77,8 +80,8 @@ const GHOSTTY: &str = "com.mitchellh.ghostty";
 struct Layout {
     id: LayoutId,
     primary: Window,
-    /// The other windows that live here, in the order they joined: the terminals opened here
-    /// and the tabs pulled out of windows here.
+    /// The other windows that live here, in the order they joined: the terminals opened here,
+    /// the tabs pulled out of windows here and the windows that asked to join.
     subs: Vec<Window>,
     /// The windows summoned here from the layouts they live in.
     guests: Vec<Window>,
@@ -137,6 +140,19 @@ const NUMBERED: usize = 10;
 /// The digit that brings up the layout `index` along the order with Win, if it has one.
 fn digit_of(index: usize) -> Option<usize> {
     (index < NUMBERED).then_some((index + 1) % 10)
+}
+
+/// The layout a new window joins as a sub window, or none when it gets one of its own.
+/// `named` is a layout it's known to go with, whatever kind of window it is. Short of that,
+/// `joins` is whether it's a kind that joins a layout, and it joins the one that was up when
+/// its command was started, or the one that's up now.
+fn layout_to_join(
+    named: Option<LayoutId>,
+    joins: bool,
+    launched_in: Option<LayoutId>,
+    current: Option<LayoutId>,
+) -> Option<LayoutId> {
+    named.or_else(|| launched_in.or(current).filter(|_| joins))
 }
 
 /// How a window stands with the layouts.
@@ -416,17 +432,23 @@ impl State {
         let torn_off_from = self.torn_off_from(window);
         let is_there = |id: &LayoutId| self.layouts.get(*id).is_some();
         let torn_off_from = torn_off_from.filter(is_there);
-        let launched_in = data.launched_in.get().filter(is_there);
-        let own = torn_off_from.is_none()
-            && (!self.is_terminal(window) || self.layouts.take_own_layout_ask());
-        let host = torn_off_from.or(launched_in).or(self.layouts.current);
         if let Some(layout) = torn_off_from {
             tracing::info!(
                 layout,
                 "the tab's window joins the layout it was pulled out in"
             );
         }
-        match host.filter(|_| !own) {
+        let asked = self.asked_to_join(window);
+        let beside = match asked {
+            Some(Joining::Beside(layout)) => Some(layout),
+            Some(Joining::Wherever) | None => None,
+        };
+        let named = torn_off_from.or(beside);
+        let launched_in = data.launched_in.get().filter(is_there);
+        let joins = named.is_none()
+            && (asked.is_some()
+                || (self.is_terminal(window) && !self.layouts.take_own_layout_ask()));
+        match layout_to_join(named, joins, launched_in, self.layouts.current) {
             Some(host) => {
                 if let Some(layout) = self.layouts.get_mut(host) {
                     layout.subs.push(window.clone());
@@ -558,6 +580,17 @@ impl State {
             }
         }
         root
+    }
+
+    /// The layout to look for `window` in: the one that's up if it shows there, as a guest
+    /// even, since that's where the user has it in front of them, and otherwise the one it
+    /// lives in. A dialog goes by the window it belongs to.
+    pub fn layout_showing(&self, window: &Window) -> Option<LayoutId> {
+        let root = self.root_of(window);
+        let up = self.layouts.current_layout();
+        let up = up.filter(|layout| layout.shows(&root));
+        up.map(|layout| layout.id)
+            .or_else(|| self.layouts.home_of(&root))
     }
 
     /// Where the windows the current layout puts in place go, each with its frame, in the
@@ -1293,6 +1326,24 @@ mod tests {
         assert_eq!(digit_of(8), Some(9));
         assert_eq!(digit_of(9), Some(0));
         assert_eq!(digit_of(10), None);
+    }
+
+    #[test]
+    fn a_window_joins_the_layout_it_goes_with_whatever_kind_it_is() {
+        assert_eq!(layout_to_join(Some(4), false, Some(2), Some(1)), Some(4));
+        assert_eq!(layout_to_join(Some(4), true, None, None), Some(4));
+    }
+
+    #[test]
+    fn a_window_that_joins_goes_where_its_command_was_started_or_else_whats_up() {
+        assert_eq!(layout_to_join(None, true, Some(2), Some(1)), Some(2));
+        assert_eq!(layout_to_join(None, true, None, Some(1)), Some(1));
+    }
+
+    #[test]
+    fn a_window_gets_its_own_layout_when_it_doesnt_join_or_theres_none_to_join() {
+        assert_eq!(layout_to_join(None, false, Some(2), Some(1)), None);
+        assert_eq!(layout_to_join(None, true, None, None), None);
     }
 
     #[test]

@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="custco_layouts_v1">
+  <description summary="a window's place among custco's layouts">
+    A protocol of custco's own, for apps written to work with it. It lets an
+    app say how a window it's about to open stands with custco's layouts.
+
+    weblet keeps a copy of this file. A change here goes there too.
+  </description>
+
+  <interface name="custco_layouts_v1" version="1">
+    <description summary="says where new windows belong">
+      custco gives a new window a layout of its own unless it knows better.
+      With this an app can tell it that a window goes with what's there
+      already.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="let go of the object">
+        Whatever was asked with it still stands.
+      </description>
+    </request>
+
+    <request name="join">
+      <description summary="open a window as a sub window of a layout">
+        Asks for the window that surface is about to become to open as a sub
+        window of a layout that's there already, rather than as the primary
+        window of a new one.
+
+        This has to come before the first commit of the surface as an
+        xdg_toplevel, which is when custco decides where the window goes.
+        After that it changes nothing. It's a hint: nothing is sent back, and
+        the window opens either way.
+
+        sibling, when given, is the surface of another of the client's
+        windows, and the window joins the layout the sibling is in: the one
+        that's up if the sibling is showing there, and otherwise the one the
+        sibling lives in. A dialog stands for the window it belongs to.
+
+        Without a sibling, or with one that has no layout, the window joins
+        the layout that was up when the command behind it was started. With
+        no layouts at all, it gets one of its own.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"
+           summary="the window that's about to open"/>
+      <arg name="sibling" type="object" interface="wl_surface" allow-null="true"
+           summary="a window whose layout to join"/>
+    </request>
+  </interface>
+</protocol>

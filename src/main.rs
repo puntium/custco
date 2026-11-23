@@ -20,6 +20,7 @@ mod handles;
 mod icons;
 mod ime;
 mod input;
+mod join;
 mod launch;
 mod layers;
 mod layout_switcher;

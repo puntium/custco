@@ -276,6 +276,7 @@ impl State {
         let capture = crate::capture::Capture::new(&dh, backend.renderer());
         crate::toplevel_icon::init(&dh);
         crate::toplevel_management::init(&dh);
+        crate::join::init(&dh);
 
         Self {
             socket_name: init_wayland_listener(display, event_loop),

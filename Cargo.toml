@@ -24,6 +24,8 @@ wayland-cursor = "0.31"
 wayland-egl = "0.32"
 wayland-protocols = { version = "0.32", features = ["client", "server", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["server"] }
+# For custco's own protocols, in `protocols/`.
+wayland-scanner = "0.31"
 xcursor = "0.3"
 zbus = "5"
 

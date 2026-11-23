@@ -124,6 +124,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Layouts are per window, not per app: a top-level window gets its own layout, except in the cases below where it joins the layout it came from.
 - custco doesn't always have to create a new layout when a new window appears. Tearing a tab off a Chrome window is one of those cases: the new window appears in the same layout and doesn't get a layout of its own, the same as Super+Enter opening a Ghostty in the current layout.
 - Each layout tracks which of its windows is the "main" window and which are secondary windows.
+- An app written for custco can say, through a protocol of custco's own, that a window it's about to open should be a sub window of an existing layout rather than get one of its own. weblet does this. The app can name another of its windows, and the new one joins that window's layout. With none named, it joins the layout that was up when its command was started. It's a one-way hint, sent before the window first appears.
+- Naming a window that belongs to another program, by a ticket that program passes along, is left for later.
 - While a tab is being dragged outside Chrome's tab bar, the image Chrome provides for the drag is drawn with the cursor.
 - For now, layout is strictly automatic, as something to try: the arrangement of a layout's windows isn't a starting point that manual moves then override.
 - A window the user has resized stays that way while nothing is switched. It doesn't snap back to the automatic arrangement because of something unrelated, like pressing Enter in a terminal.
@@ -491,3 +493,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - Asked whether custco can tell when a tab is pulled out of Chrome's tab bar into a new window. Then asked for custco not to always have to create a new layout when a new window appears, with this as one of the cases: a window made by tearing a tab off a Chrome window appears in the same layout rather than getting its own, the same as Super+Enter opening a Ghostty in the current layout. Said each layout needs to track which window is the "main" window and which are secondary. This changes the earlier rule that every top-level window gets its own layout.
 - Tested tearing tabs off in a nested session and said it looks good. Reported that no image follows the cursor while the tab is outside the tab bar, and asked whether Chrome provides one and for it to be drawn if so.
+
+### 2026-11-23
+
+- Asked for a way for weblet to tell custco that a window wants to be a sub window of a layout, and agreed to the one proposed: a protocol of custco's own, where an app says so before the window first appears and can name another of its windows to join the layout of, with the layout its command was started in as the fallback. The ticket form, for naming another program's window, is left for later.

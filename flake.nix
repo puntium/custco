@@ -56,6 +56,7 @@
                 ./custco-portals.conf
                 ./custco-session.target
                 ./custco.desktop
+                ./protocols
                 ./src
               ];
             };
