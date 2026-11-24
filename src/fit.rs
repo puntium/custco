@@ -103,6 +103,16 @@ impl State {
         toplevel.with_pending_state(|state| state.bounds = Some((room.size.w, height).into()));
     }
 
+    /// Sets how big `window`'s client is told a window can be to all of `area`, with no
+    /// margin kept, for a window that fills it.
+    pub fn set_bounds_to_all_of(&self, window: &Window, area: Rectangle<i32, Logical>) {
+        let Some(toplevel) = window.toplevel().filter(|_| !area.size.is_empty()) else {
+            return;
+        };
+        let height = (area.size.h - titlebar::height(window)).max(1);
+        toplevel.with_pending_state(|state| state.bounds = Some((area.size.w, height).into()));
+    }
+
     /// Where a window that would be at `rect`, title bar left out, goes to fit in `area`. An
     /// empty size, which leaves the size to the client, stays empty.
     pub fn fitted_geometry(

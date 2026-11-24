@@ -51,7 +51,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - The hatching only ever draws whole slashes, never partial ones cut off at either end.
 - The slashes have a slight 3D look, as if each one is cut into the material. Their shadows and highlights take their colour from the bar's colour, rather than being neutral grey.
 - Title bars have an X button in the corner that closes the window. Its X has the same engraved look as the slashes, with thinner strokes than the first mockup.
-- Title bars have a minimize button next to the X button. It removes the window from the current layout.
+- Title bars have a minimize button next to the X button. On the desktop workspace it's a normal minimize. In a layout it removes the window from the current layout.
 - Windows that draw their own title bar are told, through the protocol for it, to offer a minimize button.
 
 ### Moving windows
@@ -113,10 +113,25 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Clicking an icon in the switcher's popover raises that window.
 - Moving the mouse over an icon selects that window and temporarily raises it, but only if the mouse moves. A mouse that happens to be right over the popover doesn't select an entry when the user didn't intentionally move it there.
 
+### Kinds of workspace
+
+- custco is to become a hybrid. Some apps just expect standard desktop behaviour from the environment, such as dialogs that pop up on the same screen, and Wayland's protocols don't capture those expectations explicitly. The direction below isn't fully defined yet.
+- One special workspace works pretty much like a normal desktop: a task bar at the bottom, freely positioned floating windows, window shortcuts to size things, and new windows just appearing on the same screen, with no custco-style layouts. It's the backwards-compatible home for basic normal desktop apps for now. There is a single desktop workspace.
+- Any new window that isn't explicitly a managed one goes to the desktop workspace. Chrome, Slack, Signal and the like all end up there, rather than in layouts of their own.
+- The desktop's task bar is built into custco, for performance, integration and simplicity. It has the same styling as the layout bar had.
+- Minimize on the desktop workspace is a normal minimize.
+- Terminals can live on the desktop workspace too. To keep that simple, a different terminal, something like kitty, is installed for it, to tell the two apart.
+- A second kind of layout houses a full screen view into another system, like kagami into a remote Mac, or maybe a full screen VM. There can be many of these. A view covers basically everything, with no task bar, but the Quickshell bar and the window's title bar stay showing.
+- A third kind is a more automatically managed system, like what layouts are today. Apps are only admitted to it explicitly, starting with just terminals, and eventually weblet. Each window in it is a single type of thing, with no internal sub-navigation like tabs or list/detail views. custco and its configuration are responsible for managing all these individual objects in the workspace.
+- Managed apps have to declare themselves, using some protocol. Terminals are the exception to start with. Eventually the user will wrap or modify terminal apps to give that signal directly.
+- Undecided: how the managed kind is divided up and navigated. The user suspects each layout within it will map to a sort of task or workstream. With several workstreams, it could be one flat Super+Tab list, or going to the managed view and then sub-navigating within it.
+- The third kind gets built up slowly, while the desktop workspace keeps basic normal desktop apps working.
+
 ### Layouts
 
 - A workspace system that has 'layouts' in place of traditional workspaces. The first prototype's model, with a task bar listing every window, was lived with for a day and doesn't work. The model below replaces it, and moves towards more automated window layout.
-- Each app, except for terminals, gets its own layout when it's launched. That layout is the window's primary layout.
+- The intents below describe layouts as they were before the three kinds of workspace (see Kinds of workspace), which the managed kind is to be like. Which of them carry over to it hasn't been settled.
+- Apps that aren't managed no longer get a layout of their own when they're launched: their windows go to the desktop workspace. Before, each app except for terminals got its own layout, which was the window's primary layout.
 - In its layout the window is sized automatically, from a preferred size setting for that window in the config file. If the preferred size fits the screen in only one dimension, the window uses that size for that dimension and is maximized in the other. If it fits in neither, the window is maximized. Otherwise it's placed in the centre of the screen, as close as possible to its target setting.
 - webmux's window has a preferred size of basically the whole free area of the screen.
 - kagami's window has a preferred size that makes it exactly 4K at 2x scaling.
@@ -147,7 +162,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 ### Layout list
 
-- In place of the task bar at the bottom, there's a list of layouts. Each entry shows the layout's number and its primary app. It no longer shows something like a "(+1)" when other windows have been summoned into that app's layout.
+- The layout list goes. The desktop workspace's built-in task bar takes its place there, and keeps its styling (see Kinds of workspace). The intents below were written for the layout list.
+- In place of the first prototype's task bar at the bottom, there was a list of layouts. Each entry shows the layout's number and its primary app. It no longer shows something like a "(+1)" when other windows have been summoned into that app's layout.
 - The list adapts to screen real estate. On a large 5K or 6K display, where the main windows likely won't fill the screen, it can be double height with large icons. On a 13 inch laptop screen it needs to be smaller.
 - From the list the user can click to the right app, and can easily see which Super+number combo calls that app up.
 - The list keeps showing the text labels for as long as it can as the entries narrow, rather than giving up on the titles early. To that end the space between entries is small, the icons are a little smaller than they first were, and the text is in a taller, narrower font, like the Iosevka the user's Quickshell bar uses.
@@ -510,3 +526,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - From the new mockups, liked the one with the large digit on the right, except that the digit should fit entirely within the button, and all the inactive buttons should look the same. Asked for the mockup to be updated.
 - Asked for the large-digit design to be built, with the "+1" dropped altogether, the thick bottom edge on the currently highlighted layout's button dropped since the different colour makes it obvious, and the layout button's default background colour, the bar's, and the active button's all configurable in the config file. Asked to see it in a nested instance.
 - Tried the built version in a nested session, said it looks good, and asked for it to be committed and pushed.
+- Set a bigger direction: custco becomes a hybrid with three kinds of workspace. One special workspace behaves like a normal desktop (task bar at the bottom, freely floating windows, sizing shortcuts, new windows on the same screen, no custco-style layouts), as the backwards-compatible home for normal desktop apps. A second kind houses a full screen view into another system, like kagami or a full screen VM. A third kind is automatically managed, like today's layouts, and only admits apps explicitly, starting with terminals and eventually weblet, with each window a single type of thing and no internal sub-navigation. Not fully defined yet. Which of the existing layout intents carry over hasn't been said.
+- Settled some of it. There's a single desktop workspace and many full screen views. Every window that isn't explicitly managed goes to the desktop workspace, Chrome, Slack and Signal included, which changes the rule that each app gets its own layout. Managed apps declare themselves through a protocol, with terminals excepted to start with. Terminals can be on the desktop too, with a different terminal like kitty installed to tell them apart. The task bar is built into custco, and the layout bar goes, with its styling kept for the task bar. Minimize on the desktop is a normal minimize. A full screen view covers everything, with no task bar, but leaves the Quickshell bar and the title bar showing.
+- Left undecided how the managed kind is divided up and navigated: probably a layout per task or workstream, and either one flat Super+Tab list or sub-navigation within the managed view.
+- Tried the hybrid in a nested session and asked for it to be committed and pushed.

@@ -66,7 +66,7 @@ use crate::{
     fullscreen, handles,
     input::TitlebarPress,
     layers::Under,
-    layouts::{LayoutId, Layouts},
+    layouts::Layouts,
     locale1,
     picker::{Picked, Picker},
     screenshot::{Screenshot, ScreenshotPainter, Taken},
@@ -75,7 +75,6 @@ use crate::{
     shell_click::ShellClick,
     super_hover::Zone,
     switcher::{self, Switcher, SwitcherPainter},
-    tear_off::TearOff,
     titlebar::{self, ButtonLook, TitleButton, TitlebarPainter, TITLEBAR_HEIGHT},
 };
 
@@ -122,13 +121,11 @@ pub struct State {
     pub screenshot: Option<Screenshot>,
     /// Where the threads that make PNGs of screenshots say they're done.
     pub screenshots_taken: channel::Sender<Taken>,
-    /// The layouts, and what each one shows of the windows.
+    /// The desktop and the layouts, and what each one shows of the windows.
     pub layouts: Layouts,
     /// The picture of what's being dragged, while a drag and drop that has one is going.
     pub drag_icon: Option<DragIcon>,
-    /// The tab that was last pulled out of a window, until its own window opens.
-    pub tear_off: Option<TearOff>,
-    /// The press on a layout's button in the bar that's still down.
+    /// The press on a window's button in the task bar that's still down.
     pub bar_press: Option<BarPress>,
     /// The list of windows to summon, while Win+S has it up.
     pub summoning: Picker<Window>,
@@ -304,7 +301,6 @@ impl State {
             screenshots_taken,
             layouts: Layouts::new(),
             drag_icon: None,
-            tear_off: None,
             bar_press: None,
             summoning: Picker::default(),
             summon_sender,
@@ -559,9 +555,7 @@ impl State {
         }
         match pressed {
             (window, TitleButton::Close) => self.close_or_dismiss(&window),
-            (window, TitleButton::Minimize) => {
-                self.dismiss(&window);
-            }
+            (window, TitleButton::Minimize) => self.minimize_or_dismiss(&window),
         }
     }
 
@@ -579,8 +573,8 @@ impl State {
         self.set_keyboard_focus(surface, serial);
     }
 
-    /// Brings `window` to the front and focuses it, by bringing up the layout it lives in if
-    /// the current one doesn't show it.
+    /// Brings `window` to the front and focuses it, by bringing up the desktop or the layout
+    /// it lives in if it isn't on screen.
     pub fn show_window(&mut self, window: &Window) {
         self.reveal_window(window);
     }
@@ -771,9 +765,15 @@ impl State {
         }
     }
 
-    /// Opens the config file's terminal.
+    /// Win+Enter: opens a terminal where the user is. On the desktop that's the config
+    /// file's desktop terminal, whose window is the desktop's like any other. Anywhere else
+    /// it's the config file's terminal, the kind that goes in managed layouts.
     pub fn spawn_terminal(&self) {
-        self.spawn_argv(&self.config.terminal);
+        if self.desktop_is_up() {
+            self.spawn_argv(&self.config.desktop_terminal);
+        } else {
+            self.spawn_argv(&self.config.terminal);
+        }
     }
 
     /// Opens the config file's launcher.
@@ -807,26 +807,27 @@ impl State {
         self.spawn(command);
     }
 
-    /// Opens the config file's terminal with a layout of its own, rather than as a sub window
-    /// of the layout that's up.
+    /// Win+Shift+Enter: opens the config file's terminal with a managed layout of its own,
+    /// rather than as a sub window of the layout that's up.
     pub fn spawn_terminal_layout(&mut self) {
         self.layouts.ask_for_own_layout();
-        self.spawn_terminal();
+        self.spawn_argv(&self.config.terminal);
     }
 
-    /// A press on the button of the layout this far along the bar.
-    pub fn press_bar_entry(&mut self, index: usize, with_super: bool) {
-        let entry = self.bar_view().entries.into_iter().nth(index);
+    /// A press on the button of the window this far along the task bar.
+    pub fn press_bar_entry(&mut self, index: usize) {
+        let entries = self.bar_view().map(|view| view.entries);
+        let entry = entries.and_then(|entries| entries.into_iter().nth(index));
         self.bar_press = entry.map(|entry| BarPress {
-            layout: entry.id,
+            window: entry.window,
             start_x: self.pointer_location().x,
             dragging: false,
-            with_super,
         });
     }
 
-    /// Call when the pointer moves. With the button down on a layout's button in the bar,
-    /// going far enough along the bar drags the layout to where the pointer is in the order.
+    /// Call when the pointer moves. With the button down on a window's button in the task
+    /// bar, going far enough along the bar drags the button to where the pointer is in the
+    /// order.
     pub fn bar_pointer_moved(&mut self, location: Point<f64, Logical>) {
         let Some(press) = &mut self.bar_press else {
             return;
@@ -835,23 +836,23 @@ impl State {
             return;
         }
         press.dragging = true;
-        let layout = press.layout;
+        let window = press.window.clone();
         let geometry = self
             .output_at(location)
             .and_then(|output| self.space.output_geometry(output));
-        let Some(geometry) = geometry else {
+        let (Some(geometry), Some(view)) = (geometry, self.bar_view()) else {
             return;
         };
         let x = location.x - f64::from(geometry.loc.x);
-        let index = self.bar_view().index_at(geometry.size, x);
-        self.move_layout(layout, index);
+        let index = view.index_at(geometry.size, x);
+        self.move_task(&window, index);
     }
 
-    /// Call when the button comes back up after a press on the bar. A press that didn't drag
-    /// the layout anywhere was a click on it.
+    /// Call when the button comes back up after a press on the task bar. A press that didn't
+    /// drag the button anywhere was a click on it.
     pub fn release_bar_press(&mut self) {
         if let Some(press) = self.bar_press.take().filter(|press| !press.dragging) {
-            self.click_layout(press.layout, press.with_super);
+            self.click_task(&press.window);
         }
     }
 
@@ -901,15 +902,13 @@ impl State {
     }
 }
 
-/// A press on a layout's button in the bar, until the mouse button comes back up.
+/// A press on a window's button in the task bar, until the mouse button comes back up.
 pub struct BarPress {
-    layout: LayoutId,
+    window: Window,
     /// Where the pointer was along the screens when the button went down.
     start_x: f64,
-    /// Whether the pointer has gone far enough to be dragging the layout along the bar.
+    /// Whether the pointer has gone far enough to be dragging the button along the bar.
     dragging: bool,
-    /// Whether Win was held, which makes a click summon the layout's primary window.
-    with_super: bool,
 }
 
 fn overlap_area(a: Rectangle<i32, Logical>, b: Rectangle<i32, Logical>) -> i32 {

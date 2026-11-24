@@ -35,8 +35,8 @@ const SEND_TIMEOUT: Duration = Duration::from_millis(100);
 /// A window as the list has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
-    /// The number of the layout it lives in, counting from 1. Dialogs and windows shown in
-    /// every layout have none.
+    /// The number that brings up where it lives: 1 for the desktop, and from 2 for the
+    /// layouts. Dialogs and windows shown whatever is up have none.
     pub layout: Option<usize>,
     /// The process that opened it.
     pub pid: Option<i32>,

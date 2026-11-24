@@ -169,8 +169,9 @@ fn screenshot_action(key_state: KeyState, keysym: u32) -> Option<Action> {
     }
 }
 
-/// The layout that a key press asks for, which Win+1 to Win+9 and then Win+0 do, counting
-/// from 0. Win+0 is the tenth, as 0 comes after 9 along the keyboard.
+/// Which of the desktop and the layouts a key press asks for, which Win+1 to Win+9 and then
+/// Win+0 do, counting from 0. Win+1 is the desktop, and Win+0 is the tenth, as 0 comes after
+/// 9 along the keyboard.
 fn layout_key(modifiers: &ModifiersState, keysym: u32) -> Option<usize> {
     if !win_alone(modifiers) {
         return None;
@@ -525,7 +526,7 @@ impl State {
             Some(Action::SearchWindows) => self.open_window_search(),
             Some(Action::OpenLauncher) => self.spawn_launcher(),
             Some(Action::Snap(direction)) => self.snap_focused_window(direction),
-            Some(Action::GoToLayout(layout)) => self.go_to_layout(layout),
+            Some(Action::GoToLayout(number)) => self.go_to_numbered(number),
             Some(Action::CycleLayouts { backwards }) => self.cycle_layouts(backwards),
             Some(Action::CancelLayoutCycle) => self.cancel_layout_cycle(),
             Some(Action::SwitchVt(vt)) => self.backend.change_vt(vt),
@@ -650,12 +651,11 @@ impl State {
                     self.swallowed_buttons.push(button);
                     return;
                 }
-                // So is a press on the bar. What it does waits for the button to come back
-                // up, since it may be the start of dragging a layout along the bar.
+                // So is a press on the task bar. What it does waits for the button to come
+                // back up, since it may be the start of dragging a window's button along it.
                 Some(Under::Bar(part)) => {
                     if let (BTN_LEFT, BarPart::Entry(index)) = (button, part) {
-                        let with_super = self.win_held();
-                        self.press_bar_entry(index, with_super);
+                        self.press_bar_entry(index);
                     }
                     self.swallowed_buttons.push(button);
                     return;
@@ -671,9 +671,7 @@ impl State {
                         (Some(Zone::Button(pressed)), _) => {
                             match pressed {
                                 HoverButton::OnTop => self.toggle_always_on_top(&window),
-                                HoverButton::Remove => {
-                                    self.dismiss(&window);
-                                }
+                                HoverButton::Remove => self.minimize_or_dismiss(&window),
                             }
                             self.swallowed_buttons.push(button);
                             return;

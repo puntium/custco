@@ -1,7 +1,9 @@
-//! Win+S: picking a window to summon into the layout that's up, by typing some of its name.
+//! Win+S: picking a window to summon into the managed layout that's up, by typing some of
+//! its name.
 //!
-//! The list (`crate::picker`) is given every window that lives in a layout and isn't in this
-//! one already, each with the number of the layout it lives in, its app and its title.
+//! The list (`crate::picker`) is given every window that lives in a managed layout and isn't
+//! in this one already, each with the number of the layout it lives in, its app and its
+//! title. On the desktop or in a view there's nothing to summon into, and no list.
 
 use smithay::desktop::Window;
 

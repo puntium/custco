@@ -1,14 +1,27 @@
-//! Layouts, which stand where workspaces do on other desktops.
+//! What the screen can be showing, which stands where workspaces do on other desktops: the
+//! desktop, or one of the layouts.
 //!
-//! A window gets a layout of its own as it opens, which it's the primary window of, unless
-//! it's one of three kinds that join a layout there already is, as a sub window of it. A
-//! terminal opened with Win+Enter joins the layout that's up, and only gets a layout of its
-//! own when it's asked for one with Win+Shift+Enter or there's no layout for it to join. A tab
-//! pulled out of a window (`crate::tear_off`) joins the layout it was pulled out in. And a
-//! window whose app asked for it to join one (`crate::join`) joins the layout of the window
-//! the app named, or with none named, the one a terminal would. Whichever it is, that's the
-//! layout the window lives in. A window can also be summoned into other layouts, as a guest,
-//! to have it side by side with what's there, and it goes on living in its own.
+//! The desktop is the one place that works the way other desktops do. Its windows float
+//! wherever they're put, a new one opens among the rest, and a task bar (`crate::bar`) along
+//! the bottom lists them, minimized ones included. Every window goes there unless it's one of
+//! the kinds below, so any ordinary app finds what it expects. There's always a desktop, and
+//! only the one.
+//!
+//! A layout is a screenful of its own, with no task bar, and there are two kinds.
+//!
+//! A view holds one window that looks into another system, like a remote machine's screen,
+//! which fills all the room the panels leave. A window is a view's when a window rule in the
+//! config file says so, and it gets a view to itself as it opens.
+//!
+//! A managed layout has windows that custco arranges, and takes only the windows that are
+//! meant for it. For now those are terminals, and windows whose apps ask for one to join a
+//! layout (`crate::join`). A terminal opened with Win+Enter joins the managed layout that's
+//! up, as a sub window of it, and gets a layout of its own when it's asked for one with
+//! Win+Shift+Enter or there's no managed layout up for it to join. A window that asked to
+//! join goes in the layout of the window its app named, or with none named, the one a
+//! terminal would, and with no layout to join it goes on the desktop. A window can also be
+//! summoned into other managed layouts, as a guest, to have it side by side with what's
+//! there, and it goes on living in its own.
 //!
 //! Where a layout's windows go isn't the user's to say: `crate::arrange` works it out from
 //! the sizes the windows would like, whenever the layout comes up and whenever what it shows
@@ -17,14 +30,13 @@
 //!
 //! Two kinds of window are outside all this. One that names a parent, as a dialog does, is
 //! shown wherever its parent is. One that's modal with no parent, or that a window rule makes
-//! always on top, like a picture-in-picture window, is shown whatever layout is up. Both are
-//! left where they open.
+//! always on top, like a picture-in-picture window, is shown whatever is up. Both are left
+//! where they open.
 //!
 //! When a layout's primary window closes, the first of its sub windows becomes the primary
 //! one. With none, the layout goes, and its guests go on living where they did.
 //!
-//! The layouts are numbered in the order the bar (`crate::bar`) lists them, which is the order
-//! they were made in until the user drags them into another.
+//! The desktop is numbered 1, and the layouts follow in the order they were made.
 //!
 //! A window that isn't shown right now is out of the `Space`, so it isn't drawn, can't be
 //! clicked and gets no frame callbacks. `Layouts::windows` has every window there is, on
@@ -59,6 +71,33 @@ use crate::{
 /// Which layout, whatever its number is at the moment.
 pub type LayoutId = u64;
 
+/// What the screen can be showing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Workspace {
+    /// The desktop, where windows float and the task bar lists them.
+    #[default]
+    Desktop,
+    Layout(LayoutId),
+}
+
+impl Workspace {
+    fn layout(self) -> Option<LayoutId> {
+        match self {
+            Workspace::Desktop => None,
+            Workspace::Layout(id) => Some(id),
+        }
+    }
+}
+
+/// What kind of layout one is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// Its windows are arranged side by side, and others can join them.
+    Managed,
+    /// Its one window looks into another system, and fills the screen under the panels.
+    View,
+}
+
 /// How long a window takes to fade in as its layout comes up, or out as it goes.
 const FADE: Duration = Duration::from_millis(180);
 
@@ -79,6 +118,7 @@ const GHOSTTY: &str = "com.mitchellh.ghostty";
 
 struct Layout {
     id: LayoutId,
+    kind: Kind,
     primary: Window,
     /// The other windows that live here, in the order they joined: the terminals opened here,
     /// the tabs pulled out of windows here and the windows that asked to join.
@@ -99,12 +139,6 @@ impl Layout {
     fn shows(&self, window: &Window) -> bool {
         self.lives_here(window) || self.guests.contains(window)
     }
-
-    /// Every window it shows: the ones that live here and the ones summoned here.
-    fn shown(&self) -> impl Iterator<Item = &Window> {
-        let lodgers = self.subs.iter().chain(&self.guests);
-        std::iter::once(&self.primary).chain(lodgers)
-    }
 }
 
 /// A layout that shows a window, as the window search (`crate::search`) lists it.
@@ -121,31 +155,29 @@ pub struct Place {
 fn most_recently_up_first<T>(
     layouts: &mut [T],
     id: impl Fn(&T) -> LayoutId,
-    current: Option<LayoutId>,
-    recent: &[LayoutId],
+    current: Workspace,
+    recent: &[Workspace],
 ) {
     layouts.sort_by_key(|layout| {
-        let id = id(layout);
-        if Some(id) == current {
+        let workspace = Workspace::Layout(id(layout));
+        if workspace == current {
             return 0;
         }
-        let rank = recent.iter().position(|other| *other == id);
+        let rank = recent.iter().position(|other| *other == workspace);
         rank.map_or(usize::MAX, |rank| rank + 1)
     });
 }
 
-/// How many layouts have a key: Win+1 to Win+9, and Win+0 for the tenth.
-const NUMBERED: usize = 10;
-
-/// The digit that brings up the layout `index` along the order with Win, if it has one.
-fn digit_of(index: usize) -> Option<usize> {
-    (index < NUMBERED).then_some((index + 1) % 10)
+/// The number of the layout `index` along the order, counting from 1. The desktop is the
+/// first, so the layouts start at 2.
+fn number_of_layout(index: usize) -> usize {
+    index + 2
 }
 
-/// The layout a new window joins as a sub window, or none when it gets one of its own.
-/// `named` is a layout it's known to go with, whatever kind of window it is. Short of that,
-/// `joins` is whether it's a kind that joins a layout, and it joins the one that was up when
-/// its command was started, or the one that's up now.
+/// The layout a new window joins as a sub window, or none when there isn't one for it.
+/// `named` is a managed layout it's known to go with. Short of that, `joins` is whether it
+/// joins whatever managed layout it finds, which is the one that was up when its command was
+/// started, or the one that's up now.
 fn layout_to_join(
     named: Option<LayoutId>,
     joins: bool,
@@ -163,9 +195,11 @@ enum Role {
     New,
     /// Lives in a layout, which puts it in its place.
     Tiled,
+    /// Lives on the desktop, wherever the user has it.
+    Desktop,
     /// Shown wherever its parent is.
     Child,
-    /// Shown whatever layout is up.
+    /// Shown whatever is up.
     Everywhere,
 }
 
@@ -193,12 +227,15 @@ impl Ramp {
 #[derive(Default)]
 struct InLayouts {
     role: Cell<Role>,
-    /// The layout that was up when the command behind the window was started.
-    launched_in: Cell<Option<LayoutId>>,
-    /// The layouts in which the window is always on top.
-    on_top: RefCell<Vec<LayoutId>>,
-    /// Whether it's always on top whatever layout is up.
+    /// What was up when the command behind the window was started.
+    launched_in: Cell<Workspace>,
+    /// Where the window is always on top: the desktop, and whichever layouts.
+    on_top: RefCell<Vec<Workspace>>,
+    /// Whether it's always on top whatever is up.
     on_top_everywhere: Cell<bool>,
+    /// Whether it's minimized, which only a window on the desktop can be: it's off the
+    /// screen, and still on the task bar.
+    minimized: Cell<bool>,
     /// Where the window was when it last went off screen.
     hidden_at: Cell<Option<Point<i32, Logical>>>,
     /// Fading in or out. A window that never has is fully opaque.
@@ -243,10 +280,14 @@ fn start_hidden(window: &Window, location: Point<i32, Logical>) {
 }
 
 /// Whether `window` is always on top with `current` up.
-fn is_on_top_in(window: &Window, current: Option<LayoutId>) -> bool {
+fn is_on_top_in(window: &Window, current: Workspace) -> bool {
     let data = in_layouts(window);
-    data.on_top_everywhere.get()
-        || current.is_some_and(|current| data.on_top.borrow().contains(&current))
+    data.on_top_everywhere.get() || data.on_top.borrow().contains(&current)
+}
+
+/// Whether `window` is minimized.
+pub fn is_minimized(window: &Window) -> bool {
+    in_layouts(window).minimized.get()
 }
 
 /// A window that's fading out where it was, having gone off screen.
@@ -255,15 +296,15 @@ struct Leaving {
     location: Point<i32, Logical>,
 }
 
-/// Super+Tab going through the layouts, while Super is held, which is while the layout
-/// switcher (`crate::layout_switcher`) is up.
+/// Super+Tab going through the desktop and the layouts, while Super is held, which is while
+/// the layout switcher (`crate::layout_switcher`) is up.
 struct Cycle {
-    /// The layouts as they were ordered when it started, most recently used first.
-    order: Vec<LayoutId>,
+    /// The desktop and the layouts as they were ordered when it started, most recently used
+    /// first.
+    order: Vec<Workspace>,
     index: usize,
-    /// The layout that was up when it started, which is the one to go back to if it's called
-    /// off.
-    origin: Option<LayoutId>,
+    /// What was up when it started, which is what to go back to if it's called off.
+    origin: Workspace,
     /// How far along the order the switcher's selection had slid when `index` last changed,
     /// and when that was. It slides on to `index` from there.
     slid_from: f64,
@@ -280,18 +321,23 @@ impl Cycle {
 
 pub struct Layouts {
     next_id: LayoutId,
-    /// The layouts in the order they're numbered and listed in.
+    /// The layouts in the order they're numbered in.
     order: Vec<Layout>,
-    /// The layout that's up, when there are any.
-    current: Option<LayoutId>,
-    /// The layouts that have been up, most recently first.
-    recent: Vec<LayoutId>,
+    /// What's up.
+    current: Workspace,
+    /// What has been up, most recently first.
+    recent: Vec<Workspace>,
     /// Every window, in the order they opened.
     windows: Vec<Window>,
+    /// The windows that live on the desktop, in the order the task bar lists them, which is
+    /// the order they opened in until the user drags them into another.
+    desktop: Vec<Window>,
+    /// The desktop's windows on screen from bottom to top, as they were when it was last up.
+    desktop_stack: Vec<Window>,
     leaving: Vec<Leaving>,
     cycle: Option<Cycle>,
     /// What was up and since when, as a time since boot, oldest first.
-    history: Vec<(Duration, Option<LayoutId>)>,
+    history: Vec<(Duration, Workspace)>,
     /// When Win+Shift+Enter last asked for a terminal with a layout of its own, until one
     /// opens.
     own_layout_asked: Option<Instant>,
@@ -305,12 +351,14 @@ impl Layouts {
         Self {
             next_id: 0,
             order: Vec::new(),
-            current: None,
-            recent: Vec::new(),
+            current: Workspace::Desktop,
+            recent: vec![Workspace::Desktop],
             windows: Vec::new(),
+            desktop: Vec::new(),
+            desktop_stack: Vec::new(),
             leaving: Vec::new(),
             cycle: None,
-            history: vec![(Duration::ZERO, None)],
+            history: vec![(Duration::ZERO, Workspace::Desktop)],
             own_layout_asked: None,
             placed: Vec::new(),
         }
@@ -340,8 +388,20 @@ impl Layouts {
         self.order.iter_mut().find(|layout| layout.id == id)
     }
 
+    /// The layout that's up, when it's one of those and not the desktop.
     fn current_layout(&self) -> Option<&Layout> {
-        self.get(self.current?)
+        self.get(self.current.layout()?)
+    }
+
+    /// Whether `workspace` is still there to bring up, which the desktop always is.
+    fn has(&self, workspace: Workspace) -> bool {
+        workspace.layout().is_none_or(|id| self.get(id).is_some())
+    }
+
+    /// The layout `id`, if it's a managed one, which is the kind a window can join.
+    fn managed(&self, id: LayoutId) -> Option<LayoutId> {
+        let layout = self.get(id).filter(|layout| layout.kind == Kind::Managed);
+        layout.map(|layout| layout.id)
     }
 
     /// The layout `window` lives in.
@@ -350,28 +410,28 @@ impl Layouts {
         home.map(|layout| layout.id)
     }
 
-    fn touch(&mut self, layout: LayoutId) {
-        self.recent.retain(|other| *other != layout);
-        self.recent.insert(0, layout);
+    fn touch(&mut self, workspace: Workspace) {
+        self.recent.retain(|other| *other != workspace);
+        self.recent.insert(0, workspace);
     }
 
     /// What was up at `when`, a time since boot.
-    fn up_at(&self, when: Duration) -> Option<LayoutId> {
+    fn up_at(&self, when: Duration) -> Workspace {
         let later = self.history.partition_point(|(since, _)| *since <= when);
         self.history[later.saturating_sub(1)].1
     }
 
-    /// Puts the layout `id` at `index` in the order, which renumbers the ones it passes.
-    fn move_to(&mut self, id: LayoutId, index: usize) -> bool {
-        let Some(from) = self.order.iter().position(|layout| layout.id == id) else {
+    /// Puts `window` at `index` along the task bar, which moves along the ones it passes.
+    fn move_on_desktop(&mut self, window: &Window, index: usize) -> bool {
+        let Some(from) = self.desktop.iter().position(|other| other == window) else {
             return false;
         };
-        let index = index.min(self.order.len() - 1);
+        let index = index.min(self.desktop.len() - 1);
         if from == index {
             return false;
         }
-        let layout = self.order.remove(from);
-        self.order.insert(index, layout);
+        let window = self.desktop.remove(from);
+        self.desktop.insert(index, window);
         true
     }
 }
@@ -381,17 +441,17 @@ impl State {
     /// to. `first` is whether it's that client's first window. It isn't shown anywhere until
     /// `admit_window` has seen what it is.
     pub fn track_window(&mut self, window: &Window, pid: Option<i32>, first: bool) {
-        let launched_in = self.launch_layout(pid, first);
+        let launched_in = self.launched_in(pid, first);
         in_layouts(window).launched_in.set(launched_in);
         self.layouts.windows.push(window.clone());
     }
 
-    /// The layout that was up when the command behind a new window was started, so that a
-    /// terminal that's slow to start joins the layout it was asked for in, wherever the user
-    /// has gone since. A client that has had a window before is opening this one because of
-    /// something that happened just now, and so is a process that has been running a long
-    /// while, and for those it's the layout that's up.
-    fn launch_layout(&self, pid: Option<i32>, first: bool) -> Option<LayoutId> {
+    /// What was up when the command behind a new window was started, so that a terminal
+    /// that's slow to start joins the layout it was asked for in, wherever the user has gone
+    /// since. A client that has had a window before is opening this one because of something
+    /// that happened just now, and so is a process that has been running a long while, and
+    /// for those it's whatever is up.
+    fn launched_in(&self, pid: Option<i32>, first: bool) -> Workspace {
         let current = self.layouts.current;
         if !first {
             return current;
@@ -402,12 +462,12 @@ impl State {
         if launch::since_boot().saturating_sub(started) > SLOWEST_LAUNCH {
             return current;
         }
-        self.layouts.up_at(started).or(current)
+        self.layouts.up_at(started)
     }
 
     /// Call when a new window's client first commits, which is when it has said what the
-    /// window is and before it's told what size to be. This decides how the window stands
-    /// with the layouts, and shows it if it belongs on screen.
+    /// window is and before it's told what size to be. This decides where the window lives,
+    /// and shows it if it belongs on screen.
     pub fn admit_window(&mut self, window: &Window) {
         let data = in_layouts(window);
         if data.role.get() != Role::New {
@@ -418,42 +478,44 @@ impl State {
             self.open_floating(window);
             return;
         }
-        let on_top = self.window_properties_of(window).always_on_top;
+        let properties = self.window_properties_of(window);
+        let on_top = properties.always_on_top;
         if on_top || dialogs::is_modal(window) {
             data.role.set(Role::Everywhere);
             data.on_top_everywhere.set(on_top);
             self.open_floating(window);
             return;
         }
-
-        data.role.set(Role::Tiled);
-        // The layout it was pulled out in may have gone since, if the tab was its window's
-        // last and took the window with it.
-        let torn_off_from = self.torn_off_from(window);
-        let is_there = |id: &LayoutId| self.layouts.get(*id).is_some();
-        let torn_off_from = torn_off_from.filter(is_there);
-        if let Some(layout) = torn_off_from {
-            tracing::info!(
-                layout,
-                "the tab's window joins the layout it was pulled out in"
-            );
+        if properties.full_screen_view {
+            data.role.set(Role::Tiled);
+            self.open_layout(window, Kind::View);
+            return;
         }
+
+        // Only what's meant for a managed layout goes in one: a terminal, or a window whose
+        // app asked for it to join one.
         let asked = self.asked_to_join(window);
+        let is_terminal = self.is_terminal(window);
+        if asked.is_none() && !is_terminal {
+            self.open_on_desktop(window);
+            return;
+        }
+        // The layout it's to join may have gone since, or be a view, which has the one window.
+        let managed = |id: LayoutId| self.layouts.managed(id);
         let beside = match asked {
-            Some(Joining::Beside(layout)) => Some(layout),
+            Some(Joining::Beside(layout)) => managed(layout),
             Some(Joining::Wherever) | None => None,
         };
-        let named = torn_off_from.or(beside);
-        let launched_in = data.launched_in.get().filter(is_there);
-        let joins = named.is_none()
-            && (asked.is_some()
-                || (self.is_terminal(window) && !self.layouts.take_own_layout_ask()));
-        match layout_to_join(named, joins, launched_in, self.layouts.current) {
+        let launched_in = data.launched_in.get().layout().and_then(managed);
+        let current = self.layouts.current.layout().and_then(managed);
+        let joins = beside.is_none() && (asked.is_some() || !self.layouts.take_own_layout_ask());
+        match layout_to_join(beside, joins, launched_in, current) {
             Some(host) => {
+                data.role.set(Role::Tiled);
                 if let Some(layout) = self.layouts.get_mut(host) {
                     layout.subs.push(window.clone());
                 }
-                if self.layouts.current == Some(host) {
+                if self.layouts.current == Workspace::Layout(host) {
                     self.sync_screen(None);
                     self.focus_window(window, SERIAL_COUNTER.next_serial());
                 } else {
@@ -461,23 +523,70 @@ impl State {
                     self.queue_redraw();
                 }
             }
-            None => {
-                let id = self.layouts.next_id;
-                self.layouts.next_id += 1;
-                let output = self.output_at(self.pointer_location()).cloned();
-                self.layouts.order.push(Layout {
-                    id,
-                    primary: window.clone(),
-                    subs: Vec::new(),
-                    guests: Vec::new(),
-                    stack: Vec::new(),
-                    output,
-                });
-                self.layouts.cycle = None;
-                self.show_layout(Some(id), true);
-                self.layouts.touch(id);
+            None if is_terminal => {
+                data.role.set(Role::Tiled);
+                self.open_layout(window, Kind::Managed);
             }
+            // It asked to join a layout, and there's none for it to join.
+            None => self.open_on_desktop(window),
         }
+    }
+
+    /// Makes a layout for `window` to be the primary window of, and brings it up.
+    fn open_layout(&mut self, window: &Window, kind: Kind) {
+        let id = self.layouts.next_id;
+        self.layouts.next_id += 1;
+        let output = self.output_at(self.pointer_location()).cloned();
+        self.layouts.order.push(Layout {
+            id,
+            kind,
+            primary: window.clone(),
+            subs: Vec::new(),
+            guests: Vec::new(),
+            stack: Vec::new(),
+            output,
+        });
+        self.layouts.cycle = None;
+        self.show_workspace(Workspace::Layout(id), true);
+        self.layouts.touch(Workspace::Layout(id));
+    }
+
+    /// Has a new window live on the desktop, at whatever size its client picks. With the
+    /// desktop up it opens there and then. With a layout up it waits until it has something
+    /// to show, which is when `window_appeared` brings the desktop up for it.
+    fn open_on_desktop(&mut self, window: &Window) {
+        in_layouts(window).role.set(Role::Desktop);
+        self.layouts.desktop.push(window.clone());
+        self.open_floating(window);
+    }
+
+    /// Call when a window first has something drawn, after the window rules have had their
+    /// say on it. A new window of the desktop's that opened with a layout up brings the
+    /// desktop up now, as a new window in a layout brings that layout up.
+    pub fn window_appeared(&mut self, window: &Window) {
+        let waiting = role(window) == Role::Desktop && !is_minimized(window);
+        if waiting && !self.is_on_screen(window) {
+            self.reveal_window(window);
+        }
+    }
+
+    /// Has `window` be a full screen view, with a layout to itself, as a window rule asks. One
+    /// that was the desktop's or in another layout by then, because it took its title late,
+    /// gives that up.
+    pub fn show_as_view(&mut self, window: &Window) {
+        let home = self.layouts.home_of(window);
+        let home = home.and_then(|id| self.layouts.get(id));
+        if home.is_some_and(|layout| layout.kind == Kind::View) {
+            return;
+        }
+        let data = in_layouts(window);
+        if !matches!(data.role.get(), Role::Tiled | Role::Desktop) {
+            return;
+        }
+        data.role.set(Role::Tiled);
+        data.minimized.set(false);
+        self.evict(window);
+        self.open_layout(window, Kind::View);
     }
 
     /// Shows a new window that no layout puts in its place, if it belongs on screen now.
@@ -506,7 +615,9 @@ impl State {
         })
     }
 
-    /// Whether `window` is a terminal: Ghostty, or whatever the config file's `terminal` runs.
+    /// Whether `window` is a terminal of the kind that goes in managed layouts: Ghostty, or
+    /// whatever the config file's `terminal` runs. The desktop's terminal is another program,
+    /// and its windows are the desktop's like any other app's.
     fn is_terminal(&self, window: &Window) -> bool {
         let (_, app_id) = titlebar::toplevel_names(window);
         if app_id.as_deref() == Some(GHOSTTY) {
@@ -558,6 +669,12 @@ impl State {
                 Role::Tiled => {
                     let current = self.layouts.current_layout();
                     return current.is_some_and(|layout| layout.shows(&window));
+                }
+                // The window switcher has a minimized window on screen while it's the one
+                // chosen, to look at.
+                Role::Desktop => {
+                    let shown = !is_minimized(&window) || self.switcher_has_chosen(&window);
+                    return self.layouts.current == Workspace::Desktop && shown;
                 }
                 Role::Child => match self.parent_of(&window) {
                     Some(parent) => window = parent,
@@ -613,9 +730,13 @@ impl State {
     /// be stacked from the bottom if they overlapped.
     fn arrangement_of(&self, layout: &Layout) -> Vec<(Window, Rectangle<i32, Logical>)> {
         let output = self.output_of(layout);
-        let area = output.map_or_else(Rectangle::default, |output| self.usable_area(output));
+        let area = output.map_or_else(Rectangle::default, |o| self.area_under_panels(o));
         if area.size.is_empty() {
             return Vec::new();
+        }
+        // A view's window has all of it, with no margin round it.
+        if layout.kind == Kind::View {
+            return vec![(layout.primary.clone(), area)];
         }
         let margin = self.config.window_margin;
         let room = inset_for_moves(area, margin);
@@ -689,11 +810,16 @@ impl State {
         // screen it was last on as its bounds, and some clients, GTK's among them, won't be
         // made bigger than their bounds.
         let layout = self.layouts.current_layout();
+        let is_view = layout.is_some_and(|layout| layout.kind == Kind::View);
         let area = layout
             .and_then(|layout| self.output_of(layout))
-            .map_or_else(Rectangle::default, |output| self.usable_area(output));
+            .map_or_else(Rectangle::default, |o| self.area_under_panels(o));
         for (window, target) in placements {
-            self.set_bounds(&window, area);
+            if is_view {
+                self.set_bounds_to_all_of(&window, area);
+            } else {
+                self.set_bounds(&window, area);
+            }
             let on_screen = self.is_on_screen(&window);
             // A fullscreen window is fullscreen whatever the layout, on the screen it was on.
             if fullscreen::is_fullscreen(&window) {
@@ -717,7 +843,7 @@ impl State {
 
         // The windows that no layout places come back where they were.
         for window in &all {
-            let floats = matches!(role(window), Role::Child | Role::Everywhere);
+            let floats = matches!(role(window), Role::Child | Role::Everywhere | Role::Desktop);
             if !floats || self.is_on_screen(window) || !self.belongs_on_screen(window) {
                 continue;
             }
@@ -758,12 +884,15 @@ impl State {
 
     /// Takes whatever is up down and brings `target` up. Returns whether it did, which it
     /// doesn't in the middle of a drag unless it's made to with `force`.
-    fn show_layout(&mut self, target: Option<LayoutId>, force: bool) -> bool {
+    fn show_workspace(&mut self, target: Workspace, force: bool) -> bool {
         if !self.bring_up(target, force) {
             return false;
         }
         // Whatever the window switcher was showing, this is what's up now.
-        self.drop_switch();
+        if self.switcher.is_some() {
+            self.drop_switch();
+            self.sync_minimized();
+        }
         self.focus_topmost_window(SERIAL_COUNTER.next_serial());
         self.refresh_pointer_focus();
         true
@@ -772,7 +901,7 @@ impl State {
     /// Has the screen show `target` in place of whatever is up, without focusing anything.
     /// Returns whether it did, which it doesn't in the middle of a drag unless it's made to
     /// with `force`.
-    fn bring_up(&mut self, target: Option<LayoutId>, force: bool) -> bool {
+    fn bring_up(&mut self, target: Workspace, force: bool) -> bool {
         if target == self.layouts.current {
             return false;
         }
@@ -782,85 +911,133 @@ impl State {
         }
 
         let stack: Vec<Window> = self.space.elements().cloned().collect();
-        if let Some(from) = self.layouts.current {
-            if let Some(layout) = self.layouts.get_mut(from) {
-                layout.stack = stack;
+        match self.layouts.current {
+            Workspace::Desktop => self.layouts.desktop_stack = stack,
+            Workspace::Layout(from) => {
+                if let Some(layout) = self.layouts.get_mut(from) {
+                    layout.stack = stack;
+                }
             }
         }
         self.layouts.current = target;
         self.layouts.history.push((launch::since_boot(), target));
 
-        let had = self.layouts.current_layout().map(|l| l.stack.clone());
-        self.sync_screen(Some(had.unwrap_or_default()));
+        let had = match target {
+            Workspace::Desktop => self.layouts.desktop_stack.clone(),
+            Workspace::Layout(id) => {
+                let layout = self.layouts.get(id);
+                layout.map_or_else(Vec::new, |layout| layout.stack.clone())
+            }
+        };
+        self.sync_screen(Some(had));
+        // The task bar comes up with the desktop, which leaves less room for the windows
+        // that are on screen whatever is up.
+        if target == Workspace::Desktop {
+            let staying: Vec<Window> = self.space.elements().cloned().collect();
+            for window in &staying {
+                if matches!(role(window), Role::Child | Role::Everywhere) {
+                    self.fit_window(window);
+                }
+            }
+        }
         true
     }
 
-    /// The layout that's up.
-    pub fn layout_up(&self) -> Option<LayoutId> {
+    /// Puts on screen the minimized window that the window switcher has chosen, to look at,
+    /// and takes off the one it had chosen before. Call when what it has chosen may have
+    /// changed without anything else being brought up.
+    pub fn sync_minimized(&mut self) {
+        if self.layouts.current == Workspace::Desktop {
+            self.sync_screen(None);
+        }
+    }
+
+    /// What's up.
+    pub fn workspace_up(&self) -> Workspace {
         self.layouts.current
     }
 
-    /// The layout `window` lives in, or for a dialog, the one its parent does.
-    pub fn home_layout_of(&self, window: &Window) -> Option<LayoutId> {
-        self.layouts.home_of(&self.root_of(window))
+    /// Whether the desktop is what's up, and so whether its task bar is on screen.
+    pub fn desktop_is_up(&self) -> bool {
+        self.layouts.current == Workspace::Desktop
+    }
+
+    /// Where `window` lives: on the desktop or in a layout. A dialog goes by the window it
+    /// belongs to. A window that's shown whatever is up lives nowhere.
+    pub fn home_of_window(&self, window: &Window) -> Option<Workspace> {
+        let root = self.root_of(window);
+        match role(&root) {
+            Role::Desktop => Some(Workspace::Desktop),
+            Role::Tiled => self.layouts.home_of(&root).map(Workspace::Layout),
+            Role::New | Role::Child | Role::Everywhere => None,
+        }
     }
 
     /// Has the screen show `target` for the window switcher (`crate::switcher`) to show a
-    /// window in, or with none, no layout at all. Nothing is focused, and the layout doesn't
-    /// count as used until `settle_on_layout` says so. Returns whether the screen changed.
-    pub fn preview_layout(&mut self, target: Option<LayoutId>) -> bool {
-        if target.is_some_and(|id| self.layouts.get(id).is_none()) {
+    /// window in. Nothing is focused, and it doesn't count as used until
+    /// `settle_on_workspace` says so. Returns whether something else came up.
+    pub fn preview_workspace(&mut self, target: Workspace) -> bool {
+        if !self.layouts.has(target) {
             return false;
         }
         let changed = self.bring_up(target, false);
         if changed {
             self.refresh_pointer_focus();
+        } else {
+            self.sync_minimized();
         }
         changed
     }
 
-    /// Counts the layout that's up as the one in use, after `preview_layout` brought it up.
-    pub fn settle_on_layout(&mut self) {
-        if let Some(current) = self.layouts.current {
-            self.layouts.touch(current);
-        }
+    /// Counts what's up as what's in use, after `preview_workspace` brought it up.
+    pub fn settle_on_workspace(&mut self) {
+        self.layouts.touch(self.layouts.current);
     }
 
-    /// Brings the layout `id` up, as the one in use from now on.
-    fn go_to(&mut self, id: LayoutId) {
-        if self.layouts.get(id).is_none() {
+    /// Brings `workspace` up, as what's in use from now on.
+    fn go_to(&mut self, workspace: Workspace) {
+        if !self.layouts.has(workspace) {
             return;
         }
         self.layouts.cycle = None;
-        if self.show_layout(Some(id), false) {
-            self.layouts.touch(id);
+        if self.show_workspace(workspace, false) {
+            self.layouts.touch(workspace);
         }
     }
 
-    /// Super+1 and so on: brings up the layout with that number, counting from 0, if there
-    /// is one.
-    pub fn go_to_layout(&mut self, index: usize) {
-        if let Some(id) = self.layouts.order.get(index).map(|layout| layout.id) {
-            self.go_to(id);
+    /// Super+1 and so on: brings up whatever has that number, counting from 0, if anything
+    /// has. The desktop is the first, and the layouts follow in the order they were made.
+    pub fn go_to_numbered(&mut self, index: usize) {
+        let workspace = match index.checked_sub(1) {
+            None => Some(Workspace::Desktop),
+            Some(index) => {
+                let layout = self.layouts.order.get(index);
+                layout.map(|layout| Workspace::Layout(layout.id))
+            }
+        };
+        if let Some(workspace) = workspace {
+            self.go_to(workspace);
         }
     }
 
-    /// Super+Tab: brings up the layout that was up before this one, and with Super still held,
-    /// the one before that, and so on round. Shift goes the other way.
+    /// Super+Tab: brings up what was up before this, and with Super still held, what was up
+    /// before that, and so on round the desktop and the layouts. Shift goes the other way.
     pub fn cycle_layouts(&mut self, backwards: bool) {
         if self.layouts.cycle.is_none() {
             let mut order = self.layouts.recent.clone();
-            // Every layout has been up, since each comes up as it's made, but in case.
-            for layout in &self.layouts.order {
-                if !order.contains(&layout.id) {
-                    order.push(layout.id);
+            // Everything has been up, since each layout comes up as it's made, but in case.
+            let layouts = self.layouts.order.iter();
+            let layouts = layouts.map(|layout| Workspace::Layout(layout.id));
+            for workspace in std::iter::once(Workspace::Desktop).chain(layouts) {
+                if !order.contains(&workspace) {
+                    order.push(workspace);
                 }
             }
             if order.len() < 2 {
                 return;
             }
             let current = self.layouts.current;
-            let index = order.iter().position(|id| Some(*id) == current);
+            let index = order.iter().position(|other| *other == current);
             let index = index.unwrap_or(0);
             self.layouts.cycle = Some(Cycle {
                 order,
@@ -879,7 +1056,7 @@ impl State {
         let step = if backwards { -1 } else { 1 };
         let index = (cycle.index as isize + step).rem_euclid(len) as usize;
         let target = cycle.order[index];
-        if self.show_layout(Some(target), false) {
+        if self.show_workspace(target, false) {
             if let Some(cycle) = &mut self.layouts.cycle {
                 cycle.index = index;
                 cycle.slid_from = slid;
@@ -895,38 +1072,34 @@ impl State {
         self.layouts.cycle.is_some()
     }
 
-    /// Letting go of Super: the layout that Super+Tab got to is the one in use now.
+    /// Letting go of Super: what Super+Tab got to is what's in use now.
     pub fn finish_layout_cycle(&mut self) {
         if self.layouts.cycle.take().is_none() {
             return;
         }
-        if let Some(current) = self.layouts.current {
-            self.layouts.touch(current);
-        }
+        self.layouts.touch(self.layouts.current);
         // The switcher has gone from over the pointer.
         self.refresh_pointer_focus();
         self.queue_redraw();
     }
 
-    /// Escape while Super+Tab is going through the layouts: goes back to the layout that was
-    /// up when it started.
+    /// Escape while Super+Tab is going through the layouts: goes back to what was up when it
+    /// started.
     pub fn cancel_layout_cycle(&mut self) {
         let Some(cycle) = self.layouts.cycle.take() else {
             return;
         };
-        if let Some(origin) = cycle.origin.filter(|id| self.layouts.get(*id).is_some()) {
-            self.show_layout(Some(origin), false);
+        if self.layouts.has(cycle.origin) {
+            self.show_workspace(cycle.origin, false);
         }
-        if let Some(current) = self.layouts.current {
-            self.layouts.touch(current);
-        }
+        self.layouts.touch(self.layouts.current);
         self.refresh_pointer_focus();
         self.queue_redraw();
     }
 
-    /// A click on the layout switcher: on a layout's card, that layout is the one in use
-    /// now, as letting go of Super with it chosen would make it. Anywhere else on the
-    /// switcher it does nothing.
+    /// A click on the layout switcher: on a card, what the card is for is what's in use now,
+    /// as letting go of Super with it chosen would make it. Anywhere else on the switcher it
+    /// does nothing.
     pub fn click_layout_switcher(&mut self, part: layout_switcher::Part) {
         let layout_switcher::Part::Card(index) = part else {
             return;
@@ -935,7 +1108,7 @@ impl State {
         let Some(target) = cycle.and_then(|cycle| cycle.order.get(index).copied()) else {
             return;
         };
-        self.show_layout(Some(target), false);
+        self.show_workspace(target, false);
         self.finish_layout_cycle();
     }
 
@@ -949,18 +1122,21 @@ impl State {
         layout_switcher::part_at(geometry.size, cycle.order.len(), position, pos)
     }
 
-    /// What the layout switcher shows at `now`, while Super+Tab is going through the layouts:
-    /// each one with where it puts its windows.
+    /// What the layout switcher shows at `now`, while Super+Tab is going through the desktop
+    /// and the layouts: each one with where its windows are.
     pub fn layout_switcher_view(&self, now: Instant) -> Option<LayoutSwitcherView> {
         let cycle = self.layouts.cycle.as_ref()?;
-        let card = |id: &LayoutId| {
-            let layout = self.layouts.get(*id)?;
+        let card = |workspace: &Workspace| {
+            let Workspace::Layout(id) = *workspace else {
+                return self.desktop_card();
+            };
+            let layout = self.layouts.get(id)?;
             let screen = self.space.output_geometry(self.output_of(layout)?)?;
             let properties = self.window_properties_of(&layout.primary);
             let title = titlebar::toplevel_names(&layout.primary).0;
             Some(Card {
-                id: layout.id,
-                window: layout.primary.clone(),
+                workspace: *workspace,
+                window: Some(layout.primary.clone()),
                 title: properties.title_in_layout_list(&title),
                 name: properties.layout_name,
                 screen,
@@ -974,11 +1150,58 @@ impl State {
         })
     }
 
-    /// Takes `window` out of every layout. One it was the primary window of gets the first of
-    /// its sub windows as its primary instead, and with none, goes. If that was the layout
-    /// that's up, the one that was up before it comes up.
+    /// The desktop's card in the layout switcher, with its windows where they are, or were
+    /// when it was last up.
+    fn desktop_card(&self) -> Option<Card> {
+        let screen = self
+            .space
+            .output_geometry(self.output_at(self.pointer_location())?)?;
+        let title = match self.layouts.desktop.len() {
+            0 => "No windows".to_owned(),
+            1 => "1 window".to_owned(),
+            count => format!("{count} windows"),
+        };
+        Some(Card {
+            workspace: Workspace::Desktop,
+            window: None,
+            title,
+            name: Some("Desktop".to_owned()),
+            screen,
+            windows: self.desktop_frames(),
+        })
+    }
+
+    /// The desktop's windows that aren't minimized, from bottom to top, each with where it
+    /// is, or was when the desktop was last up, title bar included.
+    fn desktop_frames(&self) -> Vec<(Window, Rectangle<i32, Logical>)> {
+        let stack: Vec<Window> = if self.desktop_is_up() {
+            self.space.elements().cloned().collect()
+        } else {
+            self.layouts.desktop_stack.clone()
+        };
+        let frame = |window: &Window| {
+            let on_screen = self.space.element_location(window);
+            let location = on_screen.or_else(|| in_layouts(window).hidden_at.get())?;
+            let size = window.geometry().size;
+            let titlebar = titlebar::height(window);
+            let frame = Rectangle::new(
+                location - Point::from((0, titlebar)),
+                (size.w, size.h + titlebar).into(),
+            );
+            Some((window.clone(), frame))
+        };
+        let windows = stack.iter();
+        let windows = windows.filter(|w| role(w) == Role::Desktop && !is_minimized(w));
+        windows.filter_map(frame).collect()
+    }
+
+    /// Takes `window` out of the desktop and every layout. A layout it was the primary window
+    /// of gets the first of its sub windows as its primary instead, and with none, goes. If
+    /// that was the layout that's up, what was up before it comes up.
     fn evict(&mut self, window: &Window) {
         let layouts = &mut self.layouts;
+        layouts.desktop.retain(|other| other != window);
+        layouts.desktop_stack.retain(|other| other != window);
         let mut gone = Vec::new();
         for layout in &mut layouts.order {
             layout.subs.retain(|other| other != window);
@@ -992,22 +1215,18 @@ impl State {
                 }
             }
         }
+        let is_gone =
+            |workspace: &Workspace| workspace.layout().is_some_and(|id| gone.contains(&id));
         if !gone.is_empty() {
             layouts.order.retain(|layout| !gone.contains(&layout.id));
-            layouts.recent.retain(|id| !gone.contains(id));
+            layouts.recent.retain(|workspace| !is_gone(workspace));
             layouts.cycle = None;
         }
-        let current_gone = layouts.current.is_some_and(|id| gone.contains(&id));
-        if current_gone {
-            layouts.current = None;
-            layouts.history.push((launch::since_boot(), None));
-            let recent = layouts.recent.first().copied();
-            let next = recent.or_else(|| layouts.order.last().map(|layout| layout.id));
-            if let Some(next) = next {
-                self.show_layout(Some(next), true);
-                self.layouts.touch(next);
-                return;
-            }
+        if is_gone(&layouts.current) {
+            let next = layouts.recent.first().copied().unwrap_or_default();
+            self.show_workspace(next, true);
+            self.layouts.touch(next);
+            return;
         }
         self.sync_screen(None);
     }
@@ -1019,13 +1238,15 @@ impl State {
         self.evict(window);
     }
 
-    /// Has `window` shown whatever layout is up and always on top, as a window rule asks. One
-    /// that had a layout of its own by then, because it took its title late, gives it up.
+    /// Has `window` shown whatever is up and always on top, as a window rule asks. One that
+    /// was the desktop's or had a layout by then, because it took its title late, gives that
+    /// up.
     pub fn show_everywhere_on_top(&mut self, window: &Window) {
         let data = in_layouts(window);
         data.on_top_everywhere.set(true);
-        if data.role.get() == Role::Tiled {
+        if matches!(data.role.get(), Role::Tiled | Role::Desktop) {
             data.role.set(Role::Everywhere);
+            data.minimized.set(false);
             self.evict(window);
         }
         if self.is_on_screen(window) {
@@ -1033,26 +1254,22 @@ impl State {
         }
     }
 
-    /// Makes `window` always on top in the current layout if it isn't there, and not if it
-    /// is. The other layouts keep it as they have it.
+    /// Makes `window` always on top where it is now, on the desktop or in the layout that's
+    /// up, if it isn't there, and not if it is. Everywhere else keeps it as it has it.
     pub fn toggle_always_on_top(&mut self, window: &Window) {
         let data = in_layouts(window);
-        match self
-            .layouts
-            .current
-            .filter(|_| role(window) != Role::Everywhere)
-        {
-            Some(current) => {
-                let mut on_top = data.on_top.borrow_mut();
-                if on_top.contains(&current) {
-                    on_top.retain(|id| *id != current);
-                } else {
-                    on_top.push(current);
-                }
+        let current = self.layouts.current;
+        if role(window) == Role::Everywhere {
+            data.on_top_everywhere.set(!data.on_top_everywhere.get());
+        } else {
+            let mut on_top = data.on_top.borrow_mut();
+            if on_top.contains(&current) {
+                on_top.retain(|other| *other != current);
+            } else {
+                on_top.push(current);
             }
-            None => data.on_top_everywhere.set(!data.on_top_everywhere.get()),
         }
-        let on_top = is_on_top_in(window, self.layouts.current);
+        let on_top = is_on_top_in(window, current);
         self.set_always_on_top(window, on_top);
     }
 
@@ -1097,17 +1314,46 @@ impl State {
     }
 
     /// Brings `window` to the front, wherever it is: straight away if it's on screen, and
-    /// otherwise by bringing up the layout it lives in, or for a dialog, the one its parent
-    /// does.
+    /// otherwise by bringing up the desktop or the layout it lives in, or for a dialog, where
+    /// its parent does. A minimized window comes back.
     pub fn reveal_window(&mut self, window: &Window) {
+        let root = self.root_of(window);
+        // Whether or not the window switcher had it on screen to look at.
+        in_layouts(&root).minimized.set(false);
         if !self.is_on_screen(window) {
-            let root = self.root_of(window);
-            if let Some(home) = self.layouts.home_of(&root) {
-                self.go_to(home);
+            match self.home_of_window(&root) {
+                Some(Workspace::Desktop) => {
+                    self.go_to(Workspace::Desktop);
+                    // For when the desktop was up already.
+                    self.sync_minimized();
+                }
+                Some(home) => self.go_to(home),
+                None => {}
             }
         }
         if self.is_on_screen(window) {
             self.focus_window(window, SERIAL_COUNTER.next_serial());
+        }
+    }
+
+    /// Minimizes `window`, if it's one of the desktop's: it goes off the screen, with its
+    /// dialogs, and stays on the task bar, which brings it back. Returns whether it did.
+    pub fn minimize(&mut self, window: &Window) -> bool {
+        if role(window) != Role::Desktop || is_minimized(window) {
+            return false;
+        }
+        in_layouts(window).minimized.set(true);
+        self.sync_minimized();
+        self.focus_topmost_window(SERIAL_COUNTER.next_serial());
+        true
+    }
+
+    /// What minimizing a window does: one of the desktop's is minimized, and one that's a
+    /// guest in the layout that's up goes back to its own. A window in the layout it lives in
+    /// stays.
+    pub fn minimize_or_dismiss(&mut self, window: &Window) {
+        if !self.minimize(window) {
+            self.dismiss(window);
         }
     }
 
@@ -1118,7 +1364,7 @@ impl State {
             .filter(|(_, layout)| layout.shows(window))
             .map(|(index, layout)| Place {
                 layout: layout.id,
-                number: index + 1,
+                number: number_of_layout(index),
                 host: (!layout.lives_here(window)).then(|| layout.primary.clone()),
             })
             .collect();
@@ -1136,7 +1382,7 @@ impl State {
     }
 
     /// Every window that has got as far as being shown somewhere, in the order they opened,
-    /// whether the layout that's up shows it or not.
+    /// whether it's on screen now or not.
     pub fn known_windows(&self) -> impl Iterator<Item = &Window> {
         let windows = self.layouts.windows.iter();
         windows.filter(|window| window.alive() && role(window) != Role::New)
@@ -1149,7 +1395,7 @@ impl State {
         let layout = layout.and_then(|id| self.layouts.get(id));
         match layout.filter(|layout| layout.shows(window)).map(|l| l.id) {
             Some(id) => {
-                self.go_to(id);
+                self.go_to(Workspace::Layout(id));
                 if self.is_on_screen(window) {
                     self.focus_window(window, SERIAL_COUNTER.next_serial());
                 }
@@ -1158,24 +1404,30 @@ impl State {
         }
     }
 
-    /// Whether `window` could be summoned into the layout that's up: it lives in a layout,
-    /// and this one doesn't show it already.
+    /// Whether `window` could be summoned into the layout that's up: both are managed, and
+    /// this layout doesn't show the window already. A view keeps to its one window, and so
+    /// does that window to its view.
     pub fn can_summon(&self, window: &Window) -> bool {
-        let current = self.layouts.current_layout();
+        let managed = |layout: &&Layout| layout.kind == Kind::Managed;
+        let home = self.layouts.home_of(window);
+        let home = home.and_then(|id| self.layouts.get(id));
+        let current = self.layouts.current_layout().filter(managed);
         role(window) == Role::Tiled
             && window.alive()
+            && home.filter(managed).is_some()
             && current.is_some_and(|layout| !layout.shows(window))
     }
 
     /// Has the layout that's up show `window` as well, beside what it has, and focuses it. It
-    /// goes on living in its own layout. With no layout up, its own comes up instead.
+    /// goes on living in its own layout. When it can't be summoned here, it's brought to the
+    /// front where it lives instead.
     pub fn summon(&mut self, window: &Window) {
         if !self.can_summon(window) {
             self.reveal_window(window);
             return;
         }
-        let current = self.layouts.current.and_then(|id| self.layouts.get_mut(id));
-        if let Some(layout) = current {
+        let current = self.layouts.current.layout();
+        if let Some(layout) = current.and_then(|id| self.layouts.get_mut(id)) {
             layout.guests.push(window.clone());
         }
         self.sync_screen(None);
@@ -1185,7 +1437,8 @@ impl State {
     /// Sends `window` back from the layout that's up, if it's only a guest there. Returns
     /// whether it was. A window in the layout it lives in stays.
     pub fn dismiss(&mut self, window: &Window) -> bool {
-        let current = self.layouts.current.and_then(|id| self.layouts.get_mut(id));
+        let current = self.layouts.current.layout();
+        let current = current.and_then(|id| self.layouts.get_mut(id));
         let Some(layout) = current.filter(|layout| layout.guests.contains(window)) else {
             return false;
         };
@@ -1209,55 +1462,65 @@ impl State {
         }
     }
 
-    /// The primary window of the layout `id`.
-    pub fn primary_of(&self, id: LayoutId) -> Option<Window> {
-        self.layouts.get(id).map(|layout| layout.primary.clone())
+    /// Whether `window`, one of the desktop's, or a dialog of it has the keyboard.
+    fn is_in_use(&self, window: &Window) -> bool {
+        let mut on_screen = self.space.elements();
+        on_screen.any(|other| is_activated(other) && self.root_of(other) == *window)
     }
 
-    /// Puts the layout `id` at `index` in the bar's order, which renumbers the layouts.
-    pub fn move_layout(&mut self, id: LayoutId, index: usize) {
-        if self.layouts.move_to(id, index) {
+    /// Puts `window` at `index` along the task bar.
+    pub fn move_task(&mut self, window: &Window, index: usize) {
+        if self.layouts.move_on_desktop(window, index) {
             self.queue_redraw();
         }
     }
 
-    /// A click on a layout's entry in the bar: brings the layout up, or with Super held,
-    /// summons its primary window into the one that's up.
-    pub fn click_layout(&mut self, id: LayoutId, with_super: bool) {
-        match self.primary_of(id).filter(|_| with_super) {
-            Some(primary) => self.summon(&primary),
-            None => self.go_to(id),
+    /// A click on a window's button in the task bar: a minimized window comes back, the
+    /// window in use is minimized, and any other comes to the front.
+    pub fn click_task(&mut self, window: &Window) {
+        if is_minimized(window) || !self.is_in_use(window) {
+            self.reveal_window(window);
+        } else {
+            self.minimize(window);
         }
     }
 
-    /// What the bar shows: the layouts in order, each with its number while there are keys
-    /// for it.
-    pub fn bar_view(&self) -> BarView {
-        let current = self.layouts.current;
-        let entry = |(index, layout): (usize, &Layout)| {
-            let properties = self.window_properties_of(&layout.primary);
-            let title = titlebar::toplevel_names(&layout.primary).0;
+    /// What the task bar shows, while the desktop is up: the desktop's windows in order.
+    pub fn bar_view(&self) -> Option<BarView> {
+        if !self.desktop_is_up() {
+            return None;
+        }
+        let entry = |window: &Window| {
+            let properties = self.window_properties_of(window);
+            let title = titlebar::toplevel_names(window).0;
+            let mut on_screen = self.space.elements();
+            let attention = attention::wanted_by(window)
+                || on_screen
+                    .any(|other| attention::wanted_by(other) && self.root_of(other) == *window);
             BarEntry {
-                id: layout.id,
                 title: properties.title_in_layout_list(&title),
                 name: properties.layout_name,
-                window: layout.primary.clone(),
-                number: digit_of(index),
-                attention: layout.shown().any(attention::wanted_by),
-                current: Some(layout.id) == current,
+                window: window.clone(),
+                minimized: is_minimized(window),
+                in_use: self.is_in_use(window),
+                attention,
             }
         };
-        BarView {
-            entries: self.layouts.order.iter().enumerate().map(entry).collect(),
+        Some(BarView {
+            entries: self.layouts.desktop.iter().map(entry).collect(),
             colors: (&self.config.layout_bar).into(),
-        }
+        })
     }
 
-    /// The number of the layout `window` lives in, counting from 1.
+    /// The number that brings up where `window` lives, counting from 1: the desktop's, or
+    /// its layout's.
     pub fn home_number(&self, window: &Window) -> Option<usize> {
+        if role(window) == Role::Desktop {
+            return Some(1);
+        }
         let home = self.layouts.home_of(window)?;
         let index = self.layouts.order.iter().position(|l| l.id == home)?;
-        Some(index + 1)
+        Some(number_of_layout(index))
     }
 
     /// Call each frame: forgets the windows that have finished fading out.
@@ -1321,15 +1584,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_first_ten_layouts_have_a_digit_and_the_tenth_has_zero() {
-        assert_eq!(digit_of(0), Some(1));
-        assert_eq!(digit_of(8), Some(9));
-        assert_eq!(digit_of(9), Some(0));
-        assert_eq!(digit_of(10), None);
+    fn the_layouts_are_numbered_after_the_desktop() {
+        assert_eq!(number_of_layout(0), 2);
+        assert_eq!(number_of_layout(8), 10);
     }
 
     #[test]
-    fn a_window_joins_the_layout_it_goes_with_whatever_kind_it_is() {
+    fn a_window_joins_the_layout_its_known_to_go_with() {
         assert_eq!(layout_to_join(Some(4), false, Some(2), Some(1)), Some(4));
         assert_eq!(layout_to_join(Some(4), true, None, None), Some(4));
     }
@@ -1341,7 +1602,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_gets_its_own_layout_when_it_doesnt_join_or_theres_none_to_join() {
+    fn a_window_has_no_layout_to_join_when_it_doesnt_join_or_theres_none() {
         assert_eq!(layout_to_join(None, false, Some(2), Some(1)), None);
         assert_eq!(layout_to_join(None, true, None, None), None);
     }
@@ -1362,34 +1623,55 @@ mod tests {
     }
 
     #[test]
-    fn layouts_are_ordered_by_when_they_were_last_up() {
+    fn whats_been_up_is_ordered_by_when_it_was_last_up() {
+        use Workspace::{Desktop, Layout};
         let mut layouts = Layouts::new();
-        layouts.touch(2);
-        layouts.touch(4);
-        layouts.touch(2);
-        assert_eq!(layouts.recent, [2, 4]);
+        assert_eq!(layouts.recent, [Desktop]);
+        layouts.touch(Layout(2));
+        layouts.touch(Layout(4));
+        layouts.touch(Layout(2));
+        assert_eq!(layouts.recent, [Layout(2), Layout(4), Desktop]);
+        layouts.touch(Desktop);
+        assert_eq!(layouts.recent, [Desktop, Layout(2), Layout(4)]);
+    }
+
+    #[test]
+    fn the_desktop_is_always_there_to_bring_up_and_a_layout_only_while_it_lasts() {
+        let layouts = Layouts::new();
+        assert!(layouts.has(Workspace::Desktop));
+        assert!(!layouts.has(Workspace::Layout(3)));
+        assert_eq!(layouts.current, Workspace::Desktop);
     }
 
     #[test]
     fn a_windows_layouts_go_by_when_each_was_last_up() {
-        // In the order the bar has them. 7 is up, and 3 has never been.
+        use Workspace::{Desktop, Layout};
+        // In the order they're numbered. 7 is up, and 3 has never been.
+        let recent = [Layout(9), Desktop, Layout(7), Layout(5)];
         let mut layouts = [3, 5, 7, 9];
-        most_recently_up_first(&mut layouts, |id| *id, Some(7), &[9, 7, 5]);
+        most_recently_up_first(&mut layouts, |id| *id, Layout(7), &recent);
         assert_eq!(layouts, [7, 9, 5, 3]);
         // Mid Win+Tab, what's up isn't the first of the recent ones yet.
         let mut layouts = [3, 5, 7, 9];
-        most_recently_up_first(&mut layouts, |id| *id, Some(5), &[9, 7, 5]);
+        most_recently_up_first(&mut layouts, |id| *id, Layout(5), &recent);
         assert_eq!(layouts, [5, 9, 7, 3]);
+        // With the desktop up, they go by the recent ones alone.
+        let mut layouts = [3, 5, 7, 9];
+        most_recently_up_first(&mut layouts, |id| *id, Desktop, &recent);
+        assert_eq!(layouts, [9, 7, 5, 3]);
     }
 
     #[test]
     fn what_was_up_at_a_time_is_the_last_thing_to_come_up_before_it() {
+        use Workspace::{Desktop, Layout};
         let mut layouts = Layouts::new();
-        layouts.history.push((Duration::from_secs(100), Some(2)));
-        layouts.history.push((Duration::from_secs(200), Some(1)));
-        assert_eq!(layouts.up_at(Duration::from_secs(50)), None);
-        assert_eq!(layouts.up_at(Duration::from_secs(100)), Some(2));
-        assert_eq!(layouts.up_at(Duration::from_secs(150)), Some(2));
-        assert_eq!(layouts.up_at(Duration::from_secs(250)), Some(1));
+        layouts.history.push((Duration::from_secs(100), Layout(2)));
+        layouts.history.push((Duration::from_secs(200), Layout(1)));
+        layouts.history.push((Duration::from_secs(300), Desktop));
+        assert_eq!(layouts.up_at(Duration::from_secs(50)), Desktop);
+        assert_eq!(layouts.up_at(Duration::from_secs(100)), Layout(2));
+        assert_eq!(layouts.up_at(Duration::from_secs(150)), Layout(2));
+        assert_eq!(layouts.up_at(Duration::from_secs(250)), Layout(1));
+        assert_eq!(layouts.up_at(Duration::from_secs(350)), Desktop);
     }
 }

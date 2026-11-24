@@ -1,10 +1,11 @@
 //! Win+/: finding a window by typing some of its name, and going to it.
 //!
-//! The list (`crate::picker`) has every window there is, the most recently used first. A
-//! window that's in more than one layout, because it was summoned into another, has a line
-//! for each, and the line for whichever of those layouts was up most recently comes first.
-//! What's typed narrows the list down without reordering it, so that stays true of what's
-//! left. Picking a line brings that layout up and focuses the window there.
+//! The list (`crate::picker`) has every window there is, the desktop's and the layouts', the
+//! most recently used first. A window that's in more than one layout, because it was
+//! summoned into another, has a line for each, and the line for whichever of those layouts
+//! was up most recently comes first. What's typed narrows the list down without reordering
+//! it, so that stays true of what's left. Picking a line brings up the desktop or that
+//! layout and focuses the window there.
 
 use smithay::desktop::Window;
 
@@ -16,7 +17,7 @@ use crate::{
 };
 
 /// What a line in the list stands for: a window, and the layout to show it in. A window that
-/// no layout places, like a dialog, has no layout to name.
+/// no layout places, like one of the desktop's or a dialog, has no layout to name.
 pub struct Found {
     window: Window,
     layout: Option<LayoutId>,
@@ -82,13 +83,14 @@ impl State {
         }
     }
 
-    /// A window's line in the list: the number of the layout the line is for, the window's
-    /// app and title, and where it's a guest in that layout, whose layout it is. Its icon
-    /// goes beside it.
+    /// A window's line in the list: the number of the layout the line is for, or the
+    /// desktop's for one of its windows, the window's app and title, and where it's a guest
+    /// in that layout, whose layout it is. Its icon goes beside it.
     fn search_line(&self, window: &Window, place: Option<&Place>) -> String {
         let (title, app_id) = titlebar::toplevel_names(window);
         let process = titlebar::process_name_of(window);
         let number = place.map(|place| place.number);
+        let number = number.or_else(|| self.home_number(window));
         let mut line = picker::window_text(number, &process, app_id.as_deref(), &title);
         if let Some(host) = place.and_then(|place| place.host.as_ref()) {
             let (host_title, host_app_id) = titlebar::toplevel_names(host);

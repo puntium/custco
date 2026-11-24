@@ -98,6 +98,7 @@
                     pkgs.dbus
                     pkgs.fuzzel
                     pkgs.ghostty
+                    pkgs.kitty
                     pkgs.wireplumber
                   ]
                 }
@@ -149,6 +150,7 @@
               foot
               fuzzel
               ghostty
+              kitty
               mpv
               quickshell
               wayland-utils

@@ -3,7 +3,7 @@
 //! xdg-activation, and when the compositor won't do that, because the app has no recent
 //! input to show for it, the window is marked as wanting attention instead. That's what
 //! mutter, KWin, sway and niri do too. The mark stays until the window is focused, and
-//! meanwhile the bar lights up the number of each layout the window is in.
+//! meanwhile the task bar lights up the window's button, if it's one of the desktop's.
 
 use std::cell::Cell;
 

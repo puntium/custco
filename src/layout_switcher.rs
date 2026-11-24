@@ -1,7 +1,8 @@
-//! The layout switcher, which is what Win+Tab shows while it goes through the layouts
-//! (`crate::layouts`). A band across the middle of the screen holds a card per layout, most
-//! recently used first: a small picture of the layout's screen with its windows on it, and
-//! under that its primary window's icon, its app's name and its title.
+//! The layout switcher, which is what Win+Tab shows while it goes through the desktop and the
+//! layouts (`crate::layouts`). A band across the middle of the screen holds a card for each,
+//! most recently used first: a small picture of its screen with its windows on it, and under
+//! that, for a layout, its primary window's icon, its app's name and its title. The desktop's
+//! card says that's what it is, and how many windows it has.
 //!
 //! The selection stays put, in a frame in the middle of the band, and the cards slide along
 //! under it, leftwards as Tab goes on through the layouts, so the card of the layout that's
@@ -36,7 +37,7 @@ use smithay::{
 use crate::{
     backend::Element,
     bar::{baseline, slab},
-    layouts::LayoutId,
+    layouts::Workspace,
     switcher::{draw_icon, find_icon, forget_icons_past, icon_key, Icons, ICONS_KEPT},
     titlebar::{
         self, app_color, rgb, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE, TITLE_TRACKING,
@@ -74,14 +75,16 @@ const DESK: Rgb = rgb(0x2a2a30);
 const ELSEWHERE_TEXT: f32 = 0.6;
 const TITLE_TEXT: f32 = 0.7;
 
-/// A layout in the switcher.
+/// The desktop or a layout in the switcher.
 pub struct Card {
-    pub id: LayoutId,
-    /// The layout's primary window.
-    pub window: Window,
-    /// What to call it: the window's title, or what a window rule says in its place.
+    pub workspace: Workspace,
+    /// A layout's primary window. The desktop has none.
+    pub window: Option<Window>,
+    /// What to call it: the window's title, or what a window rule says in its place. For the
+    /// desktop, how many windows it has.
     pub title: String,
-    /// What a window rule says to call its app, in place of its process name.
+    /// What a window rule says to call its app, in place of its process name. For the
+    /// desktop, that it's the desktop.
     pub name: Option<String>,
     /// The screen the layout's windows are arranged on.
     pub screen: Rectangle<i32, Logical>,
@@ -272,7 +275,7 @@ struct CardLook {
 /// Paints the layout switcher. Cards are kept until they'd look different, and icons once
 /// looked up, as the window switcher's are.
 pub struct LayoutSwitcherPainter {
-    cards: Vec<(LayoutId, CardLook, MemoryRenderBuffer)>,
+    cards: Vec<(Workspace, CardLook, MemoryRenderBuffer)>,
     icons: Icons,
     /// The frame round the chosen card, and the band's two rules and its paper.
     frame: [Id; 4],
@@ -323,7 +326,7 @@ impl LayoutSwitcherPainter {
         // Cards of layouts that have gone, or that were painted for another screen that has
         // gone, aren't kept.
         self.cards
-            .retain(|(id, ..)| view.cards.iter().any(|card| card.id == *id));
+            .retain(|(id, ..)| view.cards.iter().any(|card| card.workspace == *id));
         forget_icons_past(&mut self.icons, ICONS_KEPT);
         for (index, card) in view.cards.iter().enumerate() {
             let left = strip.card_left(index, view.position);
@@ -342,13 +345,22 @@ impl LayoutSwitcherPainter {
                     color: app_color(app_id.as_deref().unwrap_or(&process)),
                 }
             });
-            let (_, app_id) = titlebar::toplevel_names(&card.window);
+            // The desktop has no window to take an icon and a colour from, and gets a tile
+            // with its initial, as an app whose icon wasn't found does.
+            let (app_id, process, own_icon) = match &card.window {
+                Some(window) => (
+                    titlebar::toplevel_names(window).1,
+                    titlebar::process_name_of(window),
+                    toplevel_icon::of(window),
+                ),
+                None => (None, "desktop".to_owned(), None),
+            };
             let look = CardLook {
                 title: card.title.clone(),
                 name: card.name.clone(),
                 app_id,
-                process: titlebar::process_name_of(&card.window),
-                own_icon: toplevel_icon::of(&card.window),
+                process,
+                own_icon,
                 chosen: index == view.cursor,
                 preview: strip.preview,
                 size: strip.card,
@@ -357,8 +369,8 @@ impl LayoutSwitcherPainter {
             };
 
             // One painting per layout for each size of card, since two screens can differ.
-            let same_card = |(id, painted, _): &(LayoutId, CardLook, MemoryRenderBuffer)| {
-                *id == card.id
+            let same_card = |(id, painted, _): &(Workspace, CardLook, MemoryRenderBuffer)| {
+                *id == card.workspace
                     && painted.size == look.size
                     && painted.buffer_scale == look.buffer_scale
             };
@@ -369,7 +381,7 @@ impl LayoutSwitcherPainter {
                     if let Some(kept) = kept {
                         self.cards.swap_remove(kept);
                     }
-                    self.cards.push((card.id, look, buffer));
+                    self.cards.push((card.workspace, look, buffer));
                     self.cards.len() - 1
                 }
             };

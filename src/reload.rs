@@ -198,6 +198,8 @@ impl State {
             spawn_at_startup: _,
             // Read each time the binding is pressed. It also says which windows are terminals.
             terminal,
+            // Read each time the binding is pressed.
+            desktop_terminal: _,
             launcher: _,
             brightness_command: _,
             // Read each time a screenshot is saved.
@@ -210,9 +212,9 @@ impl State {
             touchpad,
             mouse,
             devices,
-            // Whether a window is always on top is read as it appears, and windows already
-            // open keep what they got. The sizes windows would like are read as they're
-            // arranged.
+            // Whether a window is always on top or a full screen view is read as it appears,
+            // and windows already open keep what they got. The sizes windows would like are
+            // read as they're arranged.
             window_rules,
         } = &self.config;
         let keymap_changed = *xkb != old.keyboard.xkb;

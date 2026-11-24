@@ -1,21 +1,22 @@
-//! The bar along the bottom of every screen, which lists the layouts (`crate::layouts`).
+//! The task bar, along the bottom of every screen while the desktop is up
+//! (`crate::layouts`), which lists the desktop's windows.
 //!
-//! Each layout has a button, in the order they're numbered: its primary window's icon and
-//! name, over the number that Win and a digit brings it up with, which is a big digit a shade
-//! lighter than the button, behind the text at its right end. The digit lights up while one of
-//! the layout's windows is asking for attention. Every button is the same colour but the one
-//! for the layout that's up, which has a colour of its own. Those two colours and the bar's
-//! are the config file's (`layout-bar`). The buttons sit in the middle of the bar.
+//! Each window has a button, in the order they opened until the user drags them into
+//! another: its icon, its app's name and its title. Every button is the same colour but the
+//! one for the window that has the keyboard, which has a colour of its own. Those two colours
+//! and the bar's are the config file's (`layout-bar`, named for the bar this one took the
+//! place of). A minimized window's icon and text are washed out, and a button lights up while
+//! its window is asking for attention. A click on one brings its window to the front, or
+//! minimizes the window that's in use. The buttons sit in the middle of the bar.
 //!
 //! The bar fits itself to the screen. On a big one, where windows are unlikely to need the
 //! whole height, it's about twice as tall, with big icons and the window's title under its
-//! app's name. On a laptop's it's a slim strip. Either way, when there are too many layouts
+//! app's name. On a laptop's it's a slim strip. Either way, when there are too many windows
 //! for full buttons, they all narrow. The text is in a narrow font and stays for as long as
-//! a few letters of it fit, and after that a button is just its icon, with its number on a
-//! little tag in the corner, since the icon would hide the big digit.
+//! a few letters of it fit, and after that a button is just its icon.
 //!
-//! Each button is drawn on its own, over the bar, so that when the layouts change places, as
-//! they do when one is dragged along the bar or one goes, the buttons slide to where they
+//! Each button is drawn on its own, over the bar, so that when the windows change places, as
+//! they do when one is dragged along the bar or one closes, the buttons slide to where they
 //! belong rather than jumping there.
 
 use std::{
@@ -41,7 +42,6 @@ use smithay::{
 use crate::{
     backend::Element,
     config::{Color, LayoutBar},
-    layouts::LayoutId,
     switcher::{draw_icon, find_icon, forget_icons_past, icon_key, Icons, ICONS_KEPT},
     titlebar::{
         self, app_color, rgb, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE, TITLE_TRACKING,
@@ -63,16 +63,10 @@ pub struct Metrics {
     /// Space between two buttons.
     gap: i32,
     icon: i32,
-    /// How wide and tall the tag with the layout's number is, in the top-right corner of a
-    /// button with no room for a name.
-    tag: i32,
-    tag_size: f32,
-    /// The size of the big digit behind a button's text, which fits inside the button.
-    ghost_size: f32,
     /// Space between the things on a button.
     pad: i32,
     /// The size of the initial that stands in for an icon.
-    digit_size: f32,
+    initial_size: f32,
     /// The size of the app's name, when it has a line to itself over the title.
     name_size: Option<f32>,
     title_size: f32,
@@ -86,11 +80,8 @@ const SLIM: Metrics = Metrics {
     button_min: 30,
     gap: 2,
     icon: 16,
-    tag: 10,
-    tag_size: 8.0,
-    ghost_size: 27.0,
     pad: 6,
-    digit_size: 11.0,
+    initial_size: 11.0,
     name_size: None,
     title_size: 10.5,
 };
@@ -103,11 +94,8 @@ const TALL: Metrics = Metrics {
     button_min: 56,
     gap: 4,
     icon: 36,
-    tag: 16,
-    tag_size: 11.0,
-    ghost_size: 60.0,
     pad: 9,
-    digit_size: 16.0,
+    initial_size: 16.0,
     name_size: Some(14.0),
     title_size: 11.0,
 };
@@ -120,21 +108,15 @@ const TALL_FROM: (i32, i32) = (2200, 1200);
 const PADDING: i32 = 8;
 /// How thick the line round a button is. Thinner than a window's outline.
 const CELL_LINE: f32 = 1.5;
-/// How far the pointer has to go along the bar with the button down to be dragging a layout
-/// rather than clicking it.
+/// How far the pointer has to go along the bar with the button down to be dragging a window's
+/// button rather than clicking it.
 pub const DRAG_FROM: f64 = 8.0;
 
-/// The tag a layout's number is on, on a button with no room for a name.
-const NUMBER_TAG: Rgb = rgb(0xdad5c8);
-/// A layout's number while one of its windows is asking for attention.
+/// What a button is filled with while its window is asking for attention.
 const ATTENTION: Rgb = rgb(0xffd84a);
-/// How far towards white the big digit behind a button's text is from the button's colour.
-const GHOST_LIGHTER: f32 = 0.45;
-/// Space between the big digit and the button's right end.
-const GHOST_PAD: i32 = 4;
 /// The least room a button's text is worth showing in: a few letters' worth.
 const TEXT_ROOM_MIN: i32 = 24;
-/// How faint everything is on the button of a layout that isn't up.
+/// How faint the text is on the button of a window that's minimized.
 const ELSEWHERE_TEXT: f32 = 0.6;
 const TITLE_TEXT: f32 = 0.7;
 
@@ -158,32 +140,30 @@ pub fn height_for(size: Size<i32, Logical>) -> i32 {
 /// The part of the bar at some point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BarPart {
-    /// The button of the layout this far along `BarView::entries`.
+    /// The button of the window this far along `BarView::entries`.
     Entry(usize),
     /// The bar around them.
     Bar,
 }
 
-/// A layout on the bar.
+/// A window on the bar.
 pub struct BarEntry {
-    pub id: LayoutId,
-    /// The layout's primary window.
     pub window: Window,
     /// What to call it: the window's title, or what a window rule says in its place.
     pub title: String,
     /// What a window rule says to call its app, in place of its process name.
     pub name: Option<String>,
-    /// The digit that brings it up with Win, for the layouts that have one.
-    pub number: Option<usize>,
-    /// Whether it's the layout that's up.
-    pub current: bool,
-    /// Whether any of its windows is asking for attention (`crate::attention`).
+    /// Whether it's minimized, and so off the screen.
+    pub minimized: bool,
+    /// Whether it has the keyboard, or one of its dialogs has.
+    pub in_use: bool,
+    /// Whether it's asking for attention (`crate::attention`), or one of its dialogs is.
     pub attention: bool,
 }
 
 /// What the bar shows.
 pub struct BarView {
-    /// The layouts in the order they're numbered.
+    /// The desktop's windows in the order they're listed.
     pub entries: Vec<BarEntry>,
     pub colors: BarColors,
 }
@@ -193,7 +173,7 @@ pub struct BarView {
 pub struct BarColors {
     /// The bar itself.
     background: Rgb,
-    /// A layout's button, and the button of the layout that's up.
+    /// A window's button, and the button of the window that has the keyboard.
     button: Rgb,
     active_button: Rgb,
 }
@@ -227,7 +207,7 @@ impl BarView {
         Some(cells.part_at(pos))
     }
 
-    /// Where along the order a layout dragged to `x`, from the output's left edge, belongs.
+    /// Where along the order a window dragged to `x`, from the output's left edge, belongs.
     pub fn index_at(&self, output_size: Size<i32, Logical>, x: f64) -> usize {
         let metrics = metrics_for(output_size);
         Cells::new(self.entries.len(), output_size.w, metrics).index_at(x)
@@ -245,7 +225,7 @@ struct Cells {
 }
 
 impl Cells {
-    /// The bar for `count` layouts on an output `output_width` wide.
+    /// The bar for `count` windows on an output `output_width` wide.
     fn new(count: usize, output_width: i32, metrics: &Metrics) -> Self {
         let room = output_width - 2 * PADDING;
         let n = count as i32;
@@ -338,7 +318,7 @@ impl Slide {
     }
 }
 
-/// What a layout's button was painted from.
+/// What a window's button was painted from.
 #[derive(PartialEq)]
 struct ButtonLook {
     title: String,
@@ -347,8 +327,8 @@ struct ButtonLook {
     process: String,
     /// The icon the window has set for itself, if any.
     own_icon: Option<OwnIcon>,
-    number: Option<usize>,
-    current: bool,
+    minimized: bool,
+    in_use: bool,
     attention: bool,
     colors: BarColors,
     width: i32,
@@ -356,9 +336,9 @@ struct ButtonLook {
     buffer_scale: i32,
 }
 
-/// A layout's button on one bar.
+/// A window's button on one bar.
 struct Button {
-    id: LayoutId,
+    window: Window,
     slide: Slide,
     painted: Option<(ButtonLook, MemoryRenderBuffer)>,
 }
@@ -438,18 +418,18 @@ impl BarPainter {
             .ok()
         };
 
-        // Each layout's button heads for its cell, from wherever it was. A layout that's new
+        // Each window's button heads for its cell, from wherever it was. A window that's new
         // to the bar starts out in its cell, and one with no cell has no button.
         let mut buttons = Vec::with_capacity(cells.entries.len());
         let mut flying = Vec::new();
         let mut resting = Vec::new();
         for (entry, cell) in view.entries.iter().zip(&cells.entries) {
             let place = (cell.loc.x, cell.size.w);
-            let had = strip.buttons.iter().position(|b| b.id == entry.id);
+            let had = strip.buttons.iter().position(|b| b.window == entry.window);
             let mut button = match had {
                 Some(index) => strip.buttons.swap_remove(index),
                 None => Button {
-                    id: entry.id,
+                    window: entry.window.clone(),
                     slide: Slide::at(place, now),
                     painted: None,
                 },
@@ -464,8 +444,8 @@ impl BarPainter {
                 app_id,
                 process: titlebar::process_name_of(&entry.window),
                 own_icon: toplevel_icon::of(&entry.window),
-                number: entry.number,
-                current: entry.current,
+                minimized: entry.minimized,
+                in_use: entry.in_use,
                 attention: entry.attention,
                 colors: view.colors,
                 width: (width.round() as i32).max(1),
@@ -539,11 +519,10 @@ fn paint_back(width: i32, height: i32, scale: i32, paper: Rgb) -> MemoryRenderBu
     )
 }
 
-/// A layout's button: its primary window's icon and, if there's room, the window's name over
-/// the layout's number, a big digit a shade lighter than the button. With no room, the number
-/// is on a tag in the corner. Either lights up while a window of the layout's is asking for
-/// attention. The button of the layout that's up has a colour of its own, and on the rest the
-/// icon and the text are washed out.
+/// A window's button: its icon and, if there's room, its app's name and its title. The button
+/// of the window that has the keyboard has a colour of its own. On a minimized window's the
+/// icon and the text are washed out. While the window is asking for attention the button is
+/// lit up instead.
 fn paint_button(
     text: &mut TitlebarPainter,
     icons: &mut Icons,
@@ -559,11 +538,12 @@ fn paint_button(
 
     let app = look.app_id.as_deref().unwrap_or(&look.process);
     let color = app_color(app);
-    let (fill, opacity) = if look.current {
-        (look.colors.active_button, 1.0)
-    } else {
-        (look.colors.button, ELSEWHERE_TEXT)
+    let fill = match (look.attention, look.in_use) {
+        (true, _) => ATTENTION,
+        (false, true) => look.colors.active_button,
+        (false, false) => look.colors.button,
     };
+    let opacity = if look.minimized { ELSEWHERE_TEXT } else { 1.0 };
     let mut canvas = Canvas::new(width, height, INK);
     canvas.fill(line, line, width - line, height - line, fill);
 
@@ -580,17 +560,7 @@ fn paint_button(
     };
     let icon_top = (height - icon_pixels) / 2;
 
-    // The number goes under everything else, as part of the button's background.
-    let number_paint = |plain: Rgb| if look.attention { ATTENTION } else { plain };
-    if let (Some(number), true) = (look.number, with_name) {
-        let size = metrics.ghost_size;
-        let digit = text.shape_narrow(&number.to_string(), size * s, 0.0);
-        let digit_x = (width - line - GHOST_PAD * scale) as f32 - digit.width();
-        let y = baseline(0, height, size, s);
-        let paint = number_paint(fill.map(|part| part + (1.0 - part) * GHOST_LIGHTER));
-        text.draw_text_in(&mut canvas, &digit, digit_x, y, paint, 1.0);
-    }
-    let tint = (!look.current).then_some(wash_out as fn(Rgb) -> Rgb);
+    let tint = look.minimized.then_some(wash_out as fn(Rgb) -> Rgb);
     let (own, app_id) = (look.own_icon.as_ref(), look.app_id.as_deref());
     let key = (icon_key(own, app_id, &look.process), icon_pixels);
     let icon = icons
@@ -620,33 +590,11 @@ fn paint_button(
                 || "?".to_string(),
                 |initial| initial.to_uppercase().to_string(),
             );
-            let letter = text.shape_narrow(&initial, metrics.digit_size * s, 0.0);
+            let letter = text.shape_narrow(&initial, metrics.initial_size * s, 0.0);
             let letter_x = (icon_left + right) as f32 / 2.0 - letter.width() / 2.0;
-            let y = baseline(icon_top, bottom, metrics.digit_size, s);
+            let y = baseline(icon_top, bottom, metrics.initial_size, s);
             text.draw_text(&mut canvas, &letter, letter_x, y, opacity);
         }
-    }
-
-    // With no room for a name the icon would hide a big digit, so the number is on a tag in
-    // the button's top-right corner, over the icon's corner.
-    if let (Some(number), false) = (look.number, with_name) {
-        let tag = metrics.tag * scale;
-        let tag_left = width - tag - line;
-        let paint = number_paint(NUMBER_TAG);
-        slab(
-            &mut canvas,
-            tag_left,
-            0,
-            width,
-            tag + line,
-            line,
-            INK,
-            paint,
-        );
-        let digit = text.shape_narrow(&number.to_string(), metrics.tag_size * s, 0.0);
-        let digit_x = (tag_left + line) as f32 + ((tag - line) as f32 - digit.width()) / 2.0;
-        let y = baseline(line, tag, metrics.tag_size, s);
-        text.draw_text(&mut canvas, &digit, digit_x, y, 1.0);
     }
 
     if with_name {
@@ -729,7 +677,7 @@ mod tests {
     }
 
     #[test]
-    fn buttons_narrow_to_fit_but_not_past_their_number_and_icon() {
+    fn buttons_narrow_to_fit_but_not_past_their_icon() {
         let cells = Cells::new(10, 1280, &SLIM);
         assert_eq!(cells.entries.len(), 10);
         assert!(cells.width < SLIM.button && cells.width > SLIM.button_min);
@@ -756,7 +704,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dragged_layout_belongs_where_the_pointer_is_along_the_bar() {
+    fn a_dragged_window_belongs_where_the_pointer_is_along_the_bar() {
         let cells = Cells::new(3, 1280, &SLIM);
         let middle = |index: usize| {
             let cell = cells.entries[index];

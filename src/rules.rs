@@ -1,13 +1,14 @@
-//! Applying the config file's window rules. A window gets `always-on-top` once, as it
-//! appears, which is when it first has something drawn. By then it has the title and app ID
-//! it opens with, which it may not yet when the client first makes it. It's the window's own
-//! from then on, so later changes to its title or to the rules don't take it away, and nor
-//! does anything else that changes it afterwards get undone. A window that already matched
-//! when its client first said what it was has it from then (`State::admit_window`).
+//! Applying the config file's window rules. A window gets `always-on-top` and
+//! `full-screen-view` once, as it appears, which is when it first has something drawn. By then
+//! it has the title and app ID it opens with, which it may not yet when the client first makes
+//! it. They're the window's own from then on, so later changes to its title or to the rules
+//! don't take them away, and nor does anything else that changes them afterwards get undone. A
+//! window that already matched when its client first said what it was has them from then
+//! (`State::admit_window`).
 //!
-//! `preferred-size` is different: it's read each time a layout's windows are arranged
+//! `preferred-size` is different: it's read each time a managed layout's windows are arranged
 //! (`crate::layouts`), so it follows the rules as they change. So is `layout-title`, which is
-//! read each time the layout list is drawn.
+//! read each time the task bar or the layout switcher is drawn.
 
 use std::cell::Cell;
 
@@ -38,10 +39,14 @@ impl State {
             app_id,
             command,
             always_on_top = properties.always_on_top,
+            full_screen_view = properties.full_screen_view,
             "a window appeared"
         );
         if properties.always_on_top {
             self.show_everywhere_on_top(window);
+        } else if properties.full_screen_view {
+            self.show_as_view(window);
         }
+        self.window_appeared(window);
     }
 }

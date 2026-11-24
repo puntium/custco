@@ -160,8 +160,8 @@ pub struct Marks {
     switcher: Option<SwitcherView>,
     /// The layout switcher, while it's up.
     layout_switcher: Option<LayoutSwitcherView>,
-    /// What the bar shows.
-    bar: BarView,
+    /// What the task bar shows, while the desktop is up.
+    bar: Option<BarView>,
     /// The overlay of a screenshot being set up.
     screenshot: Option<ScreenshotView>,
     /// How opaque each window is, leaving out the ones that fully are, which is all of them
@@ -452,8 +452,17 @@ pub fn scene_elements(
     // Painted here, while the painters are free, to go in under the top layer.
     let bar = geometry.map_or_else(Vec::new, |geometry| {
         let Painters { titlebar, bar, .. } = &mut *painters;
-        let (view, now) = (&marks.bar, Instant::now());
-        bar.elements(renderer, titlebar, view, geometry.size, scale, now)
+        let Some(view) = &marks.bar else {
+            return Vec::new();
+        };
+        bar.elements(
+            renderer,
+            titlebar,
+            view,
+            geometry.size,
+            scale,
+            Instant::now(),
+        )
     });
     let origin = geometry.map_or_else(Point::default, |geometry| geometry.loc);
     let output_size = geometry.map(|geometry| geometry.size);

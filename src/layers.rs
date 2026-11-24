@@ -34,7 +34,7 @@ pub enum Under {
     Switcher(StripPart),
     /// The layout switcher, which is over everything else too while it's up.
     LayoutSwitcher(layout_switcher::Part),
-    /// The bar that lists the layouts, along the bottom of the screen.
+    /// The desktop's task bar, along the bottom of the screen.
     Bar(BarPart),
     /// The overlay that's over everything while a screenshot is being set up.
     Screenshot,
@@ -88,15 +88,19 @@ impl State {
             .or_else(|| self.layer_under(&BELOW_WINDOWS, pos))
     }
 
-    /// The part of the bar at `pos`, if the bar is there. Every output has one.
+    /// The part of the task bar at `pos`, if the bar is there. Every output has one while
+    /// the desktop is up.
     fn bar_under(&self, pos: Point<f64, Logical>) -> Option<BarPart> {
+        if !self.desktop_is_up() {
+            return None;
+        }
         let geometry = self.space.output_geometry(self.output_at(pos)?)?;
         let pos = pos - geometry.loc.to_f64();
         // Most of the screen is above the bar, where there's no call to work out what's on it.
         if pos.y < f64::from(geometry.size.h - bar::height_for(geometry.size)) {
             return None;
         }
-        self.bar_view().part_at(geometry.size, pos)
+        self.bar_view()?.part_at(geometry.size, pos)
     }
 
     /// The window whose own contents are at `pos`, if nothing covers them there.
@@ -151,12 +155,23 @@ impl State {
             .map_or_else(Rectangle::default, |output| self.usable_area(output))
     }
 
+    /// The part of `output` there is for windows with what's up now: what panels haven't
+    /// reserved, less the task bar while the desktop is up.
     pub fn usable_area(&self, output: &Output) -> Rectangle<i32, Logical> {
+        let mut area = self.area_under_panels(output);
+        if let (true, Some(geometry)) = (self.desktop_is_up(), self.space.output_geometry(output)) {
+            // The task bar is custco's own, along the bottom of the output.
+            let bar_top = geometry.loc.y + geometry.size.h - bar::height_for(geometry.size);
+            area.size.h = area.size.h.min(bar_top - area.loc.y).max(0);
+        }
+        area
+    }
+
+    /// The part of `output` that panels haven't reserved, which is what a layout's windows
+    /// have, since there's no task bar under them.
+    pub fn area_under_panels(&self, output: &Output) -> Rectangle<i32, Logical> {
         let mut area = layer_map_for_output(output).non_exclusive_zone();
         if let Some(geometry) = self.space.output_geometry(output) {
-            // The bar is custco's own, along the bottom of the output.
-            let bar_top = geometry.size.h - bar::height_for(geometry.size);
-            area.size.h = area.size.h.min(bar_top - area.loc.y).max(0);
             area.loc += geometry.loc;
         }
         area

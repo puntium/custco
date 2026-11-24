@@ -164,6 +164,7 @@ in
     fuzzel
     ghostty
     kbd
+    kitty
     quickshell
     wayland-utils
   ];

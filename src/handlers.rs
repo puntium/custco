@@ -266,17 +266,15 @@ impl wlr_data_control::DataControlHandler for State {
 impl ClientDndGrabHandler for State {
     fn started(
         &mut self,
-        source: Option<WlDataSource>,
+        _source: Option<WlDataSource>,
         icon: Option<WlSurface>,
         _seat: Seat<Self>,
     ) {
         self.show_drag_icon(icon);
-        self.drag_started(source.as_ref());
     }
 
-    fn dropped(&mut self, _target: Option<WlSurface>, validated: bool, _seat: Seat<Self>) {
+    fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
         self.hide_drag_icon();
-        self.drag_dropped(validated);
     }
 }
 impl ServerDndGrabHandler for State {}
@@ -433,12 +431,12 @@ impl XdgShellHandler for State {
         }
     }
 
-    /// Minimizing sends a window that was summoned into the current layout back to its own,
-    /// as the minimize button in custco's own title bars does. A window in the layout it
-    /// lives in stays.
+    /// Minimizing does what the minimize button in custco's own title bars does: a window on
+    /// the desktop is minimized, and one that was summoned into the current layout goes back
+    /// to its own. A window in the layout it lives in stays.
     fn minimize_request(&mut self, surface: ToplevelSurface) {
         if let Some(window) = self.window_for_surface(surface.wl_surface()) {
-            self.dismiss(&window);
+            self.minimize_or_dismiss(&window);
         }
     }
 

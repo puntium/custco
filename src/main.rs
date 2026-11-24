@@ -45,7 +45,6 @@ mod state;
 mod summon;
 mod super_hover;
 mod switcher;
-mod tear_off;
 mod titlebar;
 mod toplevel_icon;
 mod toplevel_management;

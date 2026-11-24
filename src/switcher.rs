@@ -38,7 +38,7 @@ use smithay::utils::SERIAL_COUNTER;
 use crate::{
     fade,
     icons::{self, Icon},
-    layouts::LayoutId,
+    layouts::Workspace,
     state::State,
     titlebar::{
         self, app_color, rgb, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE, TITLE_TRACKING,
@@ -79,9 +79,9 @@ pub struct Switcher {
     /// there it chooses nothing, however it's nudged, so the strip coming up under the pointer
     /// leaves the choice with the keyboard.
     pointer_rest: Option<Point<f64, Logical>>,
-    /// The layout that was up when the switcher came up, and the windows it had on screen.
-    /// Choosing one of those shows that layout, and so does calling the switcher off.
-    origin: Option<LayoutId>,
+    /// What was up when the switcher came up, the desktop or a layout, and the windows it had
+    /// on screen. Choosing one of those shows it again, and so does calling the switcher off.
+    origin: Workspace,
     here: Vec<Window>,
 }
 
@@ -258,7 +258,7 @@ impl State {
                 windows,
                 cursor,
                 pointer_rest: None,
-                origin: self.layout_up(),
+                origin: self.workspace_up(),
                 here: self.space.elements().cloned().collect(),
             });
             // The strip is over whatever the pointer was on.
@@ -279,9 +279,10 @@ impl State {
         self.preview_chosen();
     }
 
-    /// Has the chosen window on screen to look at: brings up the layout it lives in, unless
-    /// the layout the switcher started in shows it, which comes back up instead. Nothing is
-    /// focused, and neither layout counts as used for it.
+    /// Has the chosen window on screen to look at: brings up the desktop or the layout it
+    /// lives in, unless what the switcher started in shows it, which comes back up instead. A
+    /// minimized window is put on screen for as long as it's the one chosen. Nothing is
+    /// focused, and nothing counts as used for it.
     fn preview_chosen(&mut self) {
         let Some(switcher) = &self.switcher else {
             return;
@@ -290,9 +291,17 @@ impl State {
         let target = if switcher.here.contains(chosen) {
             switcher.origin
         } else {
-            self.home_layout_of(chosen).or(switcher.origin)
+            self.home_of_window(chosen).unwrap_or(switcher.origin)
         };
-        self.preview_layout(target);
+        self.preview_workspace(target);
+    }
+
+    /// Whether the switcher is up with `window` chosen, or one of its dialogs.
+    pub fn switcher_has_chosen(&self, window: &Window) -> bool {
+        let chosen = self.switcher.as_ref().and_then(|s| s.windows.get(s.cursor));
+        chosen.is_some_and(|chosen| {
+            chosen == window || self.parent_of(chosen).as_ref() == Some(window)
+        })
     }
 
     /// Call when the user moves the pointer to `location`: over a window's cell in the strip,
@@ -344,13 +353,13 @@ impl State {
             .part_at(geometry.size, pos - geometry.loc.to_f64())
     }
 
-    /// Puts the switcher away without changing anything, which brings back the layout it
-    /// started in if it was showing another.
+    /// Puts the switcher away without changing anything, which brings back what it started
+    /// in if it was showing something else.
     pub fn cancel_switch(&mut self) {
         let Some(switcher) = self.switcher.take() else {
             return;
         };
-        if self.preview_layout(switcher.origin) {
+        if self.preview_workspace(switcher.origin) {
             // Going off screen took the focused look off the window in use.
             self.focus_topmost_window(SERIAL_COUNTER.next_serial());
         }
@@ -358,14 +367,16 @@ impl State {
         self.refresh_pointer_focus();
     }
 
-    /// Puts the switcher away and stays in the layout it's showing, for a click on something
+    /// Puts the switcher away and stays with what it's showing, for a click on something
     /// there.
     pub fn leave_switch(&mut self) {
         let Some(switcher) = self.switcher.take() else {
             return;
         };
-        if self.layout_up() != switcher.origin {
-            self.settle_on_layout();
+        // A minimized window that was on screen to look at goes back off.
+        self.sync_minimized();
+        if self.workspace_up() != switcher.origin {
+            self.settle_on_workspace();
             self.focus_topmost_window(SERIAL_COUNTER.next_serial());
         }
         self.refresh_pointer_focus();
@@ -383,8 +394,8 @@ impl State {
         if let Some(switcher) = self.switcher.take() {
             let window = switcher.windows[switcher.cursor].clone();
             self.show_window(&window);
-            // The layout that was only being shown is the one in use now.
-            self.settle_on_layout();
+            // What was only being shown is what's in use now.
+            self.settle_on_workspace();
             // The strip has gone from over the pointer, and the windows under it have moved.
             self.refresh_pointer_focus();
         }

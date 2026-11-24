@@ -20,7 +20,7 @@ use wayland_protocols_wlr::foreign_toplevel::v1::server::{
     zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
 };
 
-use crate::{backend::is_activated, fullscreen, snap, state::State, titlebar};
+use crate::{backend::is_activated, fullscreen, layouts, snap, state::State, titlebar};
 
 const VERSION: u32 = 3;
 
@@ -31,8 +31,9 @@ struct Facts {
     app_id: String,
     activated: bool,
     maximized: bool,
+    minimized: bool,
     fullscreen: bool,
-    /// The screen it's on. A window that the layout that's up doesn't show is on none.
+    /// The screen it's on. A window that isn't on screen with what's up is on none.
     output: Option<WeakOutput>,
     parent: Option<Window>,
 }
@@ -43,6 +44,7 @@ impl Facts {
         use zwlr_foreign_toplevel_handle_v1::State;
         [
             (self.maximized, State::Maximized),
+            (self.minimized, State::Minimized),
             (self.activated, State::Activated),
             (self.fullscreen, State::Fullscreen),
         ]
@@ -273,6 +275,7 @@ impl State {
             app_id: app_id.unwrap_or_default(),
             activated: is_activated(window),
             maximized: snap::is_maximized(window),
+            minimized: layouts::is_minimized(window),
             fullscreen: fullscreen::is_fullscreen(window),
             output: output.map(|output| output.downgrade()),
             parent: self.parent_of(window),
@@ -369,14 +372,15 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ZwlrForeignToplevelManagerV1> for Sta
                 state.set_maximized(&window, false);
             }
             // As the window's own minimize request is taken.
-            Request::SetMinimized => {
-                state.dismiss(&window);
+            Request::SetMinimized => state.minimize_or_dismiss(&window),
+            Request::UnsetMinimized => {
+                if layouts::is_minimized(&window) {
+                    state.show_window(&window);
+                }
             }
-            // Nothing is ever minimized in a way there'd be to undo. Fullscreen is the
-            // window's own app's to ask for, and a panel has no minimizing animation to aim
-            // at a rectangle.
-            Request::UnsetMinimized
-            | Request::SetFullscreen { .. }
+            // Fullscreen is the window's own app's to ask for, and a panel has no minimizing
+            // animation to aim at a rectangle.
+            Request::SetFullscreen { .. }
             | Request::UnsetFullscreen
             | Request::SetRectangle { .. }
             | Request::Destroy => {}
@@ -417,10 +421,11 @@ mod tests {
         let facts = Facts {
             activated: true,
             maximized: true,
+            minimized: true,
             fullscreen: true,
             ..Facts::default()
         };
-        assert_eq!(states(&facts), [0, 2, 3]);
+        assert_eq!(states(&facts), [0, 1, 2, 3]);
         let focused = Facts {
             activated: true,
             ..Facts::default()

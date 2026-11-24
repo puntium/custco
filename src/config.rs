@@ -22,8 +22,12 @@ pub struct Config {
     /// Commands to run once custco is up, each a program followed by its arguments. These run
     /// at startup only, not again when the config changes.
     pub spawn_at_startup: Vec<Vec<String>>,
-    /// The terminal that Win+Enter opens, a program followed by its arguments.
+    /// The terminal that goes in managed layouts, a program followed by its arguments.
+    /// Win+Enter opens it in a layout, and Win+Shift+Enter opens it with a layout of its own.
     pub terminal: Vec<String>,
+    /// The terminal that Win+Enter opens on the desktop, a program followed by its arguments.
+    /// It's another program than `terminal`, so that its windows are the desktop's.
+    pub desktop_terminal: Vec<String>,
     /// The launcher that Win+Space opens, a program followed by its arguments.
     pub launcher: Vec<String>,
     /// What the brightness keys run, a program followed by its arguments, in which `{output}`
@@ -59,6 +63,7 @@ impl Default for Config {
             terminal: ["ghostty", "--gtk-single-instance=false"]
                 .map(str::to_owned)
                 .to_vec(),
+            desktop_terminal: vec!["kitty".to_owned()],
             launcher: vec!["fuzzel".to_owned()],
             brightness_command: None,
             screenshot_dir: "~/Screenshots".to_owned(),
@@ -130,6 +135,9 @@ impl Config {
             if let Some(always_on_top) = rule.always_on_top {
                 properties.always_on_top = always_on_top;
             }
+            if let Some(full_screen_view) = rule.full_screen_view {
+                properties.full_screen_view = full_screen_view;
+            }
             if rule.preferred_size.is_some() {
                 properties.preferred_size = rule.preferred_size;
             }
@@ -163,14 +171,19 @@ pub struct WindowRule {
     pub command: Option<Pattern>,
     /// Whether the window is always on top, when the rule says either way.
     pub always_on_top: Option<bool>,
-    /// How wide and tall the window would like to be in a layout, title bar included, in
-    /// logical pixels, when the rule says.
+    /// Whether the window is a full screen view into another system, which gets a layout to
+    /// itself and fills the screen under the panels, when the rule says either way.
+    pub full_screen_view: Option<bool>,
+    /// How wide and tall the window would like to be in a managed layout, title bar included,
+    /// in logical pixels, when the rule says. On the desktop a window is the size its client
+    /// picks, and a full screen view fills the screen.
     pub preferred_size: Option<(i32, i32)>,
-    /// What the layout list calls the window in place of its title, when the rule says. Each
-    /// `{title}` in it stands for the window's own title.
+    /// What the task bar and the layout switcher call the window in place of its title, when
+    /// the rule says. Each `{title}` in it stands for the window's own title.
     pub layout_title: Option<String>,
-    /// What the layout list calls the window's app in place of its process name, when the rule
-    /// says, for apps whose process is named after what they're built on, like `electron`.
+    /// What the task bar and the layout switcher call the window's app in place of its process
+    /// name, when the rule says, for apps whose process is named after what they're built on,
+    /// like `electron`.
     pub layout_name: Option<String>,
     /// The least wide a layout should make the window when it shares the room out, in logical
     /// pixels, when the rule says. It's a hint for windows that are painful any narrower, like
@@ -208,14 +221,16 @@ pub struct WindowNames<'a> {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct WindowProperties {
     pub always_on_top: bool,
-    /// The size the window would like to be in a layout, title bar included, if any rule
-    /// gives one.
+    /// Whether the window is a full screen view into another system.
+    pub full_screen_view: bool,
+    /// The size the window would like to be in a managed layout, title bar included, if any
+    /// rule gives one.
     pub preferred_size: Option<(i32, i32)>,
-    /// What the layout list calls the window in place of its title, if any rule says, with
-    /// `{title}` still to be filled in.
+    /// What the task bar and the layout switcher call the window in place of its title, if
+    /// any rule says, with `{title}` still to be filled in.
     pub layout_title: Option<String>,
-    /// What the layout list calls the window's app, in place of its process name, if any rule
-    /// says.
+    /// What the task bar and the layout switcher call the window's app, in place of its
+    /// process name, if any rule says.
     pub layout_name: Option<String>,
     /// The least wide a layout should make the window, title bar included, if any rule says.
     pub minimum_width: Option<i32>,
@@ -224,7 +239,8 @@ pub struct WindowProperties {
 }
 
 impl WindowProperties {
-    /// What the layout list calls a window with these properties whose own title is `title`.
+    /// What the task bar and the layout switcher call a window with these properties whose
+    /// own title is `title`.
     pub fn title_in_layout_list(&self, title: &str) -> String {
         match &self.layout_title {
             Some(layout_title) => layout_title.replace("{title}", title),
@@ -251,14 +267,15 @@ impl PartialEq for Pattern {
     }
 }
 
-/// The colours of the bar that lists the layouts, from `layout-bar { ... }`.
+/// The colours of the desktop's task bar, from `layout-bar { ... }`, which is named for the
+/// bar that listed the layouts, whose place the task bar took.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayoutBar {
     /// The bar itself.
     pub background: Color,
-    /// A layout's button.
+    /// A window's button.
     pub button: Color,
-    /// The button of the layout that's up.
+    /// The button of the window that has the keyboard.
     pub active_button: Color,
 }
 
@@ -675,6 +692,9 @@ fn parse_document(text: &str) -> Result<(Parsed, Vec<Problem>), Vec<Problem>> {
                 command(node).map(|command| parsed.config.spawn_at_startup.push(command))
             }
             "terminal" => command(node).map(|command| parsed.config.terminal = command),
+            "desktop-terminal" => {
+                command(node).map(|command| parsed.config.desktop_terminal = command)
+            }
             "launcher" => command(node).map(|command| parsed.config.launcher = command),
             "brightness-command" => {
                 command(node).map(|command| parsed.config.brightness_command = Some(command))
@@ -740,7 +760,7 @@ fn cursor(
     Ok(())
 }
 
-/// The `layout-bar` block, which sets the colours of the bar that lists the layouts.
+/// The `layout-bar` block, which sets the colours of the desktop's task bar.
 fn layout_bar(
     node: &KdlNode,
     text: &str,
@@ -827,6 +847,7 @@ fn window_rule(
     )?;
 
     let mut always_on_top = None;
+    let mut full_screen_view = None;
     let mut preferred_size = None;
     let mut layout_title = None;
     let mut layout_name = None;
@@ -836,6 +857,7 @@ fn window_rule(
         let line = line_of(text, setting.span().offset());
         let result = match setting.name().value() {
             "always-on-top" => flag(setting).map(|on| always_on_top = Some(on)),
+            "full-screen-view" => flag(setting).map(|on| full_screen_view = Some(on)),
             "preferred-size" => size(setting).map(|size| preferred_size = Some(size)),
             "layout-title" => string(setting).map(|title| layout_title = Some(title)),
             "layout-name" => string(setting).map(|name| layout_name = Some(name)),
@@ -854,6 +876,7 @@ fn window_rule(
         app_id,
         command,
         always_on_top,
+        full_screen_view,
         preferred_size,
         layout_title,
         layout_name,
@@ -1465,22 +1488,46 @@ mod tests {
     }
 
     #[test]
-    fn the_terminal_and_launcher_are_ghostty_and_fuzzel_unless_set() {
+    fn the_terminals_and_launcher_are_ghostty_kitty_and_fuzzel_unless_set() {
         let config = Config::default();
         assert_eq!(config.terminal, ["ghostty", "--gtk-single-instance=false"]);
+        assert_eq!(config.desktop_terminal, ["kitty"]);
         assert_eq!(config.launcher, ["fuzzel"]);
 
         let config = ok(r#"
             terminal "foot" "-e" "tmux"
+            desktop-terminal "alacritty" "--title" "desk"
             launcher "wofi" "--show" "drun"
             "#);
         assert_eq!(config.terminal, ["foot", "-e", "tmux"]);
+        assert_eq!(config.desktop_terminal, ["alacritty", "--title", "desk"]);
         assert_eq!(config.launcher, ["wofi", "--show", "drun"]);
     }
 
     #[test]
     fn a_bad_terminal_or_launcher_turns_the_file_down() {
-        assert_eq!(lines("terminal\nlauncher 3\n"), [Some(1), Some(2)]);
+        assert_eq!(
+            lines("terminal\nlauncher 3\ndesktop-terminal\n"),
+            [Some(1), Some(2), Some(3)]
+        );
+    }
+
+    #[test]
+    fn a_window_rule_can_make_a_window_a_full_screen_view() {
+        let config = ok(r#"
+            window-rules {
+                window title="." app-id="^kagami$" { full-screen-view; }
+                window title="^Settings$" app-id="^kagami$" { full-screen-view #false; }
+            }
+            "#);
+        let is_view = |title, app_id| {
+            config
+                .window_properties(&names(title, app_id, ""))
+                .full_screen_view
+        };
+        assert!(is_view("Mac", "kagami"));
+        assert!(!is_view("Settings", "kagami"));
+        assert!(!is_view("Mac", "google-chrome"));
     }
 
     #[test]

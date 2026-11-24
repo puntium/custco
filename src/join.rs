@@ -1,4 +1,4 @@
-//! Windows that ask to join a layout rather than get one of their own, through
+//! Windows that ask to join a managed layout rather than open on the desktop, through
 //! `custco_layouts_v1`. That's a protocol of custco's own, in
 //! `protocols/custco-layouts-v1.xml`, for apps written to work with custco, as weblet is.
 //!
@@ -6,8 +6,7 @@
 //! as the one it goes with. What it asked is kept on the window's surface until the window
 //! opens, which is when `crate::layouts` decides where it goes. A request from the same
 //! client always arrives before that client's first commit of the window, so there's no
-//! guessing at which window was meant, the way there is for a tab pulled out of Chrome
-//! (`crate::tear_off`).
+//! guessing at which window was meant.
 
 use std::sync::Mutex;
 
