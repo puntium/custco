@@ -667,9 +667,10 @@ impl State {
             .map(|(output, _)| output)
     }
 
-    /// Lays the outputs out side by side, then rescues whatever that left off screen and fits
-    /// the windows to the room there is now. Call whenever an output comes, goes or changes
-    /// size.
+    /// Lays the outputs out side by side, puts the windows that have been on these screens
+    /// before back where they were, then rescues whatever is left off screen and fits the
+    /// windows to the room there is now. Call whenever an output comes, goes or changes size,
+    /// with `remember_window_places` called before the change.
     pub fn arrange_outputs(&mut self) {
         let outputs: Vec<Output> = self.space.outputs().cloned().collect();
         let mut x = 0;
@@ -687,6 +688,7 @@ impl State {
         if self.space.outputs().next().is_some() {
             self.rescue_pointer();
             self.refit_fullscreen_windows();
+            self.restore_window_places();
             self.rescue_windows();
             self.refit_windows();
             self.arrange_layout();

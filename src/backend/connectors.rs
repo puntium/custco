@@ -180,6 +180,12 @@ impl Monitor {
         })
     }
 
+    /// What tells this monitor from every other, the same each time it's plugged in: its
+    /// maker, model code and serial.
+    pub fn identity(&self) -> String {
+        format!("{} {:04x} {}", self.make, self.product, self.serial())
+    }
+
     /// The serial the monitor spells out, or failing that its serial number.
     pub fn serial(&self) -> String {
         self.serial_text
@@ -278,6 +284,10 @@ mod tests {
         assert_eq!(monitor.product, 0xae3a);
         assert_eq!(monitor.model.as_deref(), Some("StudioDisplay"));
         assert_eq!(monitor.serial(), "ABC123");
+        assert_eq!(
+            monitor.identity(),
+            format!("{} {:04x} ABC123", monitor.make, monitor.product)
+        );
     }
 
     #[test]

@@ -5,6 +5,8 @@
 //! A window is fitted as it appears, which is the first its size is known, so a new window
 //! never opens hanging off the bottom of the screen. It's fitted again whenever its client
 //! changes its size unasked, and whenever the room changes, as when a screen is unplugged.
+//! A window that has been on the screen it ends up on is put back where it was there first
+//! (`crate::screen_memory`), and fitting is for the rest.
 //! Clients are also told how much room there is before they first draw, so the ones that
 //! listen open at a size that fits to begin with.
 //!
@@ -23,7 +25,7 @@ use smithay::{
 use crate::{
     fullscreen,
     resize::{self, window_size_limits},
-    snap,
+    screen_memory, snap,
     squeeze::{self, inset_for_moves},
     state::State,
     titlebar,
@@ -144,6 +146,11 @@ impl State {
         }
         // A layout has already found room for the windows it places.
         if self.is_placed_by_layout(window) {
+            return;
+        }
+        // The size a window is drawn at says nothing until it has caught up with the size it
+        // had on this screen. It's fitted when it draws at that.
+        if screen_memory::is_being_restored(window) {
             return;
         }
         // A window that hasn't drawn yet is fitted when it appears.

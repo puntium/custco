@@ -158,8 +158,18 @@ impl State {
     /// The part of `output` there is for windows with what's up now: what panels haven't
     /// reserved, less the task bar while the desktop is up.
     pub fn usable_area(&self, output: &Output) -> Rectangle<i32, Logical> {
+        if self.desktop_is_up() {
+            self.desktop_area(output)
+        } else {
+            self.area_under_panels(output)
+        }
+    }
+
+    /// The part of `output` there is for the desktop's windows, whether or not the desktop is
+    /// up: what panels haven't reserved, less the task bar.
+    pub fn desktop_area(&self, output: &Output) -> Rectangle<i32, Logical> {
         let mut area = self.area_under_panels(output);
-        if let (true, Some(geometry)) = (self.desktop_is_up(), self.space.output_geometry(output)) {
+        if let Some(geometry) = self.space.output_geometry(output) {
             // The task bar is custco's own, along the bottom of the output.
             let bar_top = geometry.loc.y + geometry.size.h - bar::height_for(geometry.size);
             area.size.h = area.size.h.min(bar_top - area.loc.y).max(0);

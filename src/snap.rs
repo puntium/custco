@@ -3,7 +3,8 @@ use std::cell::RefCell;
 use smithay::{
     desktop::Window,
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
-    utils::{Logical, Rectangle, Serial},
+    utils::{Logical, Point, Rectangle, Serial},
+    wayland::shell::xdg::ToplevelSurface,
 };
 
 use crate::{fullscreen, state::State, titlebar};
@@ -136,6 +137,24 @@ pub struct Kept {
     snapped: Option<Snapped>,
 }
 
+impl Kept {
+    /// The window's geometry, title bar left out, which for a snapped window is where its
+    /// snap has it.
+    pub fn rect(&self) -> Rectangle<i32, Logical> {
+        self.rect
+    }
+
+    /// The same place `offset` away, along with where the window goes back to when it's
+    /// unsnapped.
+    pub fn moved_by(mut self, offset: Point<i32, Logical>) -> Self {
+        self.rect.loc += offset;
+        if let Some(snapped) = &mut self.snapped {
+            snapped.unsnapped.loc += offset;
+        }
+        self
+    }
+}
+
 fn snap_of(window: &Window) -> &WindowSnap {
     window.user_data().insert_if_missing(WindowSnap::default);
     window
@@ -254,16 +273,44 @@ impl State {
             return None;
         }
         let location = self.space.element_location(window)?;
+        Some(self.kept_at(window, location))
+    }
+
+    /// How `window` is snapped and how big it is, as a window at `location`, which is where
+    /// it is on screen or where it will be when it's back there.
+    pub fn kept_at(&self, window: &Window, location: Point<i32, Logical>) -> Kept {
         // The size last asked of the client is where the window is headed, which it may not
         // have drawn at yet.
         let asked = window
             .toplevel()
             .and_then(|toplevel| toplevel.with_pending_state(|state| state.size))
             .filter(|size| !size.is_empty());
-        Some(Kept {
+        Kept {
             rect: Rectangle::new(location, asked.unwrap_or(window.geometry().size)),
             snapped: *snap_of(window).borrow(),
-        })
+        }
+    }
+
+    /// Puts `window` back the way `kept` has it, snapped or not, on the screen whose room
+    /// for windows is `area`: in its snap's place there, or where it was, brought within the
+    /// room. A window that's off screen stays off, and comes back there. Returns the
+    /// configure asking for its size.
+    pub fn put_back(
+        &mut self,
+        window: &Window,
+        kept: Kept,
+        area: Rectangle<i32, Logical>,
+    ) -> Option<Serial> {
+        let place = kept.snapped.map(|snapped| snapped.place);
+        let unsnapped = kept.snapped.map_or(kept.rect, |snapped| snapped.unsnapped);
+        let target = self.target_in(window, place, unsnapped, area);
+        *snap_of(window).borrow_mut() = kept.snapped;
+        let maximized = place == Some(Place::Maximized);
+        if self.is_on_screen(window) {
+            return self.place_window(window, target, maximized);
+        }
+        crate::layouts::set_whereabouts(window, target.loc);
+        ask_for(window.toplevel()?, target, maximized)
     }
 
     /// Puts `window` at `target`, title bar left out, as a window that isn't snapped, on
@@ -346,20 +393,30 @@ impl State {
         self.drop_resize_anchor(window);
         self.drop_squeeze(window);
         self.map_window(window, target.loc, false);
-        toplevel.with_pending_state(|state| {
-            state.size = Some(target.size);
-            if maximized {
-                state.states.set(xdg_toplevel::State::Maximized);
-            } else {
-                state.states.unset(xdg_toplevel::State::Maximized);
-            }
-        });
-        // Before its first configure, a client gets all this in that.
-        if toplevel.is_initial_configure_sent() {
-            toplevel.send_pending_configure()
+        ask_for(toplevel, target, maximized)
+    }
+}
+
+/// Asks a window's client for the size of `target`, maximized or not, and returns the
+/// configure that asks.
+fn ask_for(
+    toplevel: &ToplevelSurface,
+    target: Rectangle<i32, Logical>,
+    maximized: bool,
+) -> Option<Serial> {
+    toplevel.with_pending_state(|state| {
+        state.size = Some(target.size);
+        if maximized {
+            state.states.set(xdg_toplevel::State::Maximized);
         } else {
-            None
+            state.states.unset(xdg_toplevel::State::Maximized);
         }
+    });
+    // Before its first configure, a client gets all this in that.
+    if toplevel.is_initial_configure_sent() {
+        toplevel.send_pending_configure()
+    } else {
+        None
     }
 }
 

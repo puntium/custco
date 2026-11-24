@@ -35,6 +35,7 @@ mod power_key;
 mod reload;
 mod resize;
 mod rules;
+mod screen_memory;
 mod screenshot;
 mod scroll_move;
 mod search;

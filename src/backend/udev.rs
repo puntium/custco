@@ -52,7 +52,7 @@ use smithay::{
 use smithay_drm_extras::drm_scanner::DrmScanner;
 
 use super::{
-    connectors::Report,
+    connectors::{Monitor, Report},
     pacing::{Pacer, Slot},
     scene_elements,
     settle::Settling,
@@ -63,7 +63,7 @@ use crate::{
     config::{Config, DeviceId},
     globals,
     lid::{self, is_built_in},
-    power_key,
+    power_key, screen_memory,
     state::State,
 };
 
@@ -452,6 +452,8 @@ impl State {
         if !self.udev().session.is_active() {
             return;
         }
+        // The windows are still where they were on the screens as they've been.
+        self.remember_window_places();
         self.sync_screens();
         self.follow_preferred_modes();
         self.arrange_outputs();
@@ -596,6 +598,15 @@ impl State {
                 model: "Unknown".into(),
             },
         );
+        // Windows know a screen by its monitor, which can be on another connector next time.
+        let monitor = self
+            .udev()
+            .reported
+            .get(&connector.handle())
+            .and_then(|report| report.monitor.as_ref())
+            .map(Monitor::identity);
+        let monitor = monitor.unwrap_or_else(|| name.clone());
+        screen_memory::name_screen(&output, monitor.clone());
         let mode = Mode::from(drm_mode);
         let scale = configured_scale().unwrap_or_else(|| guess_scale(mode.size.w, width));
         output.set_preferred(mode);
@@ -619,7 +630,7 @@ impl State {
             }
         };
 
-        tracing::info!(name, size = ?mode.size, scale, "screen turned on");
+        tracing::info!(name, monitor, size = ?mode.size, scale, "screen turned on");
         let global = output.create_global::<State>(&self.display_handle);
         self.space.map_output(&output, (0, 0));
         self.udev().surfaces.insert(

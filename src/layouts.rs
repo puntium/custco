@@ -285,6 +285,16 @@ fn is_on_top_in(window: &Window, current: Workspace) -> bool {
     data.on_top_everywhere.get() || data.on_top.borrow().contains(&current)
 }
 
+/// Whether `window` lives on the desktop, where it floats wherever the user has it.
+pub fn is_desktop_window(window: &Window) -> bool {
+    role(window) == Role::Desktop
+}
+
+/// Changes where a window that's off screen comes back when it's next shown.
+pub fn set_whereabouts(window: &Window, location: Point<i32, Logical>) {
+    in_layouts(window).hidden_at.set(Some(location));
+}
+
 /// Whether `window` is minimized.
 pub fn is_minimized(window: &Window) -> bool {
     in_layouts(window).minimized.get()
@@ -1275,6 +1285,12 @@ impl State {
 
     pub fn is_on_screen(&self, window: &Window) -> bool {
         self.space.element_location(window).is_some()
+    }
+
+    /// Where `window` is, or for one that's off screen, where it was when it went.
+    pub fn whereabouts(&self, window: &Window) -> Option<Point<i32, Logical>> {
+        let on_screen = self.space.element_location(window);
+        on_screen.or_else(|| in_layouts(window).hidden_at.get())
     }
 
     /// Takes `window` off the screen, leaving it to fade out where it was.

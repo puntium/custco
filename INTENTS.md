@@ -226,6 +226,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - custco is robust to a quickly changing screen topology, such as while docking to the XDR, where a screen can appear and then be removed or modified a moment later. Screens coming and going quickly doesn't take down the apps that are running.
 - The log shows what custco sees of monitor changes, not only what it does about them: a line whenever a connector's state changes, with the connector's name and whether it's connected, the monitor's make, model and serial from its EDID, the modes on offer and which is preferred, and its tile group and position if it has one. Every line for a screen turning off gives the reason.
 - A newly plugged-in screen isn't announced to apps until it has stayed connected for a short settle time, so a screen that appears and is gone again a moment later is never seen by any app.
+- On the desktop workspace, custco remembers how windows were positioned on each monitor, so that when monitors are plugged and unplugged, windows go back to their remembered positions and sizes. For each screen it remembers the last size and position each window had on that screen, assuming screens can be identified in a stable manner. The main use case is plugging the laptop, in clamshell mode, into the XDR at home and an Apple Studio Display in the office.
 
 ### Clients and protocols
 
@@ -536,3 +537,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - Asked why Telegram can show its unread count as a badge on its task bar icon under Plasma but not under custco, and whether there's another protocol custco could support. On hearing that it's a D-Bus signal (`com.canonical.Unity.LauncherEntry`) rather than a Wayland protocol, and that custco could listen for it and draw the count on the app's icon, asked for that to be implemented.
 - After hearing that on the slim task bar a badge covers most of the small icon, asked for it to be drawn somewhere else there, like on the right side of the button, instead of on top of the icon.
+- Asked for the desktop workspace to remember how windows were positioned on each monitor, so that plugging and unplugging monitors puts windows back at their remembered positions and sizes: for each screen, the last size and position each window had there, assuming screens can be identified in a stable manner. The main use case is the laptop in clamshell mode, plugged into the XDR at home and an Apple Studio Display in the office.

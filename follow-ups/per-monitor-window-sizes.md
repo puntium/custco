@@ -20,6 +20,11 @@ How things stand today:
 - A move already knows which monitor it's over. Both kinds of move hand `squeeze_move` the
   usable area of the output under the pointer: `WindowGrab::motion` in `src/grabs.rs` for
   drags, and `src/scroll_move.rs` for two-finger moves.
+- Since 2026-11-24 the desktop's windows do remember their place and size on each monitor
+  (`src/screen_memory.rs`), but that's only noted and put back when monitors are plugged in
+  and unplugged. A drag from one lit monitor to another doesn't look at it. A fix here could
+  read the same memory, which already tells monitors apart by their EDID rather than by
+  `Output::name()`.
 - A move doesn't fit the window to the monitor it lands on. `squeezed_frame` only squeezes
   against the sides, and a window too tall for the screen keeps its height. Fitting
   (`src/fit.rs`) runs when a window appears, when its client resizes it, and when screens
