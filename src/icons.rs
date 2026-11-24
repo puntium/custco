@@ -115,6 +115,16 @@ fn desktop_file_icon(app: &str, dirs: &[PathBuf]) -> Option<String> {
     })
 }
 
+/// The `StartupWMClass` of `<id>.desktop`, wherever it is: what its app's windows go by, when
+/// that isn't the file's name.
+pub fn startup_wm_class(id: &str) -> Option<String> {
+    data_dirs().iter().find_map(|dir| {
+        let path = dir.join("applications").join(format!("{id}.desktop"));
+        let contents = std::fs::read_to_string(path).ok()?;
+        desktop_entry_value(&contents, "StartupWMClass")
+    })
+}
+
 /// What `key` is set to in a desktop file's `[Desktop Entry]` group.
 fn desktop_entry_value(contents: &str, key: &str) -> Option<String> {
     let mut in_entry = false;
@@ -374,9 +384,18 @@ mod tests {
     fn the_desktop_entrys_icon_is_read_and_other_groups_are_skipped() {
         let contents =
             "[Desktop Entry]\nName=Foot\nIcon = foot\n[Desktop Action new]\nIcon=other\n";
-        assert_eq!(desktop_entry_value(contents, "Icon").as_deref(), Some("foot"));
-        assert_eq!(desktop_entry_value("[Desktop Action x]\nIcon=a\n", "Icon"), None);
-        assert_eq!(desktop_entry_value("[Desktop Entry]\nIconic=a\n", "Icon"), None);
+        assert_eq!(
+            desktop_entry_value(contents, "Icon").as_deref(),
+            Some("foot")
+        );
+        assert_eq!(
+            desktop_entry_value("[Desktop Action x]\nIcon=a\n", "Icon"),
+            None
+        );
+        assert_eq!(
+            desktop_entry_value("[Desktop Entry]\nIconic=a\n", "Icon"),
+            None
+        );
     }
 
     #[test]

@@ -5,7 +5,9 @@
 //! another: its icon, its app's name and its title. Every button is the same colour but the
 //! one for the window that has the keyboard, which has a colour of its own. Those two colours
 //! and the bar's are the config file's (`layout-bar`, named for the bar this one took the
-//! place of). A minimized window's icon and text are washed out, and a button lights up while
+//! place of). An app's count of things unread is a tag on its icon (`crate::badges`), or at
+//! the right hand end of its button on the slim bar. A
+//! minimized window's icon and text are washed out, and a button lights up while
 //! its window is asking for attention. A click on one brings its window to the front, or
 //! minimizes the window that's in use. The buttons sit in the middle of the bar.
 //!
@@ -41,6 +43,7 @@ use smithay::{
 
 use crate::{
     backend::Element,
+    badges,
     config::{Color, LayoutBar},
     switcher::{draw_icon, find_icon, forget_icons_past, icon_key, Icons, ICONS_KEPT},
     titlebar::{
@@ -70,6 +73,9 @@ pub struct Metrics {
     /// The size of the app's name, when it has a line to itself over the title.
     name_size: Option<f32>,
     title_size: f32,
+    /// The size of the number on an app's count (`crate::badges`), when the count goes at
+    /// the right hand end of the button because the icon is too small to carry it.
+    badge_size: Option<f32>,
 }
 
 /// For a laptop's screen.
@@ -84,6 +90,7 @@ const SLIM: Metrics = Metrics {
     initial_size: 11.0,
     name_size: None,
     title_size: 10.5,
+    badge_size: Some(9.5),
 };
 
 /// For a big screen.
@@ -98,6 +105,7 @@ const TALL: Metrics = Metrics {
     initial_size: 16.0,
     name_size: Some(14.0),
     title_size: 11.0,
+    badge_size: None,
 };
 
 /// A screen at least this big, in logical pixels, gets the tall bar. A 5K or 6K display at
@@ -327,6 +335,8 @@ struct ButtonLook {
     process: String,
     /// The icon the window has set for itself, if any.
     own_icon: Option<OwnIcon>,
+    /// The count its app wants on its icon, if any (`crate::badges`).
+    badge: Option<u32>,
     minimized: bool,
     in_use: bool,
     attention: bool,
@@ -441,6 +451,7 @@ impl BarPainter {
             let look = ButtonLook {
                 title: entry.title.clone(),
                 name: entry.name.clone(),
+                badge: badges::of(app_id.as_deref()),
                 app_id,
                 process: titlebar::process_name_of(&entry.window),
                 own_icon: toplevel_icon::of(&entry.window),
@@ -519,7 +530,8 @@ fn paint_back(width: i32, height: i32, scale: i32, paper: Rgb) -> MemoryRenderBu
     )
 }
 
-/// A window's button: its icon and, if there's room, its app's name and its title. The button
+/// A window's button: its icon, with its app's count on it if it has one, and, if there's
+/// room, its app's name and its title. The button
 /// of the window that has the keyboard has a colour of its own. On a minimized window's the
 /// icon and the text are washed out. While the window is asking for attention the button is
 /// lit up instead.
@@ -551,9 +563,20 @@ fn paint_button(
     let icon_pixels = metrics.icon * scale;
     let text_room_min = (TEXT_ROOM_MIN * scale) as f32;
     let text_left = (line + pad + icon_pixels + pad) as f32;
-    let text_right = (width - line - pad) as f32;
+    let edge = width - line - pad;
+    // On a bar whose icons are too small for it, the app's count goes at the right hand end
+    // of the button, if it fits beside the icon. It takes its room from the text.
+    let side_tag = look
+        .badge
+        .zip(metrics.badge_size)
+        .map(|(count, size)| badges::Tag::new(text, count, size, s))
+        .filter(|tag| edge - tag.width >= text_left as i32);
+    let text_right = match &side_tag {
+        Some(tag) => (edge - tag.width - pad) as f32,
+        None => edge as f32,
+    };
     let with_name = text_right - text_left >= text_room_min;
-    let icon_left = if with_name {
+    let icon_left = if with_name || side_tag.is_some() {
         line + pad
     } else {
         ((width - icon_pixels) / 2).max(0)
@@ -595,6 +618,21 @@ fn paint_button(
             let y = baseline(icon_top, bottom, metrics.initial_size, s);
             text.draw_text(&mut canvas, &letter, letter_x, y, opacity);
         }
+    }
+    if let Some(tag) = &side_tag {
+        tag.draw(&mut canvas, text, edge, (height - tag.height) / 2, tint);
+    } else if let Some(count) = look.badge {
+        let right = icon_left + icon_pixels;
+        badges::paint(
+            &mut canvas,
+            text,
+            count,
+            right,
+            icon_top,
+            icon_pixels,
+            s,
+            tint,
+        );
     }
 
     if with_name {

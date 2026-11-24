@@ -241,6 +241,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - There's no global switch that accepts every stale token, the way niri's `honor-xdg-activation-with-invalid-serial` does, since that lets any app raise itself at any time. A per-app allow-list in the config may be wanted later, but isn't built for now.
 - custco supports the xdg-toplevel-icon protocol (`xdg_toplevel_icon_v1`), which lets apps set their windows' icons, and logs enough to know when apps are setting icons.
 - The icons that apps set for their windows this way are used in the layout bar and the Alt+Tab switcher.
+- An app's unread count shows as a badge on its icon in the task bar, as it does under Plasma, for apps like Telegram that announce one. On the slim task bar the badge is at the right side of the button rather than on top of the icon. custco listens for the D-Bus signal apps use for this (`com.canonical.Unity.LauncherEntry`), since Wayland has no protocol for it.
 - custco supports the wlr-foreign-toplevel-management protocol, so programs like Quickshell that are interested in which windows the user focuses are notified.
 - custco logs when a client disconnects, with the reason, so the log can say directly why an app lost its connection.
 - custco logs when it rejects an activation token and when it accepts one because of a click on the shell, since rejecting silently made this hard to diagnose.
@@ -530,3 +531,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Settled some of it. There's a single desktop workspace and many full screen views. Every window that isn't explicitly managed goes to the desktop workspace, Chrome, Slack and Signal included, which changes the rule that each app gets its own layout. Managed apps declare themselves through a protocol, with terminals excepted to start with. Terminals can be on the desktop too, with a different terminal like kitty installed to tell them apart. The task bar is built into custco, and the layout bar goes, with its styling kept for the task bar. Minimize on the desktop is a normal minimize. A full screen view covers everything, with no task bar, but leaves the Quickshell bar and the title bar showing.
 - Left undecided how the managed kind is divided up and navigated: probably a layout per task or workstream, and either one flat Super+Tab list or sub-navigation within the managed view.
 - Tried the hybrid in a nested session and asked for it to be committed and pushed.
+
+### 2026-11-24
+
+- Asked why Telegram can show its unread count as a badge on its task bar icon under Plasma but not under custco, and whether there's another protocol custco could support. On hearing that it's a D-Bus signal (`com.canonical.Unity.LauncherEntry`) rather than a Wayland protocol, and that custco could listen for it and draw the count on the app's icon, asked for that to be implemented.
+- After hearing that on the slim task bar a badge covers most of the small icon, asked for it to be drawn somewhere else there, like on the right side of the button, instead of on top of the icon.

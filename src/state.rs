@@ -58,6 +58,7 @@ use smithay::{
 use crate::{
     attention,
     backend::{Backend, Painters},
+    badges,
     bar::{self, BarPainter},
     brightness::{self, Backlight},
     config::{Config, Xkb},
@@ -239,6 +240,16 @@ impl State {
             })
             .expect("the event loop takes a channel");
         locale1::watch(sender);
+        let (sender, receiver) = channel::channel();
+        event_loop
+            .handle()
+            .insert_source(receiver, |event, _, state: &mut Self| {
+                if let channel::Event::Msg(()) = event {
+                    state.queue_redraw();
+                }
+            })
+            .expect("the event loop takes a channel");
+        badges::watch(sender);
         let (screenshots_taken, receiver) = channel::channel();
         event_loop
             .handle()

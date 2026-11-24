@@ -36,7 +36,7 @@ use smithay::{
 use smithay::utils::SERIAL_COUNTER;
 
 use crate::{
-    fade,
+    badges, fade,
     icons::{self, Icon},
     layouts::Workspace,
     state::State,
@@ -462,11 +462,14 @@ impl State {
     }
 }
 
+/// A window's title, app ID and process name, the icon it has set, if any, and the count its
+/// app wants on its icon, if any (`crate::badges`).
+type Entry = (String, Option<String>, String, Option<OwnIcon>, Option<u32>);
+
 /// What the strip showed last time, to know whether to paint it again.
 #[derive(PartialEq)]
 struct Appearance {
-    /// Each window's title, app ID and process name, and the icon it has set, if any.
-    entries: Vec<(String, Option<String>, String, Option<OwnIcon>)>,
+    entries: Vec<Entry>,
     cursor: usize,
     output_width: i32,
     buffer_scale: i32,
@@ -503,7 +506,8 @@ impl SwitcherPainter {
                 .map(|window| {
                     let (title, app_id) = titlebar::toplevel_names(window);
                     let process = titlebar::process_name_of(window);
-                    (title, app_id, process, toplevel_icon::of(window))
+                    let badge = badges::of(app_id.as_deref());
+                    (title, app_id, process, toplevel_icon::of(window), badge)
                 })
                 .collect(),
             cursor: view.cursor,
@@ -543,7 +547,7 @@ impl SwitcherPainter {
 
         let icon_pixels = ICON * scale;
         forget_icons_past(&mut self.icons, ICONS_KEPT);
-        for (_, app_id, process, own) in &appearance.entries {
+        for (_, app_id, process, own, _) in &appearance.entries {
             let (own, app_id) = (own.as_ref(), app_id.as_deref());
             self.icons
                 .entry((icon_key(own, app_id, process), icon_pixels))
@@ -559,7 +563,7 @@ impl SwitcherPainter {
         canvas.fill(0, 0, line, height, INK);
         canvas.fill(width - line, 0, width, height, INK);
 
-        for (i, (_, app_id, process, own)) in appearance.entries.iter().enumerate() {
+        for (i, (_, app_id, process, own, badge)) in appearance.entries.iter().enumerate() {
             let chosen = i == appearance.cursor;
             let cell = layout.cell(i as i32);
             let (cell_left, row_top) = (cell.x * scale, cell.y * scale);
@@ -621,10 +625,23 @@ impl SwitcherPainter {
                     );
                 }
             }
+            if let Some(count) = *badge {
+                let right = icon_left + icon_pixels;
+                badges::paint(
+                    &mut canvas,
+                    text,
+                    count,
+                    right,
+                    icon_top,
+                    icon_pixels,
+                    s,
+                    tint,
+                );
+            }
         }
 
         // The chosen window's title, or its process when it has no title yet.
-        let (title, _, process, _) = &appearance.entries[appearance.cursor];
+        let (title, _, process, ..) = &appearance.entries[appearance.cursor];
         let caption = if title.is_empty() { process } else { title };
         let ellipsis = text.shape("…", Weight::EXTRA_BOLD, CAPTION_SIZE * s, TITLE_TRACKING);
         let caption = text

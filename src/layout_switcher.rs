@@ -36,6 +36,7 @@ use smithay::{
 
 use crate::{
     backend::Element,
+    badges,
     bar::{baseline, slab},
     layouts::Workspace,
     switcher::{draw_icon, find_icon, forget_icons_past, icon_key, Icons, ICONS_KEPT},
@@ -264,6 +265,8 @@ struct CardLook {
     process: String,
     /// The icon the window has set for itself, if any.
     own_icon: Option<OwnIcon>,
+    /// The count its app wants on its icon, if any (`crate::badges`).
+    badge: Option<u32>,
     chosen: bool,
     preview: Size<i32, Logical>,
     size: Size<i32, Logical>,
@@ -358,6 +361,7 @@ impl LayoutSwitcherPainter {
             let look = CardLook {
                 title: card.title.clone(),
                 name: card.name.clone(),
+                badge: badges::of(app_id.as_deref()),
                 app_id,
                 process,
                 own_icon,
@@ -563,6 +567,19 @@ fn paint_card(
             let y = baseline(icon_top, bottom, NAME_SIZE, s);
             text.draw_text(&mut canvas, &letter, letter_x, y, opacity);
         }
+    }
+    if let Some(count) = look.badge {
+        let right = icon_left + icon_pixels;
+        badges::paint(
+            &mut canvas,
+            text,
+            count,
+            right,
+            icon_top,
+            icon_pixels,
+            s,
+            tint,
+        );
     }
 
     let text_left = (icon_left + icon_pixels + CAPTION_GAP * scale) as f32;

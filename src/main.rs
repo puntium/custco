@@ -2,6 +2,7 @@ mod accel;
 mod arrange;
 mod attention;
 mod backend;
+mod badges;
 mod bar;
 mod brightness;
 mod capture;
