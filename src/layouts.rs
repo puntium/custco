@@ -94,7 +94,8 @@ impl Workspace {
 enum Kind {
     /// Its windows are arranged side by side, and others can join them.
     Managed,
-    /// Its one window looks into another system, and fills the screen under the panels.
+    /// Its one window looks into another system, and fills the screen under the panels, with
+    /// no title bar.
     View,
 }
 
@@ -236,6 +237,8 @@ struct InLayouts {
     /// Whether it's minimized, which only a window on the desktop can be: it's off the
     /// screen, and still on the task bar.
     minimized: Cell<bool>,
+    /// Whether it's the window of a full screen view.
+    view: Cell<bool>,
     /// Where the window was when it last went off screen.
     hidden_at: Cell<Option<Point<i32, Logical>>>,
     /// Fading in or out. A window that never has is fully opaque.
@@ -288,6 +291,12 @@ fn is_on_top_in(window: &Window, current: Workspace) -> bool {
 /// Whether `window` lives on the desktop, where it floats wherever the user has it.
 pub fn is_desktop_window(window: &Window) -> bool {
     role(window) == Role::Desktop
+}
+
+/// Whether `window` is the window of a full screen view. It fills the screen under the panels
+/// there, so it has no title bar, which would only offer what makes no sense for it.
+pub fn is_view_window(window: &Window) -> bool {
+    in_layouts(window).view.get()
 }
 
 /// Changes where a window that's off screen comes back when it's next shown.
@@ -406,6 +415,24 @@ impl Layouts {
     /// Whether `workspace` is still there to bring up, which the desktop always is.
     fn has(&self, workspace: Workspace) -> bool {
         workspace.layout().is_none_or(|id| self.get(id).is_some())
+    }
+
+    /// What has that number, counting from 0, if anything has: the desktop is the first, and
+    /// the layouts follow in the order they're numbered in.
+    fn numbered(&self, index: usize) -> Option<Workspace> {
+        match index.checked_sub(1) {
+            None => Some(Workspace::Desktop),
+            Some(index) => {
+                let layout = self.order.get(index);
+                layout.map(|layout| Workspace::Layout(layout.id))
+            }
+        }
+    }
+
+    /// What has that number, unless it's what's up already.
+    fn numbered_elsewhere(&self, index: usize) -> Option<Workspace> {
+        self.numbered(index)
+            .filter(|workspace| *workspace != self.current)
     }
 
     /// The layout `id`, if it's a managed one, which is the kind a window can join.
@@ -547,6 +574,7 @@ impl State {
         let id = self.layouts.next_id;
         self.layouts.next_id += 1;
         let output = self.output_at(self.pointer_location()).cloned();
+        in_layouts(window).view.set(kind == Kind::View);
         self.layouts.order.push(Layout {
             id,
             kind,
@@ -1018,16 +1046,15 @@ impl State {
     /// Super+1 and so on: brings up whatever has that number, counting from 0, if anything
     /// has. The desktop is the first, and the layouts follow in the order they were made.
     pub fn go_to_numbered(&mut self, index: usize) {
-        let workspace = match index.checked_sub(1) {
-            None => Some(Workspace::Desktop),
-            Some(index) => {
-                let layout = self.layouts.order.get(index);
-                layout.map(|layout| Workspace::Layout(layout.id))
-            }
-        };
-        if let Some(workspace) = workspace {
+        if let Some(workspace) = self.layouts.numbered(index) {
             self.go_to(workspace);
         }
+    }
+
+    /// Whether Super and that number would bring up something other than what's up. A client
+    /// that inhibits custco's shortcuts gets the key when it wouldn't.
+    pub fn goes_elsewhere(&self, index: usize) -> bool {
+        self.layouts.numbered_elsewhere(index).is_some()
     }
 
     /// Super+Tab: brings up what was up before this, and with Super still held, what was up
@@ -1209,6 +1236,7 @@ impl State {
     /// of gets the first of its sub windows as its primary instead, and with none, goes. If
     /// that was the layout that's up, what was up before it comes up.
     fn evict(&mut self, window: &Window) {
+        in_layouts(window).view.set(false);
         let layouts = &mut self.layouts;
         layouts.desktop.retain(|other| other != window);
         layouts.desktop_stack.retain(|other| other != window);
@@ -1657,6 +1685,18 @@ mod tests {
         assert!(layouts.has(Workspace::Desktop));
         assert!(!layouts.has(Workspace::Layout(3)));
         assert_eq!(layouts.current, Workspace::Desktop);
+    }
+
+    #[test]
+    fn a_number_goes_elsewhere_only_when_something_else_has_it() {
+        let mut layouts = Layouts::new();
+        // On the desktop, with no layouts: its own number goes nowhere, and nor do the rest.
+        assert_eq!(layouts.numbered_elsewhere(0), None);
+        assert_eq!(layouts.numbered_elsewhere(1), None);
+        // From a layout, the desktop's number goes back to it.
+        layouts.current = Workspace::Layout(3);
+        assert_eq!(layouts.numbered_elsewhere(0), Some(Workspace::Desktop));
+        assert_eq!(layouts.numbered_elsewhere(1), None);
     }
 
     #[test]

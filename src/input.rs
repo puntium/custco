@@ -414,7 +414,8 @@ impl State {
     fn on_key<I: InputBackend>(&mut self, event: I::KeyboardKeyEvent) {
         let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
         let key_state = event.state();
-        // A client that inhibits shortcuts gets all of them while it has focus, except Win+Escape.
+        // A client that inhibits shortcuts gets them while it has focus, except Win+Escape, the
+        // switchers, and Win and a number that has something else to bring up.
         let inhibitor = keyboard
             .current_focus()
             .and_then(|surface| self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface));
@@ -429,7 +430,7 @@ impl State {
             key_state,
             SERIAL_COUNTER.next_serial(),
             event.time_msec(),
-            |_, modifiers, keysym| {
+            |state, modifiers, keysym| {
                 let sym = keysym.modified_sym().raw();
                 // Like Win+Escape, this works whatever the client inhibits.
                 if screenshotting {
@@ -455,7 +456,15 @@ impl State {
                     return FilterResult::Intercept(action);
                 }
                 if inhibited {
-                    return FilterResult::Forward;
+                    // Win and a number still work, as the way out of a full screen view whose
+                    // client inhibits, like kagami while it has the keyboard grabbed. The
+                    // client gets the key when the number has nothing else to bring up.
+                    return match layout_key(modifiers, sym) {
+                        Some(layout) if state.goes_elsewhere(layout) => {
+                            FilterResult::Intercept(Action::GoToLayout(layout))
+                        }
+                        _ => FilterResult::Forward,
+                    };
                 }
                 if win_alone(modifiers) && sym == keysyms::KEY_Return {
                     return FilterResult::Intercept(Action::OpenTerminal);

@@ -41,6 +41,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - When custco runs nested inside another compositor, it asks the outer compositor to inhibit its keyboard shortcuts, so they go to custco instead.
 - Shortcuts aren't special-cased for nested mode. They're the same nested as in a session.
 - custco honours keyboard shortcut inhibition from its own clients, so a custco nested inside custco gets its shortcuts too. Win+Escape is the escape switch from a client that's inhibiting custco's shortcuts.
+- Super+number is handled by custco even while a client is inhibiting its shortcuts, as kagami does in grab mode, so there's a way back out of a full screen view. When there's nothing for the number to switch to, the key goes to the app.
 - The keyboard's xkb settings come from systemd-localed, the ones `localectl set-x11-keymap` sets, the way niri does it, so the user's Caps Lock to Ctrl remap works with custco as the root compositor.
 
 ### Title bars
@@ -121,7 +122,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - The desktop's task bar is built into custco, for performance, integration and simplicity. It has the same styling as the layout bar had.
 - Minimize on the desktop workspace is a normal minimize.
 - Terminals can live on the desktop workspace too. To keep that simple, a different terminal, something like kitty, is installed for it, to tell the two apart.
-- A second kind of layout houses a full screen view into another system, like kagami into a remote Mac, or maybe a full screen VM. There can be many of these. A view covers basically everything, with no task bar, but the Quickshell bar and the window's title bar stay showing.
+- A second kind of layout houses a full screen view into another system, like kagami into a remote Mac, or maybe a full screen VM. There can be many of these. A view covers basically everything, with no task bar and no title bar on its window, but the Quickshell bar stays showing.
+- kagami's windows are full screen views, through a window rule in the config file.
 - A third kind is a more automatically managed system, like what layouts are today. Apps are only admitted to it explicitly, starting with just terminals, and eventually weblet. Each window in it is a single type of thing, with no internal sub-navigation like tabs or list/detail views. custco and its configuration are responsible for managing all these individual objects in the workspace.
 - Managed apps have to declare themselves, using some protocol. Terminals are the exception to start with. Eventually the user will wrap or modify terminal apps to give that signal directly.
 - Undecided: how the managed kind is divided up and navigated. The user suspects each layout within it will map to a sort of task or workstream. With several workstreams, it could be one flat Super+Tab list, or going to the managed view and then sub-navigating within it.
@@ -538,3 +540,6 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked why Telegram can show its unread count as a badge on its task bar icon under Plasma but not under custco, and whether there's another protocol custco could support. On hearing that it's a D-Bus signal (`com.canonical.Unity.LauncherEntry`) rather than a Wayland protocol, and that custco could listen for it and draw the count on the app's icon, asked for that to be implemented.
 - After hearing that on the slim task bar a badge covers most of the small icon, asked for it to be drawn somewhere else there, like on the right side of the button, instead of on top of the icon.
 - Asked for the desktop workspace to remember how windows were positioned on each monitor, so that plugging and unplugging monitors puts windows back at their remembered positions and sizes: for each screen, the last size and position each window had there, assuming screens can be identified in a stable manner. The main use case is the laptop in clamshell mode, plugged into the XDR at home and an Apple Studio Display in the office.
+- Asked for the full screen view rule for kagami to be added to the config.
+- Reported that kagami in grab mode swallows Super+1, which is needed to navigate back out of a full screen kagami. Asked for custco to handle the Super+number keys even when grabbed, unless there is nothing to switch to, in which case they can go to the app.
+- Asked for the title bar not to be drawn on kagami, or probably other full screen apps, since it only offers things like maximize, which make no sense for something that's already full screen. This changes the earlier decision that a view's title bar stays showing.

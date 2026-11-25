@@ -34,7 +34,7 @@ use smithay::{
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 
-use crate::{fullscreen, reload::ConfigNotice};
+use crate::{fullscreen, layouts, reload::ConfigNotice};
 
 /// Height of a title bar, in logical pixels, including the rule along its bottom.
 pub const TITLEBAR_HEIGHT: i32 = 30;
@@ -150,12 +150,12 @@ pub enum ButtonLook {
 
 /// Whether custco draws `window`'s title bar, which it does only for clients that agreed to
 /// leave decorations to the server. Clients that draw their own, like Chrome, get none, and
-/// neither do fullscreen windows.
+/// neither do fullscreen windows or the windows of full screen views.
 pub fn has_titlebar(window: &Window) -> bool {
     let Some(toplevel) = window.toplevel() else {
         return false;
     };
-    if fullscreen::is_fullscreen(window) {
+    if fullscreen::is_fullscreen(window) || layouts::is_view_window(window) {
         return false;
     }
     let xdg_mode = toplevel.with_pending_state(|state| state.decoration_mode);
