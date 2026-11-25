@@ -55,6 +55,7 @@ impl State {
         let process = titlebar::process_name_of(window);
         let number = self.home_number(window);
         let line = picker::window_text(number, &process, app_id.as_deref(), &title);
-        picker::with_icon(line, app_id.as_deref())
+        let ruled = self.window_properties_of(window).icon;
+        picker::with_icon(line, ruled.as_deref(), app_id.as_deref())
     }
 }

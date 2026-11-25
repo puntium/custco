@@ -147,6 +147,9 @@ impl Config {
             if rule.layout_name.is_some() {
                 properties.layout_name = rule.layout_name.clone();
             }
+            if rule.icon.is_some() {
+                properties.icon = rule.icon.clone();
+            }
             if rule.minimum_width.is_some() {
                 properties.minimum_width = rule.minimum_width;
             }
@@ -185,6 +188,10 @@ pub struct WindowRule {
     /// name, when the rule says, for apps whose process is named after what they're built on,
     /// like `electron`.
     pub layout_name: Option<String>,
+    /// The icon the task bar, the switchers and the window lists show for the window, when the
+    /// rule says: an icon theme's name for it, or the path of a PNG or SVG file. It goes in
+    /// place of the icon the window sets for itself and of its app's.
+    pub icon: Option<String>,
     /// The least wide a layout should make the window when it shares the room out, in logical
     /// pixels, when the rule says. It's a hint for windows that are painful any narrower, like
     /// a terminal under 80 columns, and the layout keeps to it where the room allows.
@@ -232,6 +239,9 @@ pub struct WindowProperties {
     /// What the task bar and the layout switcher call the window's app, in place of its
     /// process name, if any rule says.
     pub layout_name: Option<String>,
+    /// The icon to show for the window, in place of the one it sets for itself and of its
+    /// app's, if any rule says: an icon theme's name for it, or the path of its file.
+    pub icon: Option<String>,
     /// The least wide a layout should make the window, title bar included, if any rule says.
     pub minimum_width: Option<i32>,
     /// The same for how tall.
@@ -851,6 +861,7 @@ fn window_rule(
     let mut preferred_size = None;
     let mut layout_title = None;
     let mut layout_name = None;
+    let mut icon = None;
     let mut minimum_width = None;
     let mut minimum_height = None;
     for setting in node.children().map_or(&[][..], |block| block.nodes()) {
@@ -861,6 +872,7 @@ fn window_rule(
             "preferred-size" => size(setting).map(|size| preferred_size = Some(size)),
             "layout-title" => string(setting).map(|title| layout_title = Some(title)),
             "layout-name" => string(setting).map(|name| layout_name = Some(name)),
+            "icon" => icon_name(setting).map(|name| icon = Some(name)),
             "minimum-width" => margin(setting).map(|width| minimum_width = Some(width)),
             "minimum-height" => margin(setting).map(|height| minimum_height = Some(height)),
             name => Err(format!(
@@ -880,9 +892,23 @@ fn window_rule(
         preferred_size,
         layout_title,
         layout_name,
+        icon,
         minimum_width,
         minimum_height,
     })
+}
+
+/// A setting that names an icon, like `icon "firefox"` or `icon "/home/me/fox.svg"`.
+fn icon_name(node: &KdlNode) -> Result<String, String> {
+    let name = string(node)?;
+    if name.is_empty() {
+        return Err(
+            "`icon` takes the name of an icon, like `icon \"firefox\"`, or the path of a PNG \
+             or SVG file"
+                .to_owned(),
+        );
+    }
+    Ok(name)
 }
 
 /// A setting that takes a width and a height in logical pixels, like
@@ -2173,6 +2199,29 @@ mod tests {
             lines("window-rules {\n    window title=\".\" { layout-name; }\n}\n"),
             [Some(2)]
         );
+    }
+
+    #[test]
+    fn a_window_rule_says_what_a_windows_icon_is() {
+        let config = ok(r#"
+            window-rules {
+                window title="." app-id="^chrome" { icon "google-chrome"; }
+                window title="." app-id="^chrome-ken$" { icon "/home/ken/chrome.png"; }
+            }
+            "#);
+        let icon = |app_id| {
+            config
+                .window_properties(&names("Inbox", app_id, "chrome"))
+                .icon
+        };
+        assert_eq!(icon("chrome-work").as_deref(), Some("google-chrome"));
+        assert_eq!(icon("chrome-ken").as_deref(), Some("/home/ken/chrome.png"));
+        assert_eq!(icon("firefox"), None);
+
+        for setting in ["icon", "icon \"\"", "icon 3", "icon \"a\" \"b\""] {
+            let text = format!("window-rules {{\n    window title=\".\" {{ {setting}; }}\n}}\n");
+            assert_eq!(lines(&text), [Some(2)], "{setting}");
+        }
     }
 
     #[test]

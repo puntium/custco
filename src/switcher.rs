@@ -196,6 +196,8 @@ fn has_left(rest: Point<f64, Logical>, location: Point<f64, Logical>) -> bool {
 /// What the switcher shows: the windows in order, and the one chosen.
 pub struct SwitcherView {
     pub windows: Vec<Window>,
+    /// The icon a window rule gives each of them, if one does.
+    pub icons: Vec<Option<String>>,
     pub cursor: usize,
 }
 
@@ -456,15 +458,28 @@ impl State {
 
     pub fn switcher_view(&self) -> Option<SwitcherView> {
         self.switcher.as_ref().map(|switcher| SwitcherView {
+            icons: switcher
+                .windows
+                .iter()
+                .map(|window| self.window_properties_of(window).icon)
+                .collect(),
             windows: switcher.windows.clone(),
             cursor: switcher.cursor,
         })
     }
 }
 
-/// A window's title, app ID and process name, the icon it has set, if any, and the count its
-/// app wants on its icon, if any (`crate::badges`).
-type Entry = (String, Option<String>, String, Option<OwnIcon>, Option<u32>);
+/// A window's title, app ID and process name, the icon a window rule gives it and the one it
+/// has set, if any, and the count its app wants on its icon, if any (`crate::badges`).
+type Entry = (String, Option<String>, String, WindowIcon, Option<u32>);
+
+/// The icons a window comes with besides its app's: the one a window rule gives it, and the
+/// one it has set for itself.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct WindowIcon {
+    pub ruled: Option<String>,
+    pub own: Option<OwnIcon>,
+}
 
 /// What the strip showed last time, to know whether to paint it again.
 #[derive(PartialEq)]
@@ -503,11 +518,13 @@ impl SwitcherPainter {
             entries: view
                 .windows
                 .iter()
-                .map(|window| {
+                .zip(view.icons.iter().cloned().chain(std::iter::repeat(None)))
+                .map(|(window, ruled)| {
                     let (title, app_id) = titlebar::toplevel_names(window);
                     let process = titlebar::process_name_of(window);
                     let badge = badges::of(app_id.as_deref());
-                    (title, app_id, process, toplevel_icon::of(window), badge)
+                    let own = toplevel_icon::of(window);
+                    (title, app_id, process, WindowIcon { ruled, own }, badge)
                 })
                 .collect(),
             cursor: view.cursor,
@@ -547,11 +564,11 @@ impl SwitcherPainter {
 
         let icon_pixels = ICON * scale;
         forget_icons_past(&mut self.icons, ICONS_KEPT);
-        for (_, app_id, process, own, _) in &appearance.entries {
-            let (own, app_id) = (own.as_ref(), app_id.as_deref());
+        for (_, app_id, process, icon, _) in &appearance.entries {
+            let app_id = app_id.as_deref();
             self.icons
-                .entry((icon_key(own, app_id, process), icon_pixels))
-                .or_insert_with(|| find_icon(own, app_id, process, icon_pixels));
+                .entry((icon_key(icon, app_id, process), icon_pixels))
+                .or_insert_with(|| find_icon(icon, app_id, process, icon_pixels));
         }
 
         let (width, height) = (layout.size.w * scale, layout.size.h * scale);
@@ -593,10 +610,10 @@ impl SwitcherPainter {
             } else {
                 Some(wash_out as fn(Rgb) -> Rgb)
             };
-            match self.icons.get(&(
-                icon_key(own.as_ref(), app_id.as_deref(), process),
-                icon_pixels,
-            )) {
+            match self
+                .icons
+                .get(&(icon_key(own, app_id.as_deref(), process), icon_pixels))
+            {
                 Some(Some(icon)) => {
                     // Centred in the room the icon has, in case it isn't square.
                     let left = icon_left + (icon_pixels - icon.width) / 2;
@@ -684,23 +701,43 @@ pub(crate) fn forget_icons_past(icons: &mut Icons, most: usize) {
     }
 }
 
-/// What a window's icon is kept under: the icon it set for itself, or else its app.
-pub(crate) fn icon_key(own: Option<&OwnIcon>, app_id: Option<&str>, process: &str) -> String {
-    match own {
+/// What a window's icon is kept under: the icon it set for itself, or else its app, after
+/// the icon a window rule gives it when one does, since a rule's icon that can't be found
+/// leaves the window with the other.
+pub(crate) fn icon_key(icon: &WindowIcon, app_id: Option<&str>, process: &str) -> String {
+    let unruled = match &icon.own {
         Some(own) => own.key(),
         None => format!("{}\0{process}", app_id.unwrap_or_default()),
+    };
+    match &icon.ruled {
+        Some(ruled) => format!("\0ruled\0{ruled}\0{unruled}"),
+        None => unruled,
     }
 }
 
-/// A window's icon, `pixels` across: the one it set for itself, or else its app's, if one
-/// can be found.
+/// A window's icon, `pixels` across: the one a window rule gives it, or else the one it set
+/// for itself, or else its app's, if one can be found.
 pub(crate) fn find_icon(
-    own: Option<&OwnIcon>,
+    icon: &WindowIcon,
     app_id: Option<&str>,
     process: &str,
     pixels: i32,
 ) -> Option<Icon> {
-    own.and_then(|own| own.at(pixels))
+    let ruled = icon.ruled.as_deref().and_then(|name| {
+        let found = icons::named(name, pixels);
+        if found.is_none() {
+            // Logged so a rule whose icon never shows says why.
+            tracing::warn!(
+                icon = name,
+                app_id,
+                process,
+                "a window rule's icon wasn't found, so the window keeps its own"
+            );
+        }
+        found
+    });
+    ruled
+        .or_else(|| icon.own.as_ref().and_then(|own| own.at(pixels)))
         .or_else(|| icons::find(app_id, process, pixels))
 }
 
@@ -758,6 +795,35 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_window_rules_icon_is_kept_apart_from_the_apps() {
+        let ruled = |name: &str| WindowIcon {
+            ruled: Some(name.to_owned()),
+            own: None,
+        };
+        let key = |icon: &WindowIcon, app_id| icon_key(icon, Some(app_id), "chrome");
+        let plain = key(&WindowIcon::default(), "google-chrome");
+        assert_ne!(key(&ruled("chrome-ken"), "google-chrome"), plain);
+        assert_ne!(
+            key(&ruled("chrome-ken"), "google-chrome"),
+            key(&ruled("chrome-work"), "google-chrome")
+        );
+        // What the window falls back on when the rule's icon isn't found is part of it.
+        assert_ne!(
+            key(&ruled("chrome-ken"), "google-chrome"),
+            key(&ruled("chrome-ken"), "firefox")
+        );
+    }
+
+    #[test]
+    fn a_window_rules_icon_that_isnt_found_leaves_the_apps() {
+        let icon = WindowIcon {
+            ruled: Some("/nowhere/custco-test-no-such-icon.png".to_owned()),
+            own: None,
+        };
+        assert!(find_icon(&icon, None, "custco-test-no-such-app", 32).is_none());
+    }
 
     #[test]
     fn the_switcher_goes_by_when_windows_were_used_not_where_they_are() {

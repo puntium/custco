@@ -39,11 +39,11 @@ use crate::{
     badges,
     bar::{baseline, slab},
     layouts::Workspace,
-    switcher::{draw_icon, find_icon, forget_icons_past, icon_key, Icons, ICONS_KEPT},
+    switcher::{draw_icon, find_icon, forget_icons_past, icon_key, Icons, WindowIcon, ICONS_KEPT},
     titlebar::{
         self, app_color, rgb, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE, TITLE_TRACKING,
     },
-    toplevel_icon::{self, OwnIcon},
+    toplevel_icon,
 };
 
 // Sizes are in logical pixels.
@@ -87,6 +87,9 @@ pub struct Card {
     /// What a window rule says to call its app, in place of its process name. For the
     /// desktop, that it's the desktop.
     pub name: Option<String>,
+    /// The icon a window rule gives a layout's primary window, in place of its own and its
+    /// app's.
+    pub icon: Option<String>,
     /// The screen the layout's windows are arranged on.
     pub screen: Rectangle<i32, Logical>,
     /// The layout's windows from bottom to top, each with where the layout puts it on that
@@ -263,8 +266,8 @@ struct CardLook {
     name: Option<String>,
     app_id: Option<String>,
     process: String,
-    /// The icon the window has set for itself, if any.
-    own_icon: Option<OwnIcon>,
+    /// The icon a window rule gives the window and the one it has set for itself, if any.
+    icon: WindowIcon,
     /// The count its app wants on its icon, if any (`crate::badges`).
     badge: Option<u32>,
     chosen: bool,
@@ -364,7 +367,10 @@ impl LayoutSwitcherPainter {
                 badge: badges::of(app_id.as_deref()),
                 app_id,
                 process,
-                own_icon,
+                icon: WindowIcon {
+                    ruled: card.icon.clone(),
+                    own: own_icon,
+                },
                 chosen: index == view.cursor,
                 preview: strip.preview,
                 size: strip.card,
@@ -533,7 +539,7 @@ fn paint_card(
     let icon_left = pad;
     let icon_top = caption_top + (CAPTION_HEIGHT * scale - icon_pixels) / 2;
     let tint = (!look.chosen).then_some(wash_out as fn(Rgb) -> Rgb);
-    let (own, app_id) = (look.own_icon.as_ref(), look.app_id.as_deref());
+    let (own, app_id) = (&look.icon, look.app_id.as_deref());
     let key = (icon_key(own, app_id, &look.process), icon_pixels);
     let icon = icons
         .entry(key)

@@ -1176,6 +1176,7 @@ impl State {
                 window: Some(layout.primary.clone()),
                 title: properties.title_in_layout_list(&title),
                 name: properties.layout_name,
+                icon: properties.icon,
                 screen,
                 windows: self.arrangement_of(layout),
             })
@@ -1203,6 +1204,7 @@ impl State {
             window: None,
             title,
             name: Some("Desktop".to_owned()),
+            icon: None,
             screen,
             windows: self.desktop_frames(),
         })
@@ -1544,6 +1546,7 @@ impl State {
             BarEntry {
                 title: properties.title_in_layout_list(&title),
                 name: properties.layout_name,
+                icon: properties.icon,
                 window: window.clone(),
                 minimized: is_minimized(window),
                 in_use: self.is_in_use(window),

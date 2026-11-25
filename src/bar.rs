@@ -45,12 +45,11 @@ use crate::{
     backend::Element,
     badges,
     config::{Color, LayoutBar},
-    switcher::{draw_icon, find_icon, forget_icons_past, icon_key, Icons, ICONS_KEPT},
+    switcher::{draw_icon, find_icon, forget_icons_past, icon_key, Icons, WindowIcon, ICONS_KEPT},
     titlebar::{
         self, app_color, rgb, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE, TITLE_TRACKING,
     },
-    toplevel_icon::{self, OwnIcon},
-    transition,
+    toplevel_icon, transition,
 };
 
 /// How big everything on the bar is, in logical pixels.
@@ -161,6 +160,8 @@ pub struct BarEntry {
     pub title: String,
     /// What a window rule says to call its app, in place of its process name.
     pub name: Option<String>,
+    /// The icon a window rule gives it, in place of its own and its app's.
+    pub icon: Option<String>,
     /// Whether it's minimized, and so off the screen.
     pub minimized: bool,
     /// Whether it has the keyboard, or one of its dialogs has.
@@ -333,8 +334,8 @@ struct ButtonLook {
     name: Option<String>,
     app_id: Option<String>,
     process: String,
-    /// The icon the window has set for itself, if any.
-    own_icon: Option<OwnIcon>,
+    /// The icon a window rule gives the window and the one it has set for itself, if any.
+    icon: WindowIcon,
     /// The count its app wants on its icon, if any (`crate::badges`).
     badge: Option<u32>,
     minimized: bool,
@@ -454,7 +455,10 @@ impl BarPainter {
                 badge: badges::of(app_id.as_deref()),
                 app_id,
                 process: titlebar::process_name_of(&entry.window),
-                own_icon: toplevel_icon::of(&entry.window),
+                icon: WindowIcon {
+                    ruled: entry.icon.clone(),
+                    own: toplevel_icon::of(&entry.window),
+                },
                 minimized: entry.minimized,
                 in_use: entry.in_use,
                 attention: entry.attention,
@@ -584,7 +588,7 @@ fn paint_button(
     let icon_top = (height - icon_pixels) / 2;
 
     let tint = look.minimized.then_some(wash_out as fn(Rgb) -> Rgb);
-    let (own, app_id) = (look.own_icon.as_ref(), look.app_id.as_deref());
+    let (own, app_id) = (&look.icon, look.app_id.as_deref());
     let key = (icon_key(own, app_id, &look.process), icon_pixels);
     let icon = icons
         .entry(key)

@@ -138,11 +138,11 @@ pub fn window_text(
     }
 }
 
-/// Has fuzzel show the icon of the app `app_id` beside `line`, which goes after a NUL that
-/// it doesn't show.
-pub fn with_icon(line: String, app_id: Option<&str>) -> String {
-    match app_id.filter(|app_id| !app_id.is_empty()) {
-        Some(app_id) => format!("{line}\0icon\x1f{app_id}"),
+/// Has fuzzel show an icon beside `line`: the one a window rule gives the window, `ruled`, or
+/// else that of the app `app_id`. It goes after a NUL that fuzzel doesn't show.
+pub fn with_icon(line: String, ruled: Option<&str>, app_id: Option<&str>) -> String {
+    match ruled.or(app_id).filter(|icon| !icon.is_empty()) {
+        Some(icon) => format!("{line}\0icon\x1f{icon}"),
         None => line,
     }
 }
@@ -150,6 +150,21 @@ pub fn with_icon(line: String, app_id: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_rules_icon_goes_beside_a_line_in_place_of_the_apps() {
+        let line = || "chrome".to_owned();
+        assert_eq!(
+            with_icon(line(), None, Some("google-chrome")),
+            "chrome\0icon\x1fgoogle-chrome"
+        );
+        assert_eq!(
+            with_icon(line(), Some("chrome-ken"), Some("google-chrome")),
+            "chrome\0icon\x1fchrome-ken"
+        );
+        assert_eq!(with_icon(line(), None, Some("")), "chrome");
+        assert_eq!(with_icon(line(), None, None), "chrome");
+    }
 
     #[test]
     fn a_line_has_the_layouts_number_the_app_and_the_title() {

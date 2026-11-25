@@ -99,7 +99,8 @@ impl State {
             let host = if host.is_empty() { host_title } else { host };
             line.push_str(&beside(&host));
         }
-        picker::with_icon(line, app_id.as_deref())
+        let ruled = self.window_properties_of(window).icon;
+        picker::with_icon(line, ruled.as_deref(), app_id.as_deref())
     }
 }
 

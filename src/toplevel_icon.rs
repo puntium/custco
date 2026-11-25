@@ -6,7 +6,7 @@
 //! from its app's `.desktop` file. An icon that comes with pixels is drawn from them, whether
 //! or not it has a name too, since a count drawn onto an icon is only in the pixels. One with
 //! just a name is looked up in the icon theme, and if it isn't there the window is back to
-//! its app's icon.
+//! its app's icon. A window rule's `icon` goes in place of them all, for the windows it matches.
 //!
 //! Every icon set is logged, so the log says which apps use this and whether what they send
 //! changes.

@@ -193,6 +193,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Being always on top is a dynamic property of a window.
 - The config file has a section holding a list of window-matching patterns. A pattern is based on the window's title, optionally its app ID, and optionally a regex matched against its command. A window that matches gets the rule's properties applied automatically when it appears, and always on top is one of those properties.
 - A window rule can match on a window's class and specify what its title in the layout list should be.
+- A window rule can specify a window's icon directly. It's for telling apart windows whose app gives them all the same icon, like a personal Chrome run from its own user data dir beside the work one.
 - While Super is held over a window, a button appears in the middle of the window that toggles whether it's always on top.
 - Whether a window is always on top is a per-layout state.
 
@@ -543,3 +544,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for the full screen view rule for kagami to be added to the config.
 - Reported that kagami in grab mode swallows Super+1, which is needed to navigate back out of a full screen kagami. Asked for custco to handle the Super+number keys even when grabbed, unless there is nothing to switch to, in which case they can go to the app.
 - Asked for the title bar not to be drawn on kagami, or probably other full screen apps, since it only offers things like maximize, which make no sense for something that's already full screen. This changes the earlier decision that a view's title bar stays showing.
+- Asked for a window rule that allows direct specification of an icon, after finding that the personal Chrome's own desktop file and icon didn't show in the task bar because Chrome sets its windows' icons itself. Raised the worry that a simple override would hide the icons of apps that redraw theirs as their status changes, and said the other approaches, such as decorating the app's icon, are to be considered later.

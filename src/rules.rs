@@ -7,8 +7,8 @@
 //! (`State::admit_window`).
 //!
 //! `preferred-size` is different: it's read each time a managed layout's windows are arranged
-//! (`crate::layouts`), so it follows the rules as they change. So is `layout-title`, which is
-//! read each time the task bar or the layout switcher is drawn.
+//! (`crate::layouts`), so it follows the rules as they change. So are `layout-title` and `icon`,
+//! which are read each time the task bar or a switcher is drawn.
 
 use std::cell::Cell;
 
