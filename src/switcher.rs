@@ -188,7 +188,7 @@ impl Layout {
 
 /// Whether a pointer that was resting at `rest` has got far enough away by `location` to
 /// start choosing windows.
-fn has_left(rest: Point<f64, Logical>, location: Point<f64, Logical>) -> bool {
+pub(crate) fn has_left(rest: Point<f64, Logical>, location: Point<f64, Logical>) -> bool {
     let offset = location - rest;
     offset.x.hypot(offset.y) >= POINTER_SLOP
 }

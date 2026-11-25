@@ -72,7 +72,6 @@ use crate::{
     picker::{Picked, Picker},
     screenshot::{Screenshot, ScreenshotPainter, Taken},
     scroll_move::Scroll,
-    search::Found,
     shell_click::ShellClick,
     super_hover::Zone,
     switcher::{self, Switcher, SwitcherPainter},
@@ -132,10 +131,8 @@ pub struct State {
     pub summoning: Picker<Window>,
     /// Where a list of windows to summon sends what was picked from it.
     pub summon_sender: channel::Sender<Picked>,
-    /// The list of windows to go to, while Win+/ has it up.
-    pub searching: Picker<Found>,
-    /// Where a list of windows to go to sends what was picked from it.
-    pub search_sender: channel::Sender<Picked>,
+    /// The window finder, while Win+/ has it up.
+    pub finder: Option<crate::finder::Finder>,
     pub active_resize: Option<(Window, ResizeEdge)>,
     /// The window whose resize last ended, and when, for its size to stay up a moment.
     pub resize_ended: Option<(Window, std::time::Instant)>,
@@ -269,15 +266,6 @@ impl State {
                 }
             })
             .expect("the event loop takes a channel");
-        let (search_sender, receiver) = channel::channel();
-        event_loop
-            .handle()
-            .insert_source(receiver, |event, _, state: &mut Self| {
-                if let channel::Event::Msg(picked) = event {
-                    state.search_picked(picked);
-                }
-            })
-            .expect("the event loop takes a channel");
 
         let (dmabuf_state, dmabuf_global) = init_dmabuf(&dh, backend.renderer());
         let fade = FadeProgram::compile(backend.renderer()).expect("the fade shader compiles");
@@ -302,6 +290,7 @@ impl State {
                 titlebar: TitlebarPainter::new(),
                 switcher: SwitcherPainter::new(),
                 layout_switcher: crate::layout_switcher::LayoutSwitcherPainter::new(),
+                finder: crate::finder::FinderPainter::new(),
                 bar: BarPainter::new(),
                 screenshot: ScreenshotPainter::new(),
                 fade,
@@ -315,8 +304,7 @@ impl State {
             bar_press: None,
             summoning: Picker::default(),
             summon_sender,
-            searching: Picker::default(),
-            search_sender,
+            finder: None,
             active_resize: None,
             resize_ended: None,
             resize_edge_in_reach: None,

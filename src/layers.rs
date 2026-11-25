@@ -36,6 +36,9 @@ pub enum Under {
     LayoutSwitcher(layout_switcher::Part),
     /// The desktop's task bar, along the bottom of the screen.
     Bar(BarPart),
+    /// The window finder, which is over everything else while it's up: the card this far
+    /// along the ones that match, or the dimming round them.
+    Finder(Option<usize>),
     /// The overlay that's over everything while a screenshot is being set up.
     Screenshot,
 }
@@ -49,6 +52,7 @@ impl Under {
             | Under::Switcher(_)
             | Under::LayoutSwitcher(_)
             | Under::Bar(_)
+            | Under::Finder(_)
             | Under::Screenshot => None,
         }
     }
@@ -64,6 +68,10 @@ impl State {
     pub fn under(&self, pos: Point<f64, Logical>) -> Option<Under> {
         if self.is_screenshotting() {
             return Some(Under::Screenshot);
+        }
+        // So is the window finder, under that.
+        if self.is_finding() {
+            return Some(Under::Finder(self.finder_under(pos)));
         }
         self.scene_under(pos)
     }

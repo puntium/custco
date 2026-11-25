@@ -45,6 +45,7 @@ use crate::{
     cursor::Cursor,
     drag_icon,
     fade::{self, FadeProgram, Faded},
+    finder::{FinderPainter, FinderView},
     fullscreen, handles,
     layers::BELOW_WINDOWS,
     layout_switcher::{LayoutSwitcherPainter, LayoutSwitcherView},
@@ -76,6 +77,7 @@ pub struct Painters {
     pub titlebar: TitlebarPainter,
     pub switcher: SwitcherPainter,
     pub layout_switcher: LayoutSwitcherPainter,
+    pub finder: FinderPainter,
     pub bar: BarPainter,
     pub screenshot: ScreenshotPainter,
     pub fade: FadeProgram,
@@ -160,6 +162,8 @@ pub struct Marks {
     switcher: Option<SwitcherView>,
     /// The layout switcher, while it's up.
     layout_switcher: Option<LayoutSwitcherView>,
+    /// The window finder, while it's up.
+    finder: Option<FinderView>,
     /// What the task bar shows, while the desktop is up.
     bar: Option<BarView>,
     /// The overlay of a screenshot being set up.
@@ -206,6 +210,7 @@ impl State {
             || self.resize_ended.is_some()
             || self.switcher.is_some()
             || self.is_cycling_layouts()
+            || self.is_finding()
             || self.handles_moving
             || self
                 .scroll
@@ -233,6 +238,7 @@ impl State {
             fades: self.window_fades(Instant::now()),
             switcher: self.switcher_view(),
             layout_switcher: self.layout_switcher_view(Instant::now()),
+            finder: self.finder_view(),
             bar: self.bar_view(),
             screenshot: self.screenshot_view(),
             opacities: self.window_opacities(Instant::now()),
@@ -246,6 +252,7 @@ impl State {
     fn before_frame(&mut self) {
         self.switcher_tick(Instant::now());
         self.layouts_tick(Instant::now());
+        self.finder_tick(Instant::now());
         self.refresh_layer_focus();
         self.refresh_idle_inhibitors();
         self.refresh_transitions();
@@ -421,6 +428,23 @@ pub fn scene_elements(
             Ok(element) => elements.push(element.into()),
             Err(error) => tracing::error!(?error, "failed to draw the config notice"),
         }
+    }
+    // The window finder is over everything but those: its cards on the screen it's on, and
+    // the dimming behind them on every screen.
+    match &marks.finder {
+        Some(view) => {
+            if view.output == *output {
+                let Painters {
+                    titlebar, finder, ..
+                } = &mut *painters;
+                elements.extend(finder.elements(renderer, titlebar, view, scale));
+            }
+            if let Some(geometry) = geometry {
+                let size = geometry.size.to_physical_precise_round(scale);
+                elements.push(painters.finder.dim_element(size));
+            }
+        }
+        None => painters.finder.put_away(),
     }
     if let Some((geometry, view)) = geometry.zip(marks.switcher.as_ref()) {
         let Painters {

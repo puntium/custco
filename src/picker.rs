@@ -1,5 +1,4 @@
-//! A type-ahead list to pick one thing from, which Win+S (`crate::summon`) and Win+/
-//! (`crate::search`) both bring up.
+//! A type-ahead list to pick one thing from, which Win+S (`crate::summon`) brings up.
 //!
 //! The list is fuzzel's, run as a dmenu, which is the launcher's type-ahead with something
 //! other than programs in it. It says which line was picked by where it came in the list,

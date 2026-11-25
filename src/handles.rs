@@ -323,9 +323,13 @@ impl State {
             }
             // A panel over the windows takes the click, so no target is in reach.
             Some(Under::Layer(layer, _)) if is_above_windows(&layer) => return None,
-            // So do the two switchers, the bar and the screenshot overlay.
+            // So do the two switchers, the bar, the window finder and the screenshot overlay.
             Some(
-                Under::Switcher(_) | Under::LayoutSwitcher(_) | Under::Bar(_) | Under::Screenshot,
+                Under::Switcher(_)
+                | Under::LayoutSwitcher(_)
+                | Under::Bar(_)
+                | Under::Finder(_)
+                | Under::Screenshot,
             ) => return None,
             _ => {}
         }

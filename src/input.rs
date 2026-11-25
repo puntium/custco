@@ -24,6 +24,7 @@ use crate::{
     bar::BarPart,
     brightness,
     config::DeviceId,
+    finder,
     grabs::BTN_LEFT,
     layers::Under,
     scroll_move,
@@ -55,8 +56,10 @@ enum Action {
     OpenTerminalLayout,
     /// Win+S: the list of windows to summon.
     Summon,
-    /// Win+/: the list of windows to go to.
-    SearchWindows,
+    /// Win+/: the window finder.
+    FindWindows,
+    /// A key press while the window finder is up.
+    Finder(finder::Key),
     OpenLauncher,
     Snap(Direction),
     /// Win+1 and so on.
@@ -423,6 +426,7 @@ impl State {
         let switching = self.is_switching();
         let screenshotting = self.is_screenshotting();
         let cycling = self.is_cycling_layouts();
+        let finding = self.is_finding();
 
         let action = keyboard.input(
             self,
@@ -441,6 +445,15 @@ impl State {
                 }
                 if key_state != KeyState::Pressed {
                     return FilterResult::Forward;
+                }
+                // While the window finder is up the keyboard is its own, whatever the client
+                // inhibits. Clients still keep track of the modifiers.
+                if finding {
+                    if is_modifier(sym) {
+                        return FilterResult::Forward;
+                    }
+                    let key = finder::key_pressed(modifiers, keysym.modified_sym());
+                    return FilterResult::Intercept(Action::Finder(key));
                 }
                 // So does the layout switcher once it's up, since each layout it goes through
                 // focuses a window, which may be one that inhibits. Its Escape comes before
@@ -476,7 +489,7 @@ impl State {
                     return FilterResult::Intercept(Action::Summon);
                 }
                 if win_alone(modifiers) && sym == keysyms::KEY_slash {
-                    return FilterResult::Intercept(Action::SearchWindows);
+                    return FilterResult::Intercept(Action::FindWindows);
                 }
                 if win_alone(modifiers) && sym == keysyms::KEY_space {
                     return FilterResult::Intercept(Action::OpenLauncher);
@@ -532,7 +545,8 @@ impl State {
             Some(Action::OpenTerminal) => self.spawn_terminal(),
             Some(Action::OpenTerminalLayout) => self.spawn_terminal_layout(),
             Some(Action::Summon) => self.open_summon_picker(),
-            Some(Action::SearchWindows) => self.open_window_search(),
+            Some(Action::FindWindows) => self.open_window_finder(),
+            Some(Action::Finder(key)) => self.finder_key(key),
             Some(Action::OpenLauncher) => self.spawn_launcher(),
             Some(Action::Snap(direction)) => self.snap_focused_window(direction),
             Some(Action::GoToLayout(number)) => self.go_to_numbered(number),
@@ -566,6 +580,7 @@ impl State {
         if let Some(target) = self.constrain_pointer(current, current + event.delta()) {
             self.move_pointer(target, event.time_msec());
             self.switcher_pointer_moved(target);
+            self.finder_pointer_moved(target);
             self.bar_pointer_moved(target);
             self.screenshot_pointer_moved(target);
         }
@@ -607,6 +622,7 @@ impl State {
         let pos = clamp_to(pos, geometry);
         self.move_pointer(pos, event.time_msec());
         self.switcher_pointer_moved(pos);
+        self.finder_pointer_moved(pos);
         self.bar_pointer_moved(pos);
         self.screenshot_pointer_moved(pos);
     }
@@ -656,6 +672,14 @@ impl State {
                 Some(Under::LayoutSwitcher(part)) => {
                     if button == BTN_LEFT {
                         self.click_layout_switcher(part);
+                    }
+                    self.swallowed_buttons.push(button);
+                    return;
+                }
+                // While the window finder is up, every click is its own.
+                Some(Under::Finder(card)) => {
+                    if button == BTN_LEFT {
+                        self.click_finder(card);
                     }
                     self.swallowed_buttons.push(button);
                     return;
@@ -754,8 +778,9 @@ impl State {
     }
 
     fn on_pointer_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
-        // Nothing scrolls under the screenshot overlay, and no window moves.
-        if self.is_screenshotting() {
+        // Nothing scrolls under the screenshot overlay or the window finder, and no window
+        // moves.
+        if self.is_screenshotting() || self.is_finding() {
             return;
         }
         let source = event.source();

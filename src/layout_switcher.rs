@@ -53,7 +53,7 @@ const PREVIEW_SHARE: i32 = 7;
 const PREVIEW_MIN: i32 = 200;
 const PREVIEW_MAX: i32 = 380;
 /// Space between a card's edge and what's on it, and between its picture and its caption.
-const CARD_PAD: i32 = 10;
+pub(crate) const CARD_PAD: i32 = 10;
 const CAPTION_GAP: i32 = 8;
 const CAPTION_HEIGHT: i32 = 34;
 const ICON: i32 = 28;
@@ -69,7 +69,7 @@ const FRAME: i32 = 4;
 /// How thick the line round a window in a card's picture is.
 const WINDOW_LINE: f32 = 1.0;
 
-const PAPER: Rgb = rgb(0xf4f1ea);
+pub(crate) const PAPER: Rgb = rgb(0xf4f1ea);
 /// What's behind the windows in a card's picture.
 const DESK: Rgb = rgb(0x2a2a30);
 /// How faint the words are on the cards that aren't chosen.
@@ -130,10 +130,7 @@ impl Strip {
         // The output's shape, within reason.
         let height = (width * output.h / output.w.max(1)).clamp(width / 3, width);
         let preview = Size::from((width, height));
-        let card = Size::from((
-            width + 2 * CARD_PAD,
-            CARD_PAD + height + CAPTION_GAP + CAPTION_HEIGHT + CARD_PAD,
-        ));
+        let card = card_size(preview);
         Self {
             output,
             preview,
@@ -178,6 +175,15 @@ impl Strip {
             _ => Part::Band,
         })
     }
+}
+
+/// How big a card is whose picture is `preview` big: the picture, the caption under it, and
+/// the space round them.
+pub(crate) fn card_size(preview: Size<i32, Logical>) -> Size<i32, Logical> {
+    Size::from((
+        preview.w + 2 * CARD_PAD,
+        CARD_PAD + preview.h + CAPTION_GAP + CAPTION_HEIGHT + CARD_PAD,
+    ))
 }
 
 /// The part of the switcher at `pos` on an output `output` big, with `count` cards and the
@@ -241,17 +247,17 @@ impl Shrink {
 
 /// A window in a card's picture, from the card's corner.
 #[derive(Clone, PartialEq)]
-struct Mini {
+pub(crate) struct Mini {
     /// The whole of it, title bar included.
-    frame: Rectangle<i32, Logical>,
+    pub frame: Rectangle<i32, Logical>,
     /// How tall its title bar is, which is nothing for a window that draws its own.
-    bar: i32,
-    color: Rgb,
+    pub bar: i32,
+    pub color: Rgb,
 }
 
 impl Mini {
     /// Where the window's own contents go.
-    fn body(&self) -> Rectangle<i32, Logical> {
+    pub(crate) fn body(&self) -> Rectangle<i32, Logical> {
         Rectangle::new(
             (self.frame.loc.x, self.frame.loc.y + self.bar).into(),
             (self.frame.size.w, self.frame.size.h - self.bar).into(),
@@ -261,21 +267,21 @@ impl Mini {
 
 /// What a card was painted from.
 #[derive(PartialEq)]
-struct CardLook {
-    title: String,
-    name: Option<String>,
-    app_id: Option<String>,
-    process: String,
+pub(crate) struct CardLook {
+    pub title: String,
+    pub name: Option<String>,
+    pub app_id: Option<String>,
+    pub process: String,
     /// The icon a window rule gives the window and the one it has set for itself, if any.
-    icon: WindowIcon,
+    pub icon: WindowIcon,
     /// The count its app wants on its icon, if any (`crate::badges`).
-    badge: Option<u32>,
-    chosen: bool,
-    preview: Size<i32, Logical>,
-    size: Size<i32, Logical>,
+    pub badge: Option<u32>,
+    pub chosen: bool,
+    pub preview: Size<i32, Logical>,
+    pub size: Size<i32, Logical>,
     /// The layout's windows from bottom to top.
-    minis: Vec<Mini>,
-    buffer_scale: i32,
+    pub minis: Vec<Mini>,
+    pub buffer_scale: i32,
 }
 
 /// Paints the layout switcher. Cards are kept until they'd look different, and icons once
@@ -408,6 +414,7 @@ impl LayoutSwitcherPainter {
                     corner,
                     mini.body(),
                     scale,
+                    1.0,
                 ));
             }
             match MemoryRenderBufferRenderElement::from_buffer(
@@ -438,13 +445,14 @@ impl LayoutSwitcherPainter {
 }
 
 /// `window`'s contents, shrunk to fill `body`, which is where they go on a card whose corner
-/// is at `corner`.
-fn window_elements(
+/// is at `corner`, `alpha` opaque.
+pub(crate) fn window_elements(
     renderer: &mut GlesRenderer,
     window: &Window,
     corner: Point<i32, Physical>,
     body: Rectangle<i32, Logical>,
     scale: f64,
+    alpha: f32,
 ) -> Vec<Element> {
     let geometry = window.geometry();
     if geometry.size.w <= 0 || geometry.size.h <= 0 || body.size.w <= 0 || body.size.h <= 0 {
@@ -458,7 +466,7 @@ fn window_elements(
     let origin = at - geometry.loc.to_physical_precise_round(scale);
     let surfaces = AsRenderElements::<GlesRenderer>::render_elements::<
         WaylandSurfaceRenderElement<GlesRenderer>,
-    >(window, renderer, origin, scale.into(), 1.0);
+    >(window, renderer, origin, scale.into(), alpha);
     surfaces
         .into_iter()
         .map(|surface| Element::from(RescaleRenderElement::from_element(surface, at, shrink)))
@@ -466,7 +474,7 @@ fn window_elements(
 }
 
 /// The four sides of a line `width` thick just inside `area`.
-fn border(area: Rectangle<i32, Logical>, width: i32) -> [Rectangle<i32, Logical>; 4] {
+pub(crate) fn border(area: Rectangle<i32, Logical>, width: i32) -> [Rectangle<i32, Logical>; 4] {
     let (x, y, w, h) = (area.loc.x, area.loc.y, area.size.w, area.size.h);
     [
         Rectangle::new((x, y).into(), (w, width).into()),
@@ -479,7 +487,7 @@ fn border(area: Rectangle<i32, Logical>, width: i32) -> [Rectangle<i32, Logical>
     ]
 }
 
-fn solid(id: &Id, area: Rectangle<i32, Physical>, [r, g, b]: Rgb) -> Element {
+pub(crate) fn solid(id: &Id, area: Rectangle<i32, Physical>, [r, g, b]: Rgb) -> Element {
     let color = Color32F::from([r, g, b, 1.0]);
     SolidColorRenderElement::new(id.clone(), area, 0, color, Kind::Unspecified).into()
 }
@@ -487,7 +495,7 @@ fn solid(id: &Id, area: Rectangle<i32, Physical>, [r, g, b]: Rgb) -> Element {
 /// A layout's card: a picture of its screen, with a slab for each window where the window's
 /// contents go, and under it the primary window's icon, its app's name and its title. The
 /// chosen layout's is in its app's colour, and the rest are washed out.
-fn paint_card(
+pub(crate) fn paint_card(
     text: &mut TitlebarPainter,
     icons: &mut Icons,
     look: &CardLook,

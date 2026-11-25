@@ -142,7 +142,7 @@ impl Layout {
     }
 }
 
-/// A layout that shows a window, as the window search (`crate::search`) lists it.
+/// A layout that shows a window, as the window finder (`crate::finder`) shows it.
 pub struct Place {
     pub layout: LayoutId,
     /// The layout's number, counting from 1.

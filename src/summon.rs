@@ -14,10 +14,15 @@ use crate::{
 };
 
 impl State {
-    /// Brings up the list of windows that could be summoned, unless a list is up already or
-    /// there are none.
+    /// Whether the list of windows to summon is up.
+    pub fn picker_is_open(&self) -> bool {
+        self.summoning.is_open()
+    }
+
+    /// Brings up the list of windows that could be summoned, unless a list or the window
+    /// finder is up already or there are none.
     pub fn open_summon_picker(&mut self) {
-        if self.picker_is_open() {
+        if self.picker_is_open() || self.is_finding() {
             return;
         }
         let entries: Vec<(Window, String)> = self
