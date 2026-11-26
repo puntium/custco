@@ -8,7 +8,11 @@
 
 mod input;
 
-use std::{ffi::c_void, sync::Arc, time::Instant};
+use std::{
+    ffi::c_void,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use calloop_wayland_source::WaylandSource;
 use smithay::{
@@ -75,6 +79,8 @@ use super::{scene_elements, take_presentation_feedback, Backend, BACKGROUND};
 use crate::{capture, config::Config, state::State};
 
 const REFRESH_MILLIHERTZ: i32 = 60_000;
+/// How long a frame lasts at that rate.
+const FRAME: Duration = Duration::from_micros(16_667);
 /// The window's size until the host says otherwise.
 const DEFAULT_SIZE: (i32, i32) = (1280, 800);
 /// The first `wl_compositor` version whose surfaces say what scale to draw at.
@@ -472,6 +478,11 @@ fn redraw(state: &mut State) {
     if !nested(state).configured {
         return;
     }
+    // The host doesn't say when a frame will reach its screen. The one after the last is as
+    // good a guess as any.
+    let output = nested(state).output.clone();
+    let shown_at = Duration::from(Clock::<Monotonic>::new().now()) + FRAME;
+    state.release_commits_timed_for(&output, shown_at);
     state.before_frame();
     let cursor = state.cursor_image();
     let pointer = state
@@ -480,7 +491,6 @@ fn redraw(state: &mut State) {
         .expect("seat has a pointer")
         .current_location();
     // Only captures that show the cursor on a window need to know.
-    let output = nested(state).output.clone();
     let pointed_window = state
         .capture
         .has_work(&state.space, &output)
@@ -541,6 +551,7 @@ fn redraw(state: &mut State) {
                     &nested.output,
                     &result.states,
                 ));
+                state.held.frame_drawn(&nested.output, &result.states);
             }
             Err(error) => tracing::error!(?error, "failed to render the output"),
         }
@@ -578,6 +589,8 @@ fn redraw(state: &mut State) {
         );
     }
     state.after_frame(&output);
+    // What this frame let through shows in the next, which the host asks for.
+    state.apply_released_commits();
 }
 
 /// Picks up a change of scale.

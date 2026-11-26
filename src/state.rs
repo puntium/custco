@@ -121,6 +121,8 @@ pub struct State {
     pub start_time: std::time::Instant,
 
     pub backend: Backend,
+    /// The commits clients asked to have held back, for frame pacing and explicit sync.
+    pub held: crate::held_commits::HeldCommits,
     pub space: Space<Window>,
     pub popups: PopupManager,
     pub config: Config,
@@ -310,6 +312,7 @@ impl State {
             display_handle: dh.clone(),
             loop_signal: event_loop.get_signal(),
             start_time: std::time::Instant::now(),
+            held: crate::held_commits::HeldCommits::new(&dh, event_loop.handle()),
 
             backend,
             space: Space::default(),

@@ -20,6 +20,7 @@ mod globals;
 mod grabs;
 mod handlers;
 mod handles;
+mod held_commits;
 mod icons;
 mod ime;
 mod input;

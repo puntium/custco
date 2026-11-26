@@ -47,7 +47,10 @@ use smithay::{
         wayland_server::{backend::GlobalId, Display},
     },
     utils::{Clock, DeviceFd, Monotonic},
-    wayland::presentation::Refresh,
+    wayland::{
+        drm_syncobj::{supports_syncobj_eventfd, DrmSyncobjState},
+        presentation::Refresh,
+    },
 };
 use smithay_drm_extras::drm_scanner::DrmScanner;
 
@@ -218,7 +221,7 @@ pub fn start(
     let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
     let fd = DrmDeviceFd::new(DeviceFd::from(session.open(&path, flags)?));
     let (drm, drm_events) = DrmDevice::new(fd.clone(), true)?;
-    let gbm = GbmDevice::new(fd)?;
+    let gbm = GbmDevice::new(fd.clone())?;
 
     // Safety: the GBM device outlives the display, and nothing else uses EGL with it.
     let egl = unsafe { EGLDisplay::new(gbm.clone())? };
@@ -274,6 +277,14 @@ pub fn start(
         Backend::Session(Box::new(backend)),
         config,
     );
+
+    // Explicit sync: a client says when the GPU is done with each buffer, and custco waits for
+    // that on the DRM device before showing it.
+    if supports_syncobj_eventfd(&fd) {
+        state.held.syncobj = Some(DrmSyncobjState::new::<State>(&state.display_handle, fd));
+    } else {
+        tracing::info!("this GPU can't wait on sync points, so there's no explicit sync");
+    }
 
     handle.insert_source(input_events, |mut event, _, state| {
         state.track_input_device(&mut event);
@@ -804,6 +815,7 @@ impl State {
         let output = surface.output.clone();
 
         let started = monotonic_now();
+        self.release_commits_timed_for(&output, slot.vblank);
         self.before_frame();
         let queued = self.draw(crtc, &output);
         let took = monotonic_now().saturating_sub(started);
@@ -829,10 +841,14 @@ impl State {
             surface.awaiting_vblank = queued;
             surface.pacer.drew(slot, started, took, queued);
         }
+        // The commits this frame let through go into the next one, which has to be drawn even
+        // if this one had nothing new in it, as does one for a commit whose time is coming.
+        let released = self.apply_released_commits();
+        let more = failed || released || self.held.due_soon(Some(&output));
         // With no frame on its way, no vblank is coming to set up the next draw. Until
         // something asks for one, nothing needs drawing, unless something is moving by itself
         // or this draw went wrong and has to be tried again.
-        if !queued && (failed || self.animating(&output)) {
+        if !queued && (more || self.animating(&output)) {
             self.schedule_repaint(crtc);
         }
     }
@@ -902,8 +918,11 @@ impl State {
         let has_damage = !frame.is_empty;
 
         // Surfaces whose changes didn't make it into a frame keep their feedback for the next.
-        if has_damage {
-            let feedback = take_presentation_feedback(&self.space, output, &frame.states);
+        let feedback =
+            has_damage.then(|| take_presentation_feedback(&self.space, output, &frame.states));
+        // After the feedback is taken, which is what settles the screen each surface goes by.
+        self.held.frame_drawn(output, &frame.states);
+        if let Some(feedback) = feedback {
             surface.scanout.queue_frame(feedback)?;
         }
 

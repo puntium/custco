@@ -1,6 +1,6 @@
 # Wayland protocols the user's apps speak that custco doesn't yet
 
-Status: not started. Written up 2026-11-25, when the rest of the list was implemented.
+Status: partly done. Written up 2026-11-25, when the rest of the list was implemented. The frame pacing protocols were added later the same day, all but tearing control.
 
 ## Where this comes from
 
@@ -19,23 +19,6 @@ what it really asks for, and is worth doing before starting on any of these.
 ## What's left
 
 Roughly in order of how much the user would notice.
-
-### Frame pacing and explicit sync
-
-`wp_linux_drm_syncobj_manager_v1`, `wp_fifo_manager_v1`, `wp_commit_timing_manager_v1`,
-`wp_tearing_control_manager_v1`. Mesa's Vulkan drivers use all four and Chromium uses
-syncobj. Everything works without them: clients fall back to implicit sync and frame
-callbacks. They'd matter for Vulkan apps and games (Moonlight's decoder output, anything
-through Mesa's Vulkan WSI), where fifo and commit-timing replace Mesa's guesses about when a
-frame is shown.
-
-Smithay 0.7 has modules for syncobj (`wayland::drm_syncobj`), fifo and commit-timing.
-Syncobj needs the DRM device to support syncobj eventfds and only makes sense as the root
-compositor, so it would be set up in `src/backend/udev.rs` and left off nested. Fifo and
-commit-timing hook into the commit path (`CompositorHandler::commit` in `src/handlers.rs`)
-and need a signal when each frame is presented, which `src/backend/pacing.rs` and the
-presentation feedback code in `src/backend/mod.rs` are the places for. Tearing control only
-means something with a way to do tearing page flips, which custco doesn't have.
 
 ### Colour management and HDR
 
@@ -82,6 +65,18 @@ remembers. Best left until the protocol is stable.
 on its own surface, which some apps do after dragging a value or closing a locked-pointer
 mode. Small: check the serial and that the surface has pointer focus, then
 `State::move_pointer`. No Smithay module in 0.7.
+
+### Tearing
+
+`wp_tearing_control_manager_v1`. Mesa's Vulkan drivers use it for a game that asks to show
+frames the moment they're drawn rather than at the next vblank. It only means something
+with a way to do tearing page flips, which custco doesn't have: every flip waits for vblank
+(`src/backend/udev.rs`). Offering the global without that would tell clients something
+untrue. Smithay 0.7 has no module for it.
+
+The other three frame pacing protocols from the survey, fifo, commit timing and explicit sync
+(`wp_linux_drm_syncobj_manager_v1`), were added on 2026-11-25 and live in
+`src/held_commits.rs`.
 
 ## Left alone on purpose
 

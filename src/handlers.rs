@@ -112,6 +112,7 @@ impl CompositorHandler for State {
 
     fn new_surface(&mut self, surface: &WlSurface) {
         layers::allow_commits_after_layer_destroyed(surface);
+        self.watch_for_held_commits(surface);
         // The scale of the screen the pointer is on, which is where a new window opens, so
         // that the client can draw at it from its first frame. It's put right after each
         // frame, for a surface that turns out to be somewhere else.
