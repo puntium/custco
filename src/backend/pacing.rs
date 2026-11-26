@@ -95,6 +95,10 @@ impl Pacer {
     /// When to draw next. That's for the first vblank after `now` that hasn't been drawn for,
     /// starting the budget before it, or right away if that's already passed. Until a vblank has
     /// been seen there's no telling when they come, so that's right away too.
+    ///
+    /// The latest vblank is never the one to draw for, even when `now` is before it. Hardware
+    /// stamps a vblank with when its first line reaches the screen, which is a little after
+    /// its event comes in, so right after a vblank the clock is still short of it.
     pub fn slot(&self, now: Duration) -> Slot {
         let Some(last) = self.last_vblank else {
             return Slot {
@@ -102,7 +106,7 @@ impl Pacer {
                 vblank: now + self.refresh,
             };
         };
-        let after = self.last_target.map_or(now, |target| target.max(now));
+        let after = self.last_target.unwrap_or(now).max(now).max(last);
         let vblank = next_after(last, self.refresh, after);
         Slot {
             start: vblank.saturating_sub(self.budget).max(now),
@@ -219,6 +223,29 @@ mod tests {
         pacer.drew(slot, slot.start, ms(0.5), false);
         let next = pacer.slot(slot.start + ms(0.6));
         assert_eq!(next.vblank, slot.vblank + REFRESH);
+    }
+
+    #[test]
+    fn draws_for_the_vblank_after_one_stamped_ahead_of_the_clock() {
+        let pacer = seen_vblank_at(ms(100.0));
+        let slot = pacer.slot(ms(99.7));
+        assert_eq!(slot.vblank, ms(100.0) + REFRESH);
+        assert_eq!(slot.start, slot.vblank - pacer.budget);
+    }
+
+    #[test]
+    fn keeps_its_place_when_vblanks_come_a_little_later_than_expected() {
+        let mut pacer = seen_vblank_at(ms(100.0));
+        let before = pacer.budget;
+        for _ in 0..100 {
+            let last = pacer.last_vblank.unwrap();
+            // The vblank's event is handled before the time it's stamped with.
+            let slot = pacer.slot(last - ms(0.3));
+            assert_eq!(slot.vblank, last + REFRESH);
+            pacer.drew(slot, slot.start, ms(0.5), true);
+            pacer.presented(slot.vblank + Duration::from_micros(1));
+        }
+        assert!(pacer.budget <= before);
     }
 
     #[test]
