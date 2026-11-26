@@ -35,6 +35,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Scale, Transform},
     wayland::{
         compositor::{send_surface_state, SurfaceData},
+        fractional_scale::with_fractional_scale,
         shell::wlr_layer::Layer,
     },
 };
@@ -285,12 +286,11 @@ impl State {
             let scale = outputs
                 .iter()
                 .chain([output])
-                .map(|output| output.current_scale().integer_scale())
-                .max()
-                .unwrap_or(1);
+                .map(|output| output.current_scale().fractional_scale())
+                .fold(1.0, f64::max);
             window.with_surfaces(|surface, states| send_scale(surface, states, scale));
         }
-        let scale = output.current_scale().integer_scale();
+        let scale = output.current_scale().fractional_scale();
         for layer in layer_map_for_output(output).layers() {
             layer.with_surfaces(|surface, states| send_scale(surface, states, scale));
             layer.send_frame(
@@ -322,8 +322,14 @@ impl State {
 /// wrong when a screen's scale changes under a surface it already has: it draws at the new
 /// scale while still calling its buffers the old one, so the surface comes out the wrong size.
 /// custco never asks clients to turn their buffers, whichever way up the screen is.
-fn send_scale(surface: &WlSurface, states: &SurfaceData, scale: i32) {
-    send_surface_state(surface, states, scale, Transform::Normal);
+///
+/// The scale goes out two ways. `wl_surface.preferred_buffer_scale` carries it rounded up to a
+/// whole number, and `wp_fractional_scale_v1` carries it as it is. Chrome only listens to the
+/// second, and with neither it goes by the screens it knows of, which is 1 whenever there are
+/// none, as there are for a moment when the only lit screen is unplugged.
+pub(crate) fn send_scale(surface: &WlSurface, states: &SurfaceData, scale: f64) {
+    send_surface_state(surface, states, scale.ceil() as i32, Transform::Normal);
+    with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));
 }
 
 /// Takes the presentation feedback that clients asked for from the surfaces drawn into a frame

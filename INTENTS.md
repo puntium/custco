@@ -235,6 +235,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - Quickshell is supported in custco.
 - custco supports the wp_viewporter protocol, so video players like mpv, which need it, can open a window.
+- custco supports the fractional-scale protocol (`wp_fractional_scale_v1`), so apps like Chrome take each window's scale from custco rather than working it out from the screens. Chrome doing the latter left a window drawn at 1x and scaled up after the external 6K screen was unplugged.
 - custco supports the presentation-time protocol (`wp_presentation`), so apps like Chrome can time their frames to the screen. The user's panel is 120 Hz, and scrolling in Chrome should feel like it.
 - custco supports the xdg-activation protocol (`xdg_activation_v1`), which lets apps ask for a window to be brought to the front.
 - A window can grab the user's attention the standard Wayland way, if there is one, and custco implements it.
@@ -547,3 +548,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for a window rule that allows direct specification of an icon, after finding that the personal Chrome's own desktop file and icon didn't show in the task bar because Chrome sets its windows' icons itself. Raised the worry that a simple override would hide the icons of apps that redraw theirs as their status changes, and said the other approaches, such as decorating the app's icon, are to be considered later.
 - Asked for a custom window finding feature on Super+/ that isn't fuzzel: a grid of thumbnails of the windows, most recently used first, where typing hides and collapses the windows that don't match. This replaces the fuzzel type-ahead Super+/ had. Asked to test it in a nested session.
 - Tried the window finder in a nested session, said it looks good, and asked for it to be committed and pushed.
+
+### 2026-11-25
+
+- Reported a Chrome window rendering at what looks like 1x scaled up after unplugging from the external 6K screen, and asked why, how to fix it, and whether a UI could make a window reset its notion of the scale. Of the options given, chose offering `wp_fractional_scale_v1`, so Chrome takes its scale per window from custco.

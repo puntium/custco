@@ -31,6 +31,7 @@ use smithay::{
         cursor_shape::CursorShapeManagerState,
         dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufState},
         foreign_toplevel_list::ForeignToplevelListState,
+        fractional_scale::FractionalScaleManagerState,
         idle_inhibit::IdleInhibitManagerState,
         idle_notify::IdleNotifierState,
         input_method::InputMethodManagerState,
@@ -188,6 +189,7 @@ pub struct State {
     pub activation_state: XdgActivationState,
     _cursor_shape_state: CursorShapeManagerState,
     _dmabuf_global: DmabufGlobal,
+    _fractional_scale_state: FractionalScaleManagerState,
     _idle_inhibit_manager_state: IdleInhibitManagerState,
     _output_manager_state: OutputManagerState,
     _pointer_gestures_state: PointerGesturesState,
@@ -369,6 +371,8 @@ impl State {
             // Frames are timed on the monotonic clock, which is what DRM's vblank timestamps
             // use.
             _presentation_state: PresentationState::new::<Self>(&dh, Monotonic::ID as u32),
+            // How Chrome is told its scale, which `preferred_buffer_scale` doesn't reach.
+            _fractional_scale_state: FractionalScaleManagerState::new::<Self>(&dh),
             _viewporter_state: ViewporterState::new::<Self>(&dh),
             _xdg_decoration_state: XdgDecorationState::new::<Self>(&dh),
             // How a window says it's modal, which is one of the things it's placed by.

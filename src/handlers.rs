@@ -10,11 +10,11 @@ use smithay::{
         renderer::{utils::on_commit_buffer_handler, ImportDma},
     },
     delegate_compositor, delegate_cursor_shape, delegate_data_control, delegate_data_device,
-    delegate_dmabuf, delegate_ext_data_control, delegate_idle_inhibit, delegate_idle_notify,
-    delegate_kde_decoration, delegate_keyboard_shortcuts_inhibit, delegate_layer_shell,
-    delegate_output, delegate_pointer_gestures, delegate_presentation, delegate_seat, delegate_shm,
-    delegate_viewporter, delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_dialog,
-    delegate_xdg_shell,
+    delegate_dmabuf, delegate_ext_data_control, delegate_fractional_scale, delegate_idle_inhibit,
+    delegate_idle_notify, delegate_kde_decoration, delegate_keyboard_shortcuts_inhibit,
+    delegate_layer_shell, delegate_output, delegate_pointer_gestures, delegate_presentation,
+    delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_activation,
+    delegate_xdg_decoration, delegate_xdg_dialog, delegate_xdg_shell,
     desktop::{
         find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output, LayerSurface,
         PopupKeyboardGrab, PopupKind, PopupPointerGrab, PopupUngrabStrategy, Window,
@@ -42,14 +42,15 @@ use smithay::{
             Client, Resource, WEnum,
         },
     },
-    utils::{Logical, Point, Serial, Transform, SERIAL_COUNTER},
+    utils::{Logical, Point, Serial, SERIAL_COUNTER},
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            get_parent, is_sync_subsurface, send_surface_state, with_states, CompositorClientState,
-            CompositorHandler, CompositorState,
+            get_parent, is_sync_subsurface, with_states, CompositorClientState, CompositorHandler,
+            CompositorState,
         },
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        fractional_scale::FractionalScaleHandler,
         idle_inhibit::IdleInhibitHandler,
         idle_notify::{IdleNotifierHandler, IdleNotifierState},
         keyboard_shortcuts_inhibit::{
@@ -106,9 +107,9 @@ impl CompositorHandler for State {
         // that the client can draw at it from its first frame. It's put right after each
         // frame, for a surface that turns out to be somewhere else.
         if let Some(output) = self.output_at(self.pointer_location()) {
-            let scale = output.current_scale().integer_scale();
+            let scale = output.current_scale().fractional_scale();
             with_states(surface, |states| {
-                send_surface_state(surface, states, scale, Transform::Normal);
+                crate::backend::send_scale(surface, states, scale)
             });
         }
     }
@@ -882,6 +883,12 @@ delegate_data_control!(State);
 delegate_data_device!(State);
 delegate_dmabuf!(State);
 delegate_ext_data_control!(State);
+
+// A surface is given its scale when it's made and after every frame (`send_scale` in
+// `crate::backend`), so there's nothing more to tell one that starts listening for it.
+impl FractionalScaleHandler for State {}
+delegate_fractional_scale!(State);
+
 delegate_idle_inhibit!(State);
 delegate_idle_notify!(State);
 delegate_kde_decoration!(State);
