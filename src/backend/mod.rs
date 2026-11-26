@@ -71,6 +71,8 @@ render_elements! {
     Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
     Solid=SolidColorRenderElement,
     Faded=Faded<Element>,
+    /// What's behind a surface that asks for it, blurred.
+    Backdrop=crate::blur::Backdrop,
 }
 
 /// What draws custco's own graphics, and the shaders they need.
@@ -82,6 +84,7 @@ pub struct Painters {
     pub bar: BarPainter,
     pub screenshot: ScreenshotPainter,
     pub fade: FadeProgram,
+    pub blur: crate::blur::BlurPainter,
     pub cursor: Cursor,
 }
 
@@ -377,6 +380,9 @@ pub fn scene_elements(
 ) -> Vec<Element> {
     let mut elements = Vec::new();
     let geometry = space.output_geometry(output);
+    // The surfaces that want what's behind them blurred, which is seen to once the scene is
+    // whole.
+    let blurs = crate::blur::Requests::default();
     // What's being dragged goes with the pointer, over everything.
     if let Some((geometry, (icon, location))) = geometry.zip(marks.drag_icon.as_ref()) {
         let location = *location - geometry.loc.to_f64();
@@ -478,7 +484,13 @@ pub fn scene_elements(
         }
         None => painters.layout_switcher.put_away(),
     }
-    elements.extend(layer_elements(renderer, output, &[Layer::Overlay], scale));
+    elements.extend(layer_elements(
+        renderer,
+        output,
+        &[Layer::Overlay],
+        scale,
+        &blurs,
+    ));
     // Painted here, while the painters are free, to go in under the top layer.
     let bar = geometry.map_or_else(Vec::new, |geometry| {
         let Painters { titlebar, bar, .. } = &mut *painters;
@@ -589,6 +601,20 @@ pub fn scene_elements(
                 faded(Element::from(stretched))
             }));
         }
+        // A window that's faded or in mid-glide is see-through or stretched as it is, and
+        // goes without its blur for the moment.
+        if let Some(toplevel) = window
+            .toplevel()
+            .filter(|_| fade <= 0.0 && stretch == Scale::from(1.0))
+        {
+            blurs.note(
+                toplevel.wl_surface(),
+                elements.last(),
+                surface_origin,
+                scale,
+                alpha,
+            );
+        }
 
         // Windows that draw their own title bars get none of custco's decorations, only the
         // resize targets around them.
@@ -673,7 +699,13 @@ pub fn scene_elements(
             push_window(&mut elements, renderer, window, location, alpha);
         }
     }
-    elements.extend(layer_elements(renderer, output, &[Layer::Top], scale));
+    elements.extend(layer_elements(
+        renderer,
+        output,
+        &[Layer::Top],
+        scale,
+        &blurs,
+    ));
     elements.extend(bar);
     // The windows of the layout that went fade out over the one that came.
     for (window, location, alpha) in marks.leaving.iter().rev() {
@@ -685,7 +717,19 @@ pub fn scene_elements(
         }
     }
 
-    elements.extend(layer_elements(renderer, output, &BELOW_WINDOWS, scale));
+    elements.extend(layer_elements(
+        renderer,
+        output,
+        &BELOW_WINDOWS,
+        scale,
+        &blurs,
+    ));
+    if let Some(geometry) = geometry {
+        let size = geometry.size.to_physical_precise_round(scale);
+        painters
+            .blur
+            .resolve(renderer, &mut elements, blurs, size, scale);
+    }
     elements
 }
 
@@ -718,6 +762,7 @@ fn layer_elements(
     output: &Output,
     layers: &[Layer],
     scale: f64,
+    blurs: &crate::blur::Requests,
 ) -> Vec<Element> {
     let map = layer_map_for_output(output);
     let mut elements = Vec::new();
@@ -726,15 +771,17 @@ fn layer_elements(
         let Some(geometry) = map.layer_geometry(layer) else {
             continue;
         };
+        let origin = geometry.loc.to_physical_precise_round(scale);
         elements.extend(
             AsRenderElements::<GlesRenderer>::render_elements::<Element>(
                 layer,
                 renderer,
-                geometry.loc.to_physical_precise_round(scale),
+                origin,
                 scale.into(),
                 1.0,
             ),
         );
+        blurs.note(layer.wl_surface(), elements.last(), origin, scale, 1.0);
     }
 
     elements

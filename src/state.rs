@@ -28,6 +28,7 @@ use smithay::{
     utils::{ClockSource, Logical, Monotonic, Point, Rectangle, Serial, SERIAL_COUNTER},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
+        content_type::ContentTypeState,
         cursor_shape::CursorShapeManagerState,
         dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufState},
         foreign_toplevel_list::ForeignToplevelListState,
@@ -37,9 +38,14 @@ use smithay::{
         input_method::InputMethodManagerState,
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
+        pointer_constraints::PointerConstraintsState,
         pointer_gestures::PointerGesturesState,
         presentation::PresentationState,
-        selection::{data_device::DataDeviceState, ext_data_control, wlr_data_control},
+        relative_pointer::RelativePointerManagerState,
+        selection::{
+            data_device::DataDeviceState, ext_data_control,
+            primary_selection::PrimarySelectionState, wlr_data_control,
+        },
         shell::{
             kde::decoration::KdeDecorationState,
             wlr_layer::WlrLayerShellState,
@@ -48,11 +54,16 @@ use smithay::{
             },
         },
         shm::ShmState,
+        single_pixel_buffer::SinglePixelBufferState,
         socket::ListeningSocketSource,
+        tablet_manager::TabletManagerState,
         text_input::TextInputManagerState,
         viewporter::ViewporterState,
         virtual_keyboard::VirtualKeyboardManagerState,
         xdg_activation::XdgActivationState,
+        xdg_foreign::XdgForeignState,
+        xdg_system_bell::XdgSystemBellState,
+        xdg_toplevel_tag::XdgToplevelTagManager,
     },
 };
 
@@ -177,6 +188,7 @@ pub struct State {
     pub shm_state: ShmState,
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
+    pub primary_selection_state: PrimarySelectionState,
     pub ext_data_control_state: ext_data_control::DataControlState,
     pub wlr_data_control_state: wlr_data_control::DataControlState,
     pub dmabuf_state: DmabufState,
@@ -187,6 +199,16 @@ pub struct State {
     pub idle_notifier_state: IdleNotifierState<Self>,
     pub keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
     pub activation_state: XdgActivationState,
+    pub xdg_foreign_state: XdgForeignState,
+    /// The windows being dragged along with drags and drops, as in `crate::toplevel_drag`.
+    pub toplevel_drags: crate::toplevel_drag::ToplevelDrags,
+    _content_type_state: ContentTypeState,
+    _pointer_constraints_state: PointerConstraintsState,
+    _relative_pointer_state: RelativePointerManagerState,
+    _single_pixel_buffer_state: SinglePixelBufferState,
+    _tablet_manager_state: TabletManagerState,
+    _xdg_system_bell_state: XdgSystemBellState,
+    _xdg_toplevel_tag_state: XdgToplevelTagManager,
     _cursor_shape_state: CursorShapeManagerState,
     _dmabuf_global: DmabufGlobal,
     _fractional_scale_state: FractionalScaleManagerState,
@@ -271,10 +293,17 @@ impl State {
 
         let (dmabuf_state, dmabuf_global) = init_dmabuf(&dh, backend.renderer());
         let fade = FadeProgram::compile(backend.renderer()).expect("the fade shader compiles");
+        let blur = crate::blur::BlurPainter::compile(backend.renderer())
+            .expect("the blur shaders compile");
         let capture = crate::capture::Capture::new(&dh, backend.renderer());
         crate::toplevel_icon::init(&dh);
         crate::toplevel_management::init(&dh);
         crate::join::init(&dh);
+        crate::toplevel_drag::init(&dh);
+        crate::blur::init(&dh);
+        // What's selected, which a middle click pastes. The clients that can read and set the
+        // clipboard from the background can do the same with this.
+        let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
 
         Self {
             socket_name: init_wayland_listener(display, event_loop),
@@ -296,6 +325,7 @@ impl State {
                 bar: BarPainter::new(),
                 screenshot: ScreenshotPainter::new(),
                 fade,
+                blur,
                 cursor: crate::cursor::Cursor::new(cursor_look),
             },
             switcher: None,
@@ -342,17 +372,18 @@ impl State {
             shm_state: ShmState::new::<Self>(&dh, vec![]),
             seat_state,
             data_device_state: DataDeviceState::new::<Self>(&dh),
-            // Open to every client. There's no primary selection for them to control yet.
+            // Open to every client.
             ext_data_control_state: ext_data_control::DataControlState::new::<Self, _>(
                 &dh,
-                None,
+                Some(&primary_selection_state),
                 |_| true,
             ),
             wlr_data_control_state: wlr_data_control::DataControlState::new::<Self, _>(
                 &dh,
-                None,
+                Some(&primary_selection_state),
                 |_| true,
             ),
+            primary_selection_state,
             dmabuf_state,
             foreign_toplevel_list_state: ForeignToplevelListState::new::<Self>(&dh),
             toplevel_management: Default::default(),
@@ -361,6 +392,21 @@ impl State {
             idle_notifier_state: IdleNotifierState::new(&dh, event_loop.handle()),
             keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState::new::<Self>(&dh),
             activation_state: XdgActivationState::new::<Self>(&dh),
+            // How a portal's file dialog names the window of another client as its parent.
+            xdg_foreign_state: XdgForeignState::new::<Self>(&dh),
+            toplevel_drags: Default::default(),
+            // What a surface shows: video, a game, a photo. Nothing goes by it yet.
+            _content_type_state: ContentTypeState::new::<Self>(&dh),
+            // Locking the pointer in place or keeping it inside a window, and the motion that
+            // goes on being reported meanwhile, as in `crate::pointer_lock`.
+            _pointer_constraints_state: PointerConstraintsState::new::<Self>(&dh),
+            _relative_pointer_state: RelativePointerManagerState::new::<Self>(&dh),
+            // Buffers of one colour, which save a client making a real one for a plain fill.
+            _single_pixel_buffer_state: SinglePixelBufferState::new::<Self>(&dh),
+            // Pens and the tablets they draw on, as in `crate::tablet`.
+            _tablet_manager_state: TabletManagerState::new::<Self>(&dh),
+            _xdg_system_bell_state: XdgSystemBellState::new::<Self>(&dh),
+            _xdg_toplevel_tag_state: XdgToplevelTagManager::new::<Self>(&dh),
             // Clients that name the cursor they want, rather than drawing it themselves, all get
             // custco's, from one theme at one size, at each screen's scale.
             _cursor_shape_state: CursorShapeManagerState::new::<Self>(&dh),
@@ -470,6 +516,11 @@ impl State {
         let windows = self.space.elements().enumerate().rev();
         let mut windows = windows.filter(|(index, _)| range.contains(index));
         windows.find_map(|(_, window)| {
+            // A window dragged along with a drag and drop lets the drop through to what's
+            // behind it.
+            if self.is_dragged_along(window) {
+                return None;
+            }
             let location = self.space.element_location(window)?;
             let surface_origin = location - window.geometry().loc;
             let surface_under = |surface_type| {
@@ -746,6 +797,7 @@ impl State {
 
     /// Moves the pointer to `location`, telling whatever is there.
     pub fn move_pointer(&mut self, location: Point<f64, Logical>, time: u32) {
+        self.follow_toplevel_drag(location);
         let under = self.under(location).and_then(Under::into_surface);
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         pointer.motion(

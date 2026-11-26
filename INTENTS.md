@@ -236,6 +236,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Quickshell is supported in custco.
 - custco supports the wp_viewporter protocol, so video players like mpv, which need it, can open a window.
 - custco supports the fractional-scale protocol (`wp_fractional_scale_v1`), so apps like Chrome take each window's scale from custco rather than working it out from the screens. Chrome doing the latter left a window drawn at 1x and scaled up after the external 6K screen was unplugged.
+- custco supports more of the protocols the user's apps speak, picked from a comparison of the apps in custco's log with what custco advertised: primary selection, pointer constraints and relative pointer, xdg-foreign, single-pixel buffers, xdg-toplevel-drag, tablets, the system bell, content type, toplevel tags, and blur behind surfaces (`ext-background-effect` and KDE's blur protocol). The protocols from that comparison that weren't added are written up in `follow-ups/`.
 - custco supports the presentation-time protocol (`wp_presentation`), so apps like Chrome can time their frames to the screen. The user's panel is 120 Hz, and scrolling in Chrome should feel like it.
 - custco supports the xdg-activation protocol (`xdg_activation_v1`), which lets apps ask for a window to be brought to the front.
 - A window can grab the user's attention the standard Wayland way, if there is one, and custco implements it.
@@ -278,7 +279,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - `INTENTS.md` stores all of the user's decisions and the things they said they want, including a log of changes, and no agent-made decisions. `CLAUDE.md` indicates this.
 - `follow-ups/` holds a Markdown file per piece of future work to keep track of. When one has been implemented, its file moves to `follow-ups/done/`, its status line says when and in which commit, it gets a "What shipped" and a "Left out" section with the original write-up kept below, and anything left out that's still wanted gets its own follow-up. `CLAUDE.md` describes all this.
-- Open follow-ups: saved layouts, better visuals for the resize handles, adjustable screen splits, built-in brightness for external monitors, custco as its own portal backend, screen brightness from the ambient light sensor, and remembering a window's size on each monitor.
+- Open follow-ups: saved layouts, better visuals for the resize handles, adjustable screen splits, built-in brightness for external monitors, custco as its own portal backend, screen brightness from the ambient light sensor, remembering a window's size on each monitor, and the Wayland protocols the user's apps speak that custco doesn't yet.
 - Done follow-ups: Alt+Tab, config file reloading, maximize and fullscreen, custom acceleration curves per input device, support for the wp_viewporter protocol, replacing winit in nested mode, screen capture, toggling whether a window is always on top, and a window list.
 - `follow-ups/` also holds a dated record of the survey of what mutter and niri support that custco doesn't, to refer to later: `follow-ups/2026-11-09-mutter-niri-comparison.md`.
 
@@ -552,3 +553,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### 2026-11-25
 
 - Reported a Chrome window rendering at what looks like 1x scaled up after unplugging from the external 6K screen, and asked why, how to fix it, and whether a UI could make a window reset its notion of the scale. Of the options given, chose offering `wp_fractional_scale_v1`, so Chrome takes its scale per window from custco.
+- Asked for a look through the custco log for the apps in use, and which Wayland protocols they use that custco doesn't implement. From the answer, asked for the first set to be added (primary selection, pointer constraints with relative pointer, xdg-foreign, single-pixel buffers, xdg-toplevel-drag, tablets, the system bell), along with the content type manager, the toplevel tag manager and blur, and for the others to be written down as a follow-up.

@@ -9,12 +9,14 @@ use smithay::{
         allocator::dmabuf::Dmabuf,
         renderer::{utils::on_commit_buffer_handler, ImportDma},
     },
-    delegate_compositor, delegate_cursor_shape, delegate_data_control, delegate_data_device,
-    delegate_dmabuf, delegate_ext_data_control, delegate_fractional_scale, delegate_idle_inhibit,
-    delegate_idle_notify, delegate_kde_decoration, delegate_keyboard_shortcuts_inhibit,
-    delegate_layer_shell, delegate_output, delegate_pointer_gestures, delegate_presentation,
-    delegate_seat, delegate_shm, delegate_viewporter, delegate_xdg_activation,
-    delegate_xdg_decoration, delegate_xdg_dialog, delegate_xdg_shell,
+    delegate_compositor, delegate_content_type, delegate_cursor_shape, delegate_data_control,
+    delegate_data_device, delegate_dmabuf, delegate_ext_data_control, delegate_fractional_scale,
+    delegate_idle_inhibit, delegate_idle_notify, delegate_kde_decoration,
+    delegate_keyboard_shortcuts_inhibit, delegate_layer_shell, delegate_output,
+    delegate_pointer_gestures, delegate_presentation, delegate_primary_selection, delegate_seat,
+    delegate_shm, delegate_single_pixel_buffer, delegate_viewporter, delegate_xdg_activation,
+    delegate_xdg_decoration, delegate_xdg_dialog, delegate_xdg_foreign, delegate_xdg_shell,
+    delegate_xdg_system_bell, delegate_xdg_toplevel_tag,
     desktop::{
         find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output, LayerSurface,
         PopupKeyboardGrab, PopupKind, PopupPointerGrab, PopupUngrabStrategy, Window,
@@ -28,7 +30,7 @@ use smithay::{
     reexports::{
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
-            shell::server::xdg_toplevel::ResizeEdge,
+            shell::server::xdg_toplevel::{ResizeEdge, XdgToplevel},
         },
         wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration::{
             Mode as KdeMode, OrgKdeKwinServerDecoration,
@@ -63,7 +65,11 @@ use smithay::{
                 set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
                 ServerDndGrabHandler,
             },
-            ext_data_control, wlr_data_control, SelectionHandler, SelectionTarget,
+            ext_data_control,
+            primary_selection::{
+                set_primary_focus, PrimarySelectionHandler, PrimarySelectionState,
+            },
+            wlr_data_control, SelectionHandler, SelectionTarget,
         },
         shell::{
             kde::decoration::{KdeDecorationHandler, KdeDecorationState},
@@ -80,6 +86,9 @@ use smithay::{
         xdg_activation::{
             XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
         },
+        xdg_foreign::{XdgForeignHandler, XdgForeignState},
+        xdg_system_bell::XdgSystemBellHandler,
+        xdg_toplevel_tag::XdgToplevelTagHandler,
     },
 };
 
@@ -130,6 +139,8 @@ impl CompositorHandler for State {
                 self.apply_resize_anchor(&window);
                 self.apply_squeeze(&window);
                 self.apply_fullscreen(&window);
+                // A window made to go along with a drag and drop joins it as it appears.
+                self.follow_toplevel_drag(self.pointer_location());
             }
         }
 
@@ -217,12 +228,15 @@ impl SeatHandler for State {
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
         let dh = &self.display_handle;
         let client = focused.and_then(|surface| dh.get_client(surface.id()).ok());
-        set_data_device_focus(dh, seat, client);
+        set_data_device_focus(dh, seat, client.clone());
+        set_primary_focus(dh, seat, client);
+        // A pointer that was locked or kept in for the window that had the keyboard is free.
+        self.release_pointer_constraint();
     }
 }
 
-// Needed by the cursor shape protocol, which also covers tablet tools. custco has no tablet
-// support, so there are never any tablet tools to set a shape for.
+// A pen's cursor is the pointer's, as in `crate::tablet`, so the cursor a client sets for a
+// tool in particular isn't used.
 impl TabletSeatHandler for State {}
 
 impl SelectionHandler for State {
@@ -248,6 +262,14 @@ impl DataDeviceHandler for State {
     }
 }
 
+// The primary selection is what's selected right now, which a middle click pastes, apart from
+// the clipboard.
+impl PrimarySelectionHandler for State {
+    fn primary_selection_state(&self) -> &PrimarySelectionState {
+        &self.primary_selection_state
+    }
+}
+
 // Data control lets a client read and set the clipboard without having a focused window, which
 // is how clipboard managers and password managers (1Password, `wl-copy`) work. There are two
 // protocols for it, the standard one and the wlroots one it grew out of, and apps vary in which
@@ -267,15 +289,17 @@ impl wlr_data_control::DataControlHandler for State {
 impl ClientDndGrabHandler for State {
     fn started(
         &mut self,
-        _source: Option<WlDataSource>,
+        source: Option<WlDataSource>,
         icon: Option<WlSurface>,
         _seat: Seat<Self>,
     ) {
         self.show_drag_icon(icon);
+        self.toplevel_drag_started(source);
     }
 
     fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
         self.hide_drag_icon();
+        self.toplevel_drag_ended();
     }
 }
 impl ServerDndGrabHandler for State {}
@@ -619,6 +643,51 @@ impl WlrLayerShellHandler for State {
     }
 }
 
+/// Lets a client name a window of another client's as the parent of one of its own, which is
+/// how the file dialog a portal shows for an app is tied to that app's window. From there on
+/// it's a dialog like any other: it opens over its parent and stays above it.
+impl XdgForeignHandler for State {
+    fn xdg_foreign_state(&mut self) -> &mut XdgForeignState {
+        &mut self.xdg_foreign_state
+    }
+}
+
+/// The bell, which a terminal rings when a program in it prints the bell character. custco
+/// makes no sound of its own. A window that rings it while the keyboard is elsewhere is marked
+/// as asking for attention, which the task bar shows.
+impl XdgSystemBellHandler for State {
+    fn ring(&mut self, surface: Option<WlSurface>) {
+        let Some(mut root) = surface else {
+            return;
+        };
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        let Some(window) = self.window_for_surface(&root) else {
+            return;
+        };
+        if self.ask_for_attention(&window) {
+            tracing::info!(
+                app_id = titlebar::toplevel_names(&window).1.as_deref().unwrap_or(""),
+                "a window is asking for attention, by ringing the bell"
+            );
+        }
+    }
+}
+
+/// A tag is a name a client gives a window that stays the same from one run to the next, when
+/// the title doesn't, and a description says what the window is for. They're logged, so the
+/// log says which apps give them and what they are. Nothing else goes by them yet.
+impl XdgToplevelTagHandler for State {
+    fn set_tag(&mut self, toplevel: XdgToplevel, tag: String) {
+        self.log_toplevel_tag(&toplevel, "tag", &tag);
+    }
+
+    fn set_description(&mut self, toplevel: XdgToplevel, description: String) {
+        self.log_toplevel_tag(&toplevel, "description", &description);
+    }
+}
+
 impl IdleNotifierHandler for State {
     fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<Self> {
         &mut self.idle_notifier_state
@@ -728,7 +797,12 @@ impl XdgActivationHandler for State {
             return;
         };
         if token_data.user_data.get::<Rejected>().is_some() {
-            self.ask_for_attention(&window);
+            if self.ask_for_attention(&window) {
+                tracing::info!(
+                    app_id = titlebar::toplevel_names(&window).1.as_deref().unwrap_or(""),
+                    "a window is asking for attention, with an activation token that was rejected"
+                );
+            }
             return;
         }
         tracing::debug!(
@@ -744,21 +818,36 @@ impl XdgActivationHandler for State {
 
 impl State {
     /// Marks `window` as asking for attention, which the bar shows, until it's next focused.
-    /// A window that has the keyboard already has the user's attention.
-    fn ask_for_attention(&mut self, window: &Window) {
+    /// A window that has the keyboard already has the user's attention. Returns whether the
+    /// window is newly marked.
+    fn ask_for_attention(&mut self, window: &Window) -> bool {
         let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
         let focused = keyboard.current_focus();
         let surface = window.toplevel().map(|toplevel| toplevel.wl_surface());
         if focused.is_some() && focused.as_ref() == surface {
-            return;
+            return false;
         }
-        if attention::ask(window) {
-            tracing::info!(
-                app_id = titlebar::toplevel_names(window).1.as_deref().unwrap_or(""),
-                "a window is asking for attention, with an activation token that was rejected"
-            );
+        let asked = attention::ask(window);
+        if asked {
             self.queue_redraw();
         }
+        asked
+    }
+
+    /// Logs the tag or the description a window was given.
+    fn log_toplevel_tag(&self, toplevel: &XdgToplevel, what: &str, value: &str) {
+        let window = self
+            .xdg_shell_state
+            .get_toplevel(toplevel)
+            .and_then(|toplevel| self.window_for_surface(toplevel.wl_surface()));
+        let Some(window) = window else {
+            return;
+        };
+        tracing::info!(
+            app_id = titlebar::toplevel_names(&window).1.as_deref().unwrap_or(""),
+            process = titlebar::process_name_of(&window),
+            "a window set its {what} to {value:?}"
+        );
     }
 
     /// The window whose toplevel `surface` is, whether it's on screen or not
@@ -878,6 +967,7 @@ fn click_grab_start_data(
 }
 
 delegate_compositor!(State);
+delegate_content_type!(State);
 delegate_cursor_shape!(State);
 delegate_data_control!(State);
 delegate_data_device!(State);
@@ -897,10 +987,15 @@ delegate_layer_shell!(State);
 delegate_output!(State);
 delegate_pointer_gestures!(State);
 delegate_presentation!(State);
+delegate_primary_selection!(State);
 delegate_seat!(State);
 delegate_shm!(State);
+delegate_single_pixel_buffer!(State);
 delegate_viewporter!(State);
 delegate_xdg_activation!(State);
 delegate_xdg_decoration!(State);
 delegate_xdg_dialog!(State);
+delegate_xdg_foreign!(State);
 delegate_xdg_shell!(State);
+delegate_xdg_system_bell!(State);
+delegate_xdg_toplevel_tag!(State);

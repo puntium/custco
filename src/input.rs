@@ -14,6 +14,7 @@ use smithay::{
             AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent,
             GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
             GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent,
+            RelativeMotionEvent,
         },
     },
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
@@ -27,6 +28,7 @@ use crate::{
     finder,
     grabs::BTN_LEFT,
     layers::Under,
+    pointer_lock::Hold,
     scroll_move,
     snap::Direction,
     state::{State, WindowPart},
@@ -388,6 +390,12 @@ impl State {
                 };
                 pointer.gesture_hold_end(state, &event)
             }),
+            InputEvent::TabletToolAxis { event } => self.on_tablet_tool_axis::<I>(event),
+            InputEvent::TabletToolProximity { event } => self.on_tablet_tool_proximity::<I>(event),
+            InputEvent::TabletToolTip { event } => self.on_tablet_tool_tip::<I>(event),
+            InputEvent::TabletToolButton { event } => self.on_tablet_tool_button::<I>(event),
+            InputEvent::DeviceAdded { device } => return self.tablet_device_added(&device),
+            InputEvent::DeviceRemoved { device } => return self.tablet_device_removed(&device),
             _ => return,
         }
         self.idle_notifier_state.notify_activity(&self.seat);
@@ -577,13 +585,40 @@ impl State {
     fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
         self.end_scroll();
         let current = self.pointer_location();
-        if let Some(target) = self.constrain_pointer(current, current + event.delta()) {
-            self.move_pointer(target, event.time_msec());
-            self.switcher_pointer_moved(target);
-            self.finder_pointer_moved(target);
-            self.bar_pointer_moved(target);
-            self.screenshot_pointer_moved(target);
+        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+
+        // With Win held the pointer is custco's, whatever a client has done to it.
+        if self.win_held() {
+            self.release_pointer_constraint();
         }
+        // How far the mouse moved goes to the client under the pointer whether or not the
+        // pointer gets to move with it.
+        let under = self.under(current).and_then(Under::into_surface);
+        let relative = RelativeMotionEvent {
+            delta: event.delta(),
+            delta_unaccel: event.delta_unaccel(),
+            utime: event.time(),
+        };
+        pointer.relative_motion(self, under, &relative);
+
+        let target = current + event.delta();
+        let target = match self.pointer_hold() {
+            Hold::Free => self.constrain_pointer(current, target),
+            Hold::Locked => None,
+            Hold::Confined(hit, region) => {
+                Some(self.confine_pointer(&hit, region.as_ref(), current, target))
+            }
+        };
+        let Some(target) = target else {
+            pointer.frame(self);
+            return;
+        };
+        self.move_pointer(target, event.time_msec());
+        self.switcher_pointer_moved(target);
+        self.finder_pointer_moved(target);
+        self.bar_pointer_moved(target);
+        self.screenshot_pointer_moved(target);
+        self.activate_pointer_constraint();
     }
 
     /// Where the pointer ends up heading from `current` to `target`. It can cross to another
