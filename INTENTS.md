@@ -255,6 +255,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - As the root compositor, custco times each frame from how long drawing actually takes, starting just that long before the next vblank, rather than a fixed share of the frame. It only redraws when something has changed, lined up with the screen's vblanks, rather than on a timer while idle.
 - The time set aside for drawing is steadier than it first turned out on the real session: a bigger margin is left after a draw, where a frame missed its vblank is remembered for much longer than a few seconds so the same limit isn't found again by missing it, and a slow draw only counts for as long as it's remembered rather than until many frames have given the time back.
 - A running custco has a profiling mode for its frames that's turned on from outside, without restarting it: a client connects to the socket custco already has, asks for the data, and receives it over that socket for analysis. With no client asking there's no overhead, in performance or in the log.
+- custco has a watchdog thread that notices when its event loop is stuck, and makes that easy to debug afterwards. It doesn't go wrong when the system goes to sleep and the like.
 
 ### Screen capture
 
@@ -568,3 +569,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### 2026-11-27
 
 - Asked for the pacing changes and the frame profiling mode to be committed and pushed.
+- After the `viber` session froze with a dead mouse and keyboard, which turned out to be custco deadlocking as a popup's grab ended, asked for the fix, and for a watchdog thread to make such a hang easier to debug next time, one that doesn't mess up when the system goes to sleep.

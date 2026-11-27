@@ -141,8 +141,10 @@ impl State {
         });
     }
 
-    /// Frees the pointer from whatever the surface it's over has done to it. Call when the
-    /// keyboard goes to another window, and when Win takes the pointer over.
+    /// Frees the pointer from whatever the surface it's over has done to it, for when the
+    /// keyboard goes to another window, and when Win takes the pointer over. This asks the
+    /// pointer what it's over, so it must never be called from inside one of Smithay's
+    /// callbacks for the pointer or the keyboard, which hold their locks.
     pub fn release_pointer_constraint(&mut self) {
         let pointer = self.seat.get_pointer().expect("seat has a pointer");
         let Some(surface) = pointer.current_focus() else {
@@ -153,6 +155,14 @@ impl State {
                 constraint.deactivate();
             }
         });
+    }
+
+    /// Frees the pointer if the keyboard has changed hands since the last call. Call from the
+    /// event loop, between events, where neither the keyboard nor the pointer is locked.
+    pub fn settle_pointer_constraint(&mut self) {
+        if std::mem::take(&mut self.pointer_release_owed) {
+            self.release_pointer_constraint();
+        }
     }
 }
 

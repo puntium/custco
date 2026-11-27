@@ -59,6 +59,7 @@ mod toplevel_icon;
 mod toplevel_management;
 mod toplevels;
 mod transition;
+mod watchdog;
 mod windows;
 
 use std::{ffi::OsStr, process::Command};
@@ -218,11 +219,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     state.watch_config(&event_loop.handle(), startup);
     state.serve_socket(&event_loop.handle());
 
+    // From here on the loop is expected to keep coming round, which starting up didn't.
+    let watchdog = watchdog::start(&event_loop.handle());
+
     // This can't wait for the next frame, since there are none while on another VT.
     let result = event_loop.run(None, &mut state, |state| {
+        state.settle_pointer_constraint();
         state.refresh_toplevel_management();
         let _ = state.display_handle.flush_clients();
     });
+    // Quitting can take as long as it likes.
+    drop(watchdog);
     socket::stop_serving(&state.socket_name);
     if mode == Mode::Session {
         end_graphical_session();

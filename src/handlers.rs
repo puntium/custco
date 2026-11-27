@@ -232,7 +232,10 @@ impl SeatHandler for State {
         set_data_device_focus(dh, seat, client.clone());
         set_primary_focus(dh, seat, client);
         // A pointer that was locked or kept in for the window that had the keyboard is free.
-        self.release_pointer_constraint();
+        // Not from here though: Smithay calls this with the keyboard locked, and with the
+        // pointer locked too when a click or a move ends a popup's grab, so asking either of
+        // them anything here would wait for ever. The event loop frees it once this returns.
+        self.pointer_release_owed = true;
     }
 }
 

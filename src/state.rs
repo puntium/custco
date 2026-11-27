@@ -159,6 +159,9 @@ pub struct State {
     pub handles_moving: bool,
     pub idle_inhibitors: Vec<WlSurface>,
     pub pending_popup_grab: Option<(PopupSurface, WlSeat, Serial)>,
+    /// The keyboard has gone to another surface, and the pointer hasn't yet been freed from
+    /// what the one that had it did to it. See [`State::settle_pointer_constraint`].
+    pub pointer_release_owed: bool,
     pub scroll: Option<Scroll>,
     /// The title bar button the left button went down on, and its window, until it comes back
     /// up.
@@ -350,6 +353,7 @@ impl State {
             handles_moving: false,
             idle_inhibitors: Vec::new(),
             pending_popup_grab: None,
+            pointer_release_owed: false,
             scroll: None,
             button_pressed: None,
             titlebar_press: None,
