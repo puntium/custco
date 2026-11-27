@@ -1,36 +1,21 @@
 //! `custco --list-windows`, which lists the windows a running custco has.
 //!
-//! The running custco listens on a socket of its own, next to its Wayland socket in
-//! `XDG_RUNTIME_DIR` and named after it, that only the user can open. Whatever connects is sent
-//! the list and hung up on. Nothing is read from a connection, so there's nothing it can ask
-//! custco to do.
+//! The running custco sends the list to whatever asks for it over its socket. See
+//! [`crate::socket`].
 
-use std::{
-    ffi::OsStr,
-    fmt::Write as _,
-    io::{ErrorKind, Read, Write as _},
-    os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    },
-    path::PathBuf,
-    time::Duration,
-};
+use std::{fmt::Write as _, io::Read};
 
 use smithay::{
     desktop::Window,
-    reexports::{
-        calloop::{generic::Generic, Interest, LoopHandle, Mode, PostAction},
-        wayland_server::Resource,
-    },
+    reexports::wayland_server::Resource,
     utils::{Logical, Size},
 };
 
-use crate::{state::State, titlebar};
-
-/// How long a program that asked for the list gets to take it. The list fits in the socket's
-/// buffer, so this only comes up for one that never reads.
-const SEND_TIMEOUT: Duration = Duration::from_millis(100);
+use crate::{
+    socket::{self, Request},
+    state::State,
+    titlebar,
+};
 
 /// A window as the list has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,28 +32,10 @@ pub struct Listed {
     pub title: String,
 }
 
-/// Where the custco whose Wayland socket is `wayland_socket` listens.
-fn socket_path(wayland_socket: &OsStr) -> Option<PathBuf> {
-    let runtime_dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
-    let mut name = OsStr::new("custco-").to_owned();
-    name.push(wayland_socket);
-    name.push(".sock");
-    Some(runtime_dir.join(name))
-}
-
 /// Asks the custco that this was run inside for its windows, and gives the list as it's
 /// printed.
 pub fn ask() -> Result<String, String> {
-    let wayland_socket = std::env::var_os("WAYLAND_DISPLAY")
-        .ok_or("WAYLAND_DISPLAY isn't set, so there's no custco to ask. Run this inside one.")?;
-    let path = socket_path(&wayland_socket).ok_or("XDG_RUNTIME_DIR isn't set")?;
-    let mut stream = UnixStream::connect(&path).map_err(|error| {
-        format!(
-            "couldn't reach custco at {}: {error}. Is {} a custco?",
-            path.display(),
-            wayland_socket.to_string_lossy(),
-        )
-    })?;
+    let mut stream = socket::connect(Request::Windows)?;
     let mut text = String::new();
     stream
         .read_to_string(&mut text)
@@ -76,56 +43,9 @@ pub fn ask() -> Result<String, String> {
     Ok(text)
 }
 
-/// Takes the socket away again, for when custco quits.
-pub fn stop_serving(wayland_socket: &OsStr) {
-    if let Some(path) = socket_path(wayland_socket) {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
 impl State {
-    /// Starts answering `custco --list-windows`.
-    pub fn serve_window_list(&mut self, handle: &LoopHandle<'static, State>) {
-        let Some(path) = socket_path(&self.socket_name) else {
-            tracing::warn!("XDG_RUNTIME_DIR isn't set, so --list-windows won't work");
-            return;
-        };
-        // The Wayland socket's name is this custco's alone, so a file here is one that an
-        // earlier custco left behind.
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).and_then(|listener| {
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-            listener.set_nonblocking(true)?;
-            Ok(listener)
-        });
-        let listener = match listener {
-            Ok(listener) => listener,
-            Err(error) => {
-                tracing::warn!(%error, path = %path.display(), "--list-windows won't work");
-                return;
-            }
-        };
-        let source = Generic::new(listener, Interest::READ, Mode::Level);
-        let inserted = handle.insert_source(source, |_, listener, state| {
-            loop {
-                match listener.accept() {
-                    Ok((stream, _)) => send(stream, &describe(&state.listed_windows())),
-                    Err(error) if error.kind() == ErrorKind::WouldBlock => break,
-                    Err(error) => {
-                        tracing::warn!(%error, "failed to take a --list-windows connection");
-                        break;
-                    }
-                }
-            }
-            Ok(PostAction::Continue)
-        });
-        if let Err(error) = inserted {
-            tracing::warn!(%error, "--list-windows won't work");
-        }
-    }
-
     /// Every window there is, in the order they opened.
-    fn listed_windows(&self) -> Vec<Listed> {
+    pub fn listed_windows(&self) -> Vec<Listed> {
         let listed = |window: &Window| {
             let (title, app_id) = titlebar::toplevel_names(window);
             let pid = window
@@ -143,17 +63,6 @@ impl State {
             }
         };
         self.layouts.windows().iter().map(listed).collect()
-    }
-}
-
-/// Sends the list and hangs up, without ever holding custco up for long.
-fn send(mut stream: UnixStream, text: &str) {
-    let sent = stream
-        .set_nonblocking(false)
-        .and_then(|()| stream.set_write_timeout(Some(SEND_TIMEOUT)))
-        .and_then(|()| stream.write_all(text.as_bytes()));
-    if let Err(error) = sent {
-        tracing::debug!(%error, "a program asked for the windows and didn't take them");
     }
 }
 

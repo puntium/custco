@@ -2,8 +2,10 @@
 
 Status: in progress. Written up 2026-11-25, when the protocols were added. A first round was
 run the same day from a shell in the `viber` session. It found a bug in when frames are
-drawn, whose fix hasn't been tried on the real session yet. What's left is under "What's
-left to check".
+drawn. A second round that night, on a build with the fix, found Vulkan clients at 120 fps,
+and that the time custco sets aside for drawing moves about more than it should. That has
+been changed since, along with a way to watch what custco does with each frame, and neither
+has been run on the real session. What's left is under "What's left to check".
 
 ## Why
 
@@ -98,29 +100,106 @@ Before a6492ba, Mesa's Vulkan clients would have paced by frame callbacks like t
 ones and been at 120 fps, so that commit probably took them down to about 98. The old build
 wasn't measured.
 
+## What the second round found (night of 2026-11-25)
+
+The same checks, run against the build of 961cfce as the root compositor, a minute or so
+after logging in.
+
+### The fix works
+
+| Client | First round | With the fix |
+|---|---|---|
+| vkcube, FIFO, 1000 frames | 98.3 fps, 220 frames two refreshes apart | 120.0 fps, all 996 a refresh apart |
+| mpv on Vulkan, one present per refresh | 98.8 fps, 205 two apart | 120.0 fps, all 955 a refresh apart |
+| `weston-presentation-shm -p` | 60 fps, 17 ms from commit to screen | 120 fps, 8.7 ms from commit to screen |
+| Timed commits, full-rate runs | 8.83 ms after their time | 0.50 ms after it, on the vblank asked for |
+
+Of the 1,945 timed commits in the two full-rate runs, 1,929 showed on the first vblank at
+or after their time, 8 on the next, and 8 three late as each client started up. None
+showed early and none was discarded. The log again had only the two startup warnings, and
+custco idled at 4% of a core.
+
+### The time set aside for drawing moves about too much
+
+With the bug gone the pacer does what it was written to for the first time on real
+hardware, and that turns out to be unsteady. A 30 second run of `weston-presentation-shm -f`,
+which draws every refresh, shows it: frame callbacks reach a client as a draw finishes, and
+where in the 8.33 ms refresh they arrive says when custco drew.
+
+| Seconds in | Draws finished, into the refresh | Vblanks skipped |
+|---|---|---|
+| 0 to 4 | 0.8 ms | 0 |
+| 5 to 14 | moving later by about 0.6 ms a second, to 6.7 ms | 0 |
+| 15 | 7.3 to 7.6 ms, then back to 5.6 ms | 1 |
+| 16 to 20 | 5.7 ms | 0 |
+| 21 to 22 | moving later, to 8.0 ms, then back to 5.1 ms | 1 |
+| 23 to 29 | 5.1 ms, then moving later again | 0 |
+
+- It starts out setting aside the whole refresh. A minute after login draws were still
+  starting right at the vblank. One slow draw is enough to put it there (the time set aside
+  never drops below the longest recent draw plus a margin), and time is only given back 5
+  microseconds for each frame that makes its vblank, so with nothing drawing it stays put,
+  and with every refresh drawn it takes about 10 seconds to come down.
+- Opening a window puts it back up. The 30 second run brought draws to within 2 or 3 ms of
+  the next vblank. Three test windows later, the probe that commits N ms after each
+  presented event made the next vblank for N of 1 and never for 2 or more, so draws were
+  starting within 2 ms of the vblank before again.
+- At the bottom it gives time back until a frame misses. A draw that finished later than
+  about 7.3 ms into the refresh, 1 ms before the vblank's time, missed. That happened once
+  every 7 seconds or so of steady drawing, each time a refresh where nothing new showed.
+  The 1 ms `MARGIN` on top of the draw is just under what this GPU needs.
+- A client that commits a few milliseconds after each vblank gets caught as the time moves
+  past it. mpv on Vulkan playing a 60 fps video commits 2 to 3 ms after a vblank. Of its
+  599 frames, 564 were two refreshes after the one before, 18 one and 16 three, where the
+  first round had 595 at two. 565 of its 598 timed commits were still a refresh late.
+
+None of this costs full-rate clients frames, since they queue commits ahead. It costs
+latency for everything while the time set aside is large, a skipped refresh every few
+seconds of animation while it's small, and judder for clients that draw one frame per
+presented event.
+
 ## What's left to check
 
-### The fix, on the real session
+### How long before a vblank drawing starts
 
-Not yet tried. It needs the session to be running a build with the fix. Then:
+`src/backend/pacing.rs` was changed after the second round, and the change hasn't been run
+on the real session yet. The time set aside before a vblank is now two things learned
+separately: how long draws take (the longest recent one, which fades in seconds), and how
+much is left after a draw for the GPU and the kernel. On top of that:
 
-- `nix shell nixpkgs#weston -c weston-presentation-shm -p` should print `seq` going up by
-  1 a frame and `p2p` near 8333 us, where it was 2 and 16667. With `-d N` it should hold for
-  small N and fall back to 2 once N gets within custco's drawing time of the next vblank,
-  which says how late custco now starts drawing.
-- `WAYLAND_DEBUG=1 nix shell nixpkgs#vulkan-tools -c vkcube --wsi wayland --present_mode 2 --c 1000`
-  should take about 8.3 seconds rather than 10. In its trace, the lines from
-  `{mesa vk surface N swapchain N queue}` with `wp_presentation_feedback.presented` carry
-  the vblank count as their last argument but one, which should go up by 1 each time.
-- Timed commits should show about 0.5 ms after their time rather than 8.83 ms: pair each
-  `wp_commit_timer_v1.set_timestamp` in that trace with the `presented` of the feedback
-  made in the same commit.
-- Whether the GPU now makes frames miss for real. custco will start drawing a few
-  milliseconds before each vblank, 3.3 ms to begin with, and learns from misses. If windows
-  stutter or the probe above shows doubled frames coming back after a while, the time set
-  aside is being pushed up again and it needs logging from inside the pacer to see why.
-- That scrolling and dragging feel no worse than before. Everything is now drawn later in
-  the refresh than it has been since the pacer was written.
+- At least 1.5 ms is left after a draw, where it was 1 ms.
+- The most time left after a draw that a frame missed with is remembered for 10 minutes,
+  and half a millisecond more than that is left until it's forgotten. A miss while resting
+  there moves it another half millisecond clear.
+- A slow draw raises the time set aside only while it's remembered, about a second, and a
+  frame that misses because its own draw ran over isn't taken to mean more has to be left.
+
+To check, watch custco's own account of its frames rather than working it out from clients:
+
+    custco --watch-frames > frames.jsonl
+
+prints a line of JSON for every draw and every vblank until interrupted, with times in
+microseconds on the monotonic clock. custco notes nothing down while nothing is watching.
+A `draw` line has when the draw was planned to start and when it did, how long it took, the
+vblank it was for, and `spare_us` and `draw_peak_us`, which add up to the time set aside. A
+`vblank` line has the hardware's time for it, when custco saw it, and for the frame it put
+on screen the vblank that was drawn for, whether it was `late`, and whether the draw went
+`to_plan` and so counted. With that running:
+
+- Draw every refresh for a few minutes (`weston-presentation-shm -f`, or a video).
+  `spare_us` should come down to rest and stay there, with one late frame at most on the
+  way and no more after it.
+- Open and close windows meanwhile. `draw_peak_us` should jump and be back within a few
+  seconds, and `spare_us` shouldn't move for it.
+- Right after login, and right after a window opens, `weston-presentation-shm -p -d N`
+  should make every vblank for N up to 4 or so.
+- mpv on Vulkan with a 60 fps video should show each timed commit on the vblank it asks
+  for, and frames two refreshes apart throughout.
+- Leave it for more than 10 minutes with something drawing. One late frame as it tries for
+  less again is expected, and no more.
+
+Also still to do by eye: that scrolling and dragging feel no worse than before. Everything
+is now drawn later in the refresh than it has been since the pacer was written.
 
 ### Everyday apps still draw
 

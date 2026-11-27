@@ -64,6 +64,7 @@ use super::{
 use crate::{
     accel, capture,
     config::{Config, DeviceId},
+    frame_log::{self, Draw, Pacing, Plan, Record, Screen, Vblank},
     globals,
     lid::{self, is_built_in},
     power_key, screen_memory,
@@ -102,6 +103,16 @@ struct Surface {
     pacer: Pacer,
 }
 
+impl Surface {
+    /// What the screen's pacer has learned, for a program watching frames.
+    fn pacing(&self) -> Pacing {
+        Pacing {
+            spare: self.pacer.spare(),
+            draw_peak: self.pacer.draw_peak(),
+        }
+    }
+}
+
 pub struct Udev {
     session: LibSeatSession,
     libinput: Libinput,
@@ -130,6 +141,18 @@ pub struct Udev {
 impl Udev {
     pub fn renderer(&mut self) -> &mut GlesRenderer {
         &mut self.renderer
+    }
+
+    /// The screens, as a program that starts watching frames is told about them.
+    pub fn watched_screens(&self) -> Vec<Screen> {
+        self.surfaces
+            .values()
+            .map(|surface| Screen {
+                name: surface.output.name(),
+                refresh: surface.pacer.refresh(),
+                pacing: Some(surface.pacing()),
+            })
+            .collect()
     }
 
     pub fn change_vt(&mut self, vt: i32) {
@@ -741,6 +764,7 @@ impl State {
     }
 
     fn on_vblank(&mut self, crtc: crtc::Handle, metadata: Option<DrmEventMetadata>) {
+        let seen = self.frame_log.is_on().then(frame_log::now);
         let Some(surface) = self.udev().surfaces.get_mut(&crtc) else {
             return;
         };
@@ -752,14 +776,28 @@ impl State {
             Ok(None) => {}
             Err(error) => tracing::warn!(%error, "failed to finish a frame"),
         }
-        let time = match metadata {
+        let (time, sequence) = match metadata {
             Some(DrmEventMetadata {
                 time: DrmEventTime::Monotonic(time),
-                ..
-            }) => time,
-            _ => monotonic_now(),
+                sequence,
+            }) => (time, sequence),
+            _ => (monotonic_now(), 0),
         };
-        surface.pacer.presented(time);
+        let landing = surface.pacer.presented(time);
+        let spare = surface.pacer.spare();
+        if let Some(seen) = seen {
+            let screen = surface.output.name();
+            self.frame_log.record(|| {
+                Record::Vblank(Vblank {
+                    screen,
+                    time,
+                    seen,
+                    sequence,
+                    landing,
+                    spare,
+                })
+            });
+        }
 
         // Whatever changed for that frame may well still be changing, so the next vblank gets
         // a frame too. Things stop once a frame comes out with nothing new in it.
@@ -840,6 +878,20 @@ impl State {
         if let Some(surface) = self.udev().surfaces.get_mut(&crtc) {
             surface.awaiting_vblank = queued;
             surface.pacer.drew(slot, started, took, queued);
+            let pacing = surface.pacing();
+            self.frame_log.record(|| {
+                Record::Draw(Draw {
+                    screen: output.name(),
+                    started,
+                    took,
+                    queued,
+                    plan: Some(Plan {
+                        start: slot.start,
+                        vblank: slot.vblank,
+                        pacing,
+                    }),
+                })
+            });
         }
         // The commits this frame let through go into the next one, which has to be drawn even
         // if this one had nothing new in it, as does one for a commit whose time is coming.

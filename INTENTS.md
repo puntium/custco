@@ -253,6 +253,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - custco logs when a client disconnects, with the reason, so the log can say directly why an app lost its connection.
 - custco logs when it rejects an activation token and when it accepts one because of a click on the shell, since rejecting silently made this hard to diagnose.
 - As the root compositor, custco times each frame from how long drawing actually takes, starting just that long before the next vblank, rather than a fixed share of the frame. It only redraws when something has changed, lined up with the screen's vblanks, rather than on a timer while idle.
+- The time set aside for drawing is steadier than it first turned out on the real session: a bigger margin is left after a draw, where a frame missed its vblank is remembered for much longer than a few seconds so the same limit isn't found again by missing it, and a slow draw only counts for as long as it's remembered rather than until many frames have given the time back.
+- A running custco has a profiling mode for its frames that's turned on from outside, without restarting it: a client connects to the socket custco already has, asks for the data, and receives it over that socket for analysis. With no client asking there's no overhead, in performance or in the log.
 
 ### Screen capture
 
@@ -558,3 +560,11 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked which protocols were left from that survey, and for the frame pacing ones to be implemented.
 - Asked for the frame pacing work to be committed and pushed, to launch the `viber` session with it and test, and for the things to test to be written up as a follow-up.
 - Asked for help testing the frame sync behaviour on the running root session. When the tests showed full-rate Vulkan clients reaching about 98 fps on the 120 Hz panel, asked how to fix it, and then for the fix to be committed and pushed with the findings so far written into the follow-up.
+
+### 2026-11-26
+
+- Came back with the build that has the vblank fix running. After the second round of checks showed the time set aside for drawing moving about, asked for the three tweaks suggested for it to be implemented, and for a profiling mode that can be enabled dynamically on a running process: if there's a special socket already, a client connects to it, asks custco to turn the data on and receives it across that socket for analysis, with no overhead in performance or log spew otherwise.
+
+### 2026-11-27
+
+- Asked for the pacing changes and the frame profiling mode to be committed and pushed.

@@ -76,7 +76,12 @@ use wayland_protocols::{
 };
 
 use super::{scene_elements, take_presentation_feedback, Backend, BACKGROUND};
-use crate::{capture, config::Config, state::State};
+use crate::{
+    capture,
+    config::Config,
+    frame_log::{self, Draw, Record, Screen},
+    state::State,
+};
 
 const REFRESH_MILLIHERTZ: i32 = 60_000;
 /// How long a frame lasts at that rate.
@@ -209,6 +214,17 @@ impl Nested {
 }
 
 /// The nested backend, out of `state`.
+impl Nested {
+    /// The window, as a program that starts watching frames is told about it.
+    pub fn watched_screens(&self) -> Vec<Screen> {
+        vec![Screen {
+            name: self.output.name(),
+            refresh: FRAME,
+            pacing: None,
+        }]
+    }
+}
+
 fn nested(state: &mut State) -> &mut Nested {
     match &mut state.backend {
         Backend::Nested(nested) => nested,
@@ -481,7 +497,8 @@ fn redraw(state: &mut State) {
     // The host doesn't say when a frame will reach its screen. The one after the last is as
     // good a guess as any.
     let output = nested(state).output.clone();
-    let shown_at = Duration::from(Clock::<Monotonic>::new().now()) + FRAME;
+    let started = Duration::from(Clock::<Monotonic>::new().now());
+    let shown_at = started + FRAME;
     state.release_commits_timed_for(&output, shown_at);
     state.before_frame();
     let cursor = state.cursor_image();
@@ -591,6 +608,15 @@ fn redraw(state: &mut State) {
     state.after_frame(&output);
     // What this frame let through shows in the next, which the host asks for.
     state.apply_released_commits();
+    state.frame_log.record(|| {
+        Record::Draw(Draw {
+            screen: output.name(),
+            started,
+            took: frame_log::now().saturating_sub(started),
+            queued: true,
+            plan: None,
+        })
+    });
 }
 
 /// Picks up a change of scale.

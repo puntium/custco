@@ -4,7 +4,10 @@ pub mod settle;
 pub mod udev;
 pub mod wayland;
 
-use std::time::{Duration, Instant};
+use std::{
+    os::unix::net::UnixStream,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::renderer::{
@@ -47,7 +50,7 @@ use crate::{
     drag_icon,
     fade::{self, FadeProgram, Faded},
     finder::{FinderPainter, FinderView},
-    fullscreen, handles,
+    frame_log, fullscreen, handles,
     layers::BELOW_WINDOWS,
     layout_switcher::{LayoutSwitcherPainter, LayoutSwitcherView},
     reload::ConfigNotice,
@@ -200,6 +203,17 @@ impl State {
         if self.backend.is_session() {
             self.queue_session_redraw();
         }
+    }
+
+    /// Starts telling the program at the other end of `watcher` what happens to each frame,
+    /// until it hangs up.
+    pub fn watch_frames(&mut self, watcher: UnixStream) {
+        let screens = match &self.backend {
+            Backend::Nested(nested) => nested.watched_screens(),
+            Backend::Session(udev) => udev.watched_screens(),
+        };
+        let greeting = frame_log::greeting(self.backend.is_session(), frame_log::now(), &screens);
+        self.frame_log.add(watcher, &greeting);
     }
 
     /// Whether something on `output` changes over time by itself, so that it has to be drawn

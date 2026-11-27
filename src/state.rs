@@ -123,6 +123,8 @@ pub struct State {
     pub backend: Backend,
     /// The commits clients asked to have held back, for frame pacing and explicit sync.
     pub held: crate::held_commits::HeldCommits,
+    /// The programs being told what happens to each frame, which is usually none.
+    pub frame_log: crate::frame_log::FrameLog,
     pub space: Space<Window>,
     pub popups: PopupManager,
     pub config: Config,
@@ -313,6 +315,7 @@ impl State {
             loop_signal: event_loop.get_signal(),
             start_time: std::time::Instant::now(),
             held: crate::held_commits::HeldCommits::new(&dh, event_loop.handle()),
+            frame_log: crate::frame_log::FrameLog::default(),
 
             backend,
             space: Space::default(),

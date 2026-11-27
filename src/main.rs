@@ -15,6 +15,7 @@ mod drag_icon;
 mod fade;
 mod finder;
 mod fit;
+mod frame_log;
 mod fullscreen;
 mod globals;
 mod grabs;
@@ -44,6 +45,7 @@ mod screenshot;
 mod scroll_move;
 mod shell_click;
 mod snap;
+mod socket;
 mod squeeze;
 mod stack;
 mod state;
@@ -65,7 +67,7 @@ use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
 use crate::state::State;
 
-const USAGE: &str = "usage: custco [--session | --list-devices | --list-windows]
+const USAGE: &str = "usage: custco [--session | --list-devices | --list-windows | --watch-frames]
 
 Runs as a window inside the current Wayland session.
 
@@ -74,7 +76,10 @@ Runs as a window inside the current Wayland session.
   --list-devices  list the pointer devices, by the names the config file's
                   `device` blocks match, and exit
   --list-windows  list the windows of the custco this is run inside, with each
-                  one's layout, process ID, size, app ID and title, and exit";
+                  one's layout, process ID, size, app ID and title, and exit
+  --watch-frames  print a line of JSON each time the custco this is run inside
+                  draws a frame and each time one reaches a screen, until
+                  interrupted. custco notes none of this down otherwise";
 
 /// What gets passed on to services that dbus starts, so that they can find this session.
 const SESSION_VARIABLES: [(&str, &str); 3] = [
@@ -89,6 +94,7 @@ enum Mode {
     Session,
     ListDevices,
     ListWindows,
+    WatchFrames,
 }
 
 /// Works out the mode. Taking over the screens always has to be asked for, so that nothing
@@ -102,6 +108,7 @@ fn parse_mode(
         Some("--session") => Mode::Session,
         Some("--list-devices") => Mode::ListDevices,
         Some("--list-windows") => Mode::ListWindows,
+        Some("--watch-frames") => Mode::WatchFrames,
         Some(argument) => return Err(format!("unknown argument {argument}\n\n{USAGE}")),
     };
     if let Some(argument) = args.next() {
@@ -178,6 +185,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         print!("{}", windows::ask()?);
         return Ok(());
     }
+    if mode == Mode::WatchFrames {
+        frame_log::watch()?;
+        return Ok(());
+    }
 
     let mut event_loop: EventLoop<State> = EventLoop::try_new()?;
     let display: Display<State> = Display::new()?;
@@ -193,7 +204,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             start_graphical_session();
             state
         }
-        Mode::ListDevices | Mode::ListWindows => unreachable!("listing doesn't start custco"),
+        Mode::ListDevices | Mode::ListWindows | Mode::WatchFrames => {
+            unreachable!("asking a running custco doesn't start one")
+        }
     };
 
     tracing::info!(socket = ?state.socket_name, "custco is running");
@@ -203,14 +216,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.spawn_argv(argv);
     }
     state.watch_config(&event_loop.handle(), startup);
-    state.serve_window_list(&event_loop.handle());
+    state.serve_socket(&event_loop.handle());
 
     // This can't wait for the next frame, since there are none while on another VT.
     let result = event_loop.run(None, &mut state, |state| {
         state.refresh_toplevel_management();
         let _ = state.display_handle.flush_clients();
     });
-    windows::stop_serving(&state.socket_name);
+    socket::stop_serving(&state.socket_name);
     if mode == Mode::Session {
         end_graphical_session();
     }
@@ -250,6 +263,11 @@ mod tests {
     #[test]
     fn windows_can_be_listed_from_inside_a_session() {
         assert_eq!(mode(&["--list-windows"], true), Ok(Mode::ListWindows));
+    }
+
+    #[test]
+    fn frames_can_be_watched_from_inside_a_session() {
+        assert_eq!(mode(&["--watch-frames"], true), Ok(Mode::WatchFrames));
     }
 
     #[test]
