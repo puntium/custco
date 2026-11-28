@@ -48,7 +48,7 @@ there defeats the lock.
 ### Workspaces for the bar
 
 `ext_workspace_manager_v1`. Quickshell can show and switch workspaces through it, which for
-custco would be the desktop and the layouts (`src/layouts.rs`). The layout list custco gives
+custco would be the desktop and the layouts (`src/layouts/`). The layout list custco gives
 Quickshell today goes through custco's own protocol (`src/join.rs`, `protocols/`), so this
 would be a second, standard way to say the same thing. No Smithay module.
 

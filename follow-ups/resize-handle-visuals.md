@@ -15,7 +15,7 @@ per-app colour and engraved slashes, they don't belong to the same design.
 First, mockups, the way the title bars went: a few directions for the user to pick from,
 then build the one they choose. Likely candidates:
 
-- Take the colour from the window's bar, `app_color` in `src/titlebar.rs`, so each
+- Take the colour from the window's bar, `app_color` in `src/paint.rs`, so each
   window's handles match its title bar, washed out the same way when unfocused.
 - A black outline like the bar's, which also makes handles readable over light windows.
 - Engraved or hatched fill matching the slashes, if it reads at 10px thick.

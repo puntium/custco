@@ -572,3 +572,6 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for the pacing changes and the frame profiling mode to be committed and pushed.
 - After the `viber` session froze with a dead mouse and keyboard, which turned out to be custco deadlocking as a popup's grab ended, asked for the fix, and for a watchdog thread to make such a hang easier to debug next time, one that doesn't mess up when the system goes to sleep.
 - Asked for a pass on code maintainability, with a group of subagents looking for cleanups: dead code, and abstractions pulled out for repeated patterns where there are 3 or more instances of a pattern.
+- Asked for a survey of the codebase, with suggestions for architectural refinements.
+- Asked for all six of the survey's main refinements to be carried out, by a group of subagents that the agent manages: the nested backend drawing only when asked, one interface for the overlays, draw order and hit-test order from one list, one owner for each window's geometry, the workspace model pulled out of `State`, and `titlebar.rs` split up with `State`'s fields grouped.
+- Asked for the refinements to be committed and pushed.

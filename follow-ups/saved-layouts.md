@@ -12,12 +12,13 @@ What a layout would be made of already exists per window, just not in one place 
 disk:
 
 - Position and size: `space.element_location` and `window.geometry()`.
-- Snap state: `Snapped` in `src/snap.rs`, kept in the window's user data, with the slot
-  and the unsnapped rectangle to go back to.
-- Squeeze state in `src/squeeze.rs`.
+- Snap state: `Snapped` in `src/snap.rs`, with the slot and the unsnapped rectangle to go
+  back to. It's kept in the window's `Claim` (`src/claim.rs`), the one place in its user
+  data that says what has its place and size.
+- Squeeze state: `Moved` in `src/squeeze.rs`, kept in the same `Claim`.
 - An identity to match a window on when restoring: app_id and title from
   `toplevel_names`, and the process name that `remember_process` keeps, both in
-  `src/titlebar.rs`.
+  `src/identity.rs`.
 
 ## What a fix would involve
 
