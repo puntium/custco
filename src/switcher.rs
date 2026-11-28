@@ -24,6 +24,7 @@ use smithay::{
         gles::{GlesError, GlesRenderer},
     },
     desktop::Window,
+    input::keyboard::{keysyms, ModifiersState},
     utils::{Logical, Point, Rectangle, Size},
 };
 
@@ -83,6 +84,50 @@ pub enum StripPart {
     Cell(usize),
     /// The slab around the cells.
     Slab,
+}
+
+impl StripPart {
+    /// Which window's cell it is, if it's one.
+    pub fn cell(self) -> Option<usize> {
+        match self {
+            StripPart::Cell(index) => Some(index),
+            StripPart::Slab => None,
+        }
+    }
+}
+
+/// What a key press means to the switcher.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Key {
+    /// Alt+Tab, or Alt+Shift+Tab going backwards.
+    Switch {
+        backwards: bool,
+    },
+    /// Move the cursor this many windows along.
+    Move(isize),
+    Cancel,
+    /// A key that means nothing to it, and that the client doesn't get either.
+    Nothing,
+}
+
+/// What a key press does to the window switcher: Alt+Tab brings it up or moves it along, and
+/// while it's up the other keys are for it too, so none of them reach the client.
+pub fn key(switching: bool, modifiers: &ModifiersState, keysym: u32) -> Option<Key> {
+    let tab = keysym == keysyms::KEY_Tab || keysym == keysyms::KEY_ISO_Left_Tab;
+    if modifiers.alt && !modifiers.ctrl && !modifiers.logo && tab {
+        return Some(Key::Switch {
+            backwards: modifiers.shift,
+        });
+    }
+    if !switching {
+        return None;
+    }
+    Some(match keysym {
+        keysyms::KEY_Escape => Key::Cancel,
+        keysyms::KEY_Left => Key::Move(-1),
+        keysyms::KEY_Right => Key::Move(1),
+        _ => Key::Nothing,
+    })
 }
 
 /// Where the strip's parts are, in logical pixels.
@@ -220,10 +265,20 @@ impl SwitcherView {
 }
 
 impl State {
+    /// Does what a key press means to the switcher.
+    pub fn switcher_key(&mut self, key: Key) {
+        match key {
+            Key::Switch { backwards } => self.switch_window(backwards),
+            Key::Move(by) => self.move_switch_cursor(by),
+            Key::Cancel => self.cancel_switch(),
+            Key::Nothing => {}
+        }
+    }
+
     /// Alt+Tab: starts switching with the cursor on the next most recently used window, or
     /// moves the cursor along if already switching. Shift+Tab goes the other way.
-    pub fn switch_window(&mut self, backwards: bool) {
-        if self.switcher.is_none() {
+    fn switch_window(&mut self, backwards: bool) {
+        if self.overlays.switcher.is_none() {
             // Every window, whichever layout shows it. The ones never used keep this order
             // at the end: the ones on screen from the top of the stack down, then the rest.
             let mut windows: Vec<Window> = self.space.elements().rev().cloned().collect();
@@ -247,7 +302,7 @@ impl State {
             } else {
                 0
             };
-            self.switcher = Some(Switcher {
+            self.overlays.switcher = Some(Switcher {
                 windows,
                 cursor,
                 pointer_rest: None,
@@ -261,10 +316,10 @@ impl State {
     }
 
     /// Moves the cursor along from the keyboard.
-    pub fn move_switch_cursor(&mut self, by: isize) {
+    fn move_switch_cursor(&mut self, by: isize) {
         self.prune_switcher();
         let pointer = self.pointer_location();
-        if let Some(switcher) = &mut self.switcher {
+        if let Some(switcher) = &mut self.overlays.switcher {
             let len = switcher.windows.len() as isize;
             switcher.cursor = (switcher.cursor as isize + by).rem_euclid(len) as usize;
             switcher.pointer_rest = Some(pointer);
@@ -277,7 +332,7 @@ impl State {
     /// minimized window is put on screen for as long as it's the one chosen. Nothing is
     /// focused, and nothing counts as used for it.
     fn preview_chosen(&mut self) {
-        let Some(switcher) = &self.switcher else {
+        let Some(switcher) = &self.overlays.switcher else {
             return;
         };
         let chosen = &switcher.windows[switcher.cursor];
@@ -291,7 +346,11 @@ impl State {
 
     /// Whether the switcher is up with `window` chosen, or one of its dialogs.
     pub fn switcher_has_chosen(&self, window: &Window) -> bool {
-        let chosen = self.switcher.as_ref().and_then(|s| s.windows.get(s.cursor));
+        let chosen = self
+            .overlays
+            .switcher
+            .as_ref()
+            .and_then(|s| s.windows.get(s.cursor));
         chosen.is_some_and(|chosen| {
             chosen == window || self.parent_of(chosen).as_ref() == Some(window)
         })
@@ -307,7 +366,7 @@ impl State {
             return;
         }
         let part = self.switcher_under(location);
-        let Some(switcher) = &mut self.switcher else {
+        let Some(switcher) = &mut self.overlays.switcher else {
             return;
         };
         if let Some(rest) = switcher.pointer_rest {
@@ -325,13 +384,14 @@ impl State {
         }
     }
 
-    /// A click on the strip: on a window's cell, it lands on that window, as letting go of
-    /// Alt with the cursor there would. Anywhere else on the strip it does nothing.
-    pub fn click_switcher(&mut self, part: StripPart) {
-        let StripPart::Cell(index) = part else {
+    /// A click on the strip: on the cell of the window this far along, it lands on that window,
+    /// as letting go of Alt with the cursor there would. Anywhere else on the strip it does
+    /// nothing.
+    pub fn click_switcher(&mut self, cell: Option<usize>) {
+        let Some(index) = cell else {
             return;
         };
-        if let Some(switcher) = &mut self.switcher {
+        if let Some(switcher) = &mut self.overlays.switcher {
             switcher.cursor = index.min(switcher.windows.len() - 1);
         }
         self.finish_switch();
@@ -339,7 +399,7 @@ impl State {
 
     /// The part of the switcher's strip at `pos`, if the switcher is up and its strip is there.
     pub fn switcher_under(&self, pos: Point<f64, Logical>) -> Option<StripPart> {
-        let switcher = self.switcher.as_ref()?;
+        let switcher = self.overlays.switcher.as_ref()?;
         // Every output shows the strip.
         let geometry = self.output_geometry_at(pos)?;
         Layout::new(switcher.windows.len(), geometry.size.w)
@@ -349,7 +409,7 @@ impl State {
     /// Puts the switcher away without changing anything, which brings back what it started
     /// in if it was showing something else.
     pub fn cancel_switch(&mut self) {
-        let Some(switcher) = self.switcher.take() else {
+        let Some(switcher) = self.overlays.switcher.take() else {
             return;
         };
         if self.preview_workspace(switcher.origin) {
@@ -363,7 +423,7 @@ impl State {
     /// Puts the switcher away and stays with what it's showing, for a click on something
     /// there.
     pub fn leave_switch(&mut self) {
-        let Some(switcher) = self.switcher.take() else {
+        let Some(switcher) = self.overlays.switcher.take() else {
             return;
         };
         // A minimized window that was on screen to look at goes back off.
@@ -377,14 +437,14 @@ impl State {
 
     /// Puts the switcher away where it is, for something else that's changing the layout.
     pub fn drop_switch(&mut self) {
-        self.switcher = None;
+        self.overlays.switcher = None;
     }
 
     /// Letting go of Alt: focuses the window under the cursor, bringing up a layout that shows
     /// it if this one doesn't.
     pub fn finish_switch(&mut self) {
         self.prune_switcher();
-        if let Some(switcher) = self.switcher.take() {
+        if let Some(switcher) = self.overlays.switcher.take() {
             let window = switcher.windows[switcher.cursor].clone();
             self.reveal_window(&window);
             // What was only being shown is what's in use now.
@@ -395,20 +455,20 @@ impl State {
     }
 
     pub fn is_switching(&self) -> bool {
-        self.switcher.is_some()
+        self.overlays.switcher.is_some()
     }
 
     /// Drops windows that closed while the switcher was up, keeping the cursor on the same
     /// window if it's still there, and puts the switcher away once no windows are left.
     fn prune_switcher(&mut self) {
-        let Some(switcher) = &mut self.switcher else {
+        let Some(switcher) = &mut self.overlays.switcher else {
             return;
         };
         let chosen = switcher.windows[switcher.cursor].clone();
         let open = self.layouts.windows();
         switcher.windows.retain(|window| open.contains(window));
         if switcher.windows.is_empty() {
-            self.switcher = None;
+            self.overlays.switcher = None;
             self.refresh_pointer_focus();
             return;
         }
@@ -424,6 +484,7 @@ impl State {
     pub fn switcher_tick(&mut self, now: Instant) {
         self.prune_switcher();
         let chosen = self
+            .overlays
             .switcher
             .as_ref()
             .map(|switcher| switcher.windows[switcher.cursor].clone());
@@ -448,15 +509,18 @@ impl State {
     }
 
     pub fn switcher_view(&self) -> Option<SwitcherView> {
-        self.switcher.as_ref().map(|switcher| SwitcherView {
-            icons: switcher
-                .windows
-                .iter()
-                .map(|window| self.window_properties_of(window).icon)
-                .collect(),
-            windows: switcher.windows.clone(),
-            cursor: switcher.cursor,
-        })
+        self.overlays
+            .switcher
+            .as_ref()
+            .map(|switcher| SwitcherView {
+                icons: switcher
+                    .windows
+                    .iter()
+                    .map(|window| self.window_properties_of(window).icon)
+                    .collect(),
+                windows: switcher.windows.clone(),
+                cursor: switcher.cursor,
+            })
     }
 }
 
@@ -764,6 +828,42 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    fn modifiers(logo: bool, ctrl: bool, shift: bool, alt: bool) -> ModifiersState {
+        ModifiersState {
+            logo,
+            ctrl,
+            shift,
+            alt,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn alt_tab_switches_windows_and_shift_goes_backwards() {
+        let alt = modifiers(false, false, false, true);
+        assert_eq!(
+            key(false, &alt, keysyms::KEY_Tab),
+            Some(Key::Switch { backwards: false })
+        );
+        let alt_shift = modifiers(false, false, true, true);
+        assert_eq!(
+            key(true, &alt_shift, keysyms::KEY_ISO_Left_Tab),
+            Some(Key::Switch { backwards: true })
+        );
+        let ctrl_alt = modifiers(false, true, false, true);
+        assert_eq!(key(false, &ctrl_alt, keysyms::KEY_Tab), None);
+        assert_eq!(key(false, &alt, keysyms::KEY_a), None);
+    }
+
+    #[test]
+    fn while_switching_the_keyboard_belongs_to_the_switcher() {
+        let alt = modifiers(false, false, false, true);
+        assert_eq!(key(true, &alt, keysyms::KEY_Escape), Some(Key::Cancel));
+        assert_eq!(key(true, &alt, keysyms::KEY_Right), Some(Key::Move(1)));
+        assert_eq!(key(true, &alt, keysyms::KEY_a), Some(Key::Nothing));
+        assert_eq!(key(false, &alt, keysyms::KEY_Escape), None);
+    }
 
     #[test]
     fn a_window_rules_icon_is_kept_apart_from_the_apps() {

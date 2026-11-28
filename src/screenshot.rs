@@ -30,7 +30,7 @@ use cosmic_text::Weight;
 use smithay::{
     backend::{
         allocator::Fourcc,
-        input::ButtonState,
+        input::{ButtonState, KeyState},
         renderer::{
             damage::OutputDamageTracker,
             element::{memory::MemoryRenderBuffer, solid::SolidColorRenderElement, Id, Kind},
@@ -39,6 +39,7 @@ use smithay::{
         },
     },
     desktop::{Space, Window},
+    input::keyboard::keysyms,
     output::Output,
     utils::{Buffer, Logical, Physical, Point, Rectangle, Size, Transform},
     wayland::selection::data_device::set_data_device_selection,
@@ -46,12 +47,15 @@ use smithay::{
 
 use crate::{
     backend::window_surfaces,
-    backend::{is_activated, scene_elements, Element, BACKGROUND},
+    backend::{is_activated, Element, BACKGROUND},
     capture::output_size,
     geometry::{border_rects, grown},
     grabs::BTN_LEFT,
+    input::is_modifier,
     layers::{is_above_windows, Under},
     notify,
+    overlay::Overlay,
+    scene,
     state::State,
     titlebar::{self, Canvas, Look, TitlebarPainter, INK, OUTLINE, PAPER},
 };
@@ -72,6 +76,40 @@ const LABEL_OFFSET: i32 = 14;
 
 /// What a screenshot is in the clipboard as.
 const CLIPBOARD_TYPE: &str = "image/png";
+
+/// What a key going down or coming up means to a screenshot being set up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Key {
+    /// Print Screen, which starts setting up a screenshot, or calls it off.
+    Toggle,
+    Cancel,
+    /// Space going down or coming up.
+    Space {
+        held: bool,
+    },
+    /// A key that means nothing to it, and that the client doesn't get either.
+    Nothing,
+}
+
+/// What a key going down or coming up does while a screenshot is being set up, when the
+/// keyboard is for that. Nothing reaches the client but the modifiers, which it has to keep
+/// track of, and keys coming back up.
+pub fn key(key_state: KeyState, keysym: u32) -> Option<Key> {
+    let pressed = key_state == KeyState::Pressed;
+    match keysym {
+        keysyms::KEY_space => Some(Key::Space { held: pressed }),
+        _ if !pressed || is_modifier(keysym) => None,
+        keysyms::KEY_Escape => Some(Key::Cancel),
+        keysyms::KEY_Print => Some(Key::Toggle),
+        _ => Some(Key::Nothing),
+    }
+}
+
+/// What a key press does as the shortcut that starts setting up a screenshot, which is Print
+/// Screen. With Win already down or not, since Win and a click is one way to go on.
+pub fn shortcut(keysym: u32) -> Option<Key> {
+    (keysym == keysyms::KEY_Print).then_some(Key::Toggle)
+}
 
 /// A screenshot that's been taken, back from the thread that made a PNG of it.
 pub struct Taken {
@@ -193,18 +231,28 @@ fn label_location(
 
 impl State {
     pub fn is_screenshotting(&self) -> bool {
-        self.screenshot.is_some()
+        self.overlays.screenshot.is_some()
+    }
+
+    /// Does what a key means to a screenshot being set up, or to one about to be.
+    pub fn screenshot_key(&mut self, key: Key) {
+        match key {
+            Key::Toggle => self.toggle_screenshot(),
+            Key::Cancel => self.end_screenshot(),
+            Key::Space { held } => self.screenshot_space(held),
+            Key::Nothing => {}
+        }
     }
 
     /// Print Screen: starts setting up a screenshot, or calls off the one being set up.
-    pub fn toggle_screenshot(&mut self) {
+    fn toggle_screenshot(&mut self) {
         if self.is_screenshotting() {
             self.end_screenshot();
             return;
         }
         self.cancel_switch();
         self.end_scroll();
-        self.screenshot = Some(Screenshot::default());
+        self.overlays.screenshot = Some(Screenshot::default());
         // The overlay is over whatever the pointer was on, which stops hearing from it. A menu
         // that has grabbed the pointer stays open, so it can be in the screenshot.
         let time = self.start_time.elapsed().as_millis() as u32;
@@ -212,8 +260,8 @@ impl State {
     }
 
     /// Puts the overlay away, whether or not a screenshot was taken.
-    pub fn end_screenshot(&mut self) {
-        let Some(shot) = self.screenshot.take() else {
+    fn end_screenshot(&mut self) {
+        let Some(shot) = self.overlays.screenshot.take() else {
             return;
         };
         // The clients never saw these go down, so they don't see them come up either.
@@ -222,8 +270,8 @@ impl State {
     }
 
     /// Space going down or coming up while a screenshot is being set up.
-    pub fn screenshot_space(&mut self, held: bool) {
-        if let Some(shot) = &mut self.screenshot {
+    fn screenshot_space(&mut self, held: bool) {
+        if let Some(shot) = &mut self.overlays.screenshot {
             shot.space_held = held;
         }
     }
@@ -231,7 +279,7 @@ impl State {
     /// Call when the pointer moves to `location`. A drag takes the region's far corner along,
     /// and with Space held the corner it started from too, which moves the region as it is.
     pub fn screenshot_pointer_moved(&mut self, location: Point<f64, Logical>) {
-        let Some(shot) = &mut self.screenshot else {
+        let Some(shot) = &mut self.overlays.screenshot else {
             return;
         };
         if let Some(drag) = &mut shot.drag {
@@ -245,7 +293,7 @@ impl State {
     /// A button going down or coming up. Returns whether that was for the screenshot, which
     /// every button is while one is being set up, except one coming up that went down before.
     pub fn screenshot_button(&mut self, button: u32, state: ButtonState) -> bool {
-        let Some(shot) = &mut self.screenshot else {
+        let Some(shot) = &mut self.overlays.screenshot else {
             return false;
         };
         match state {
@@ -283,7 +331,7 @@ impl State {
             return;
         }
         let output = self.output_at(location).cloned();
-        if let Some((shot, output)) = self.screenshot.as_mut().zip(output) {
+        if let Some((shot, output)) = self.overlays.screenshot.as_mut().zip(output) {
             shot.drag = Some(Drag {
                 output,
                 anchor: location,
@@ -295,7 +343,12 @@ impl State {
     /// The left button coming up, which takes what the drag marked out. A click that marked
     /// nothing out leaves the overlay up for another go.
     fn finish_screenshot_drag(&mut self) {
-        let Some(drag) = self.screenshot.as_mut().and_then(|shot| shot.drag.take()) else {
+        let Some(drag) = self
+            .overlays
+            .screenshot
+            .as_mut()
+            .and_then(|shot| shot.drag.take())
+        else {
             return;
         };
         if let Some(region) = drag.region(&self.space).filter(|region| !region.is_empty()) {
@@ -313,7 +366,7 @@ impl State {
     /// The window that a screenshot of the one at `pos` would be of: the topmost whose frame
     /// is there, going by the stack as it really is. Under a panel there's none.
     fn screenshot_window_at(&self, pos: Point<f64, Logical>) -> Option<Window> {
-        match self.scene_under(pos) {
+        match self.under_behind(Overlay::Screenshot, pos) {
             Some(Under::Layer(layer, _)) if is_above_windows(&layer) => return None,
             Some(Under::Bar(_)) => return None,
             _ => {}
@@ -327,7 +380,7 @@ impl State {
 
     /// What to show of the screenshot being set up, if one is.
     pub fn screenshot_view(&self) -> Option<ScreenshotView> {
-        let shot = self.screenshot.as_ref()?;
+        let shot = self.overlays.screenshot.as_ref()?;
         let pointer = self.pointer_location();
         let region = shot.drag.as_ref().and_then(|drag| {
             let region = drag.region(&self.space)?;
@@ -352,9 +405,9 @@ impl State {
         let scale = output.current_scale().fractional_scale();
         // The screen as it is under the overlay. The overlay is still up, so nothing shows
         // that it's only showing because of where the pointer is.
-        let marks = self.marks().without_screenshot();
+        let marks = self.marks().without(Overlay::Screenshot);
         let renderer = self.backend.renderer();
-        let elements = scene_elements(
+        let elements = scene::elements(
             renderer,
             &self.space,
             output,
@@ -766,6 +819,34 @@ mod tests {
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Physical> {
         Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn while_a_screenshot_is_set_up_the_keyboard_belongs_to_it() {
+        let (down, up) = (KeyState::Pressed, KeyState::Released);
+        assert_eq!(key(down, keysyms::KEY_Escape), Some(Key::Cancel));
+        assert_eq!(key(down, keysyms::KEY_Print), Some(Key::Toggle));
+        assert_eq!(key(down, keysyms::KEY_a), Some(Key::Nothing));
+        // Space is followed both ways, to know whether it's held.
+        assert_eq!(
+            key(down, keysyms::KEY_space),
+            Some(Key::Space { held: true })
+        );
+        assert_eq!(
+            key(up, keysyms::KEY_space),
+            Some(Key::Space { held: false })
+        );
+        // Clients keep track of the modifiers, and of keys coming back up.
+        assert_eq!(key(down, keysyms::KEY_Super_L), None);
+        assert_eq!(key(down, keysyms::KEY_Shift_R), None);
+        assert_eq!(key(up, keysyms::KEY_a), None);
+        assert_eq!(key(up, keysyms::KEY_Escape), None);
+    }
+
+    #[test]
+    fn print_screen_starts_a_screenshot_and_nothing_else_does() {
+        assert_eq!(shortcut(keysyms::KEY_Print), Some(Key::Toggle));
+        assert_eq!(shortcut(keysyms::KEY_Escape), None);
     }
 
     #[test]

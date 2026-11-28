@@ -9,7 +9,7 @@ use smithay::{
     },
     desktop::Window,
     input::{
-        keyboard::{keysyms, FilterResult, ModifiersState},
+        keyboard::{keysyms, FilterResult, Keysym, ModifiersState},
         pointer::{
             AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent,
             GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
@@ -25,9 +25,9 @@ use crate::{
     bar::BarPart,
     brightness,
     config::DeviceId,
-    finder,
     grabs::BTN_LEFT,
     layers::Under,
+    overlay::{Claim, Command, Overlay},
     pointer_lock::Hold,
     scroll_move,
     snap::Direction,
@@ -35,43 +35,21 @@ use crate::{
     super_hover::{HoverButton, Zone},
 };
 
+/// What a key press that custco keeps from the client does.
+#[derive(Debug, PartialEq)]
 enum Action {
     ToggleShortcutsInhibitor,
-    /// Alt+Tab, or Alt+Shift+Tab going backwards.
-    SwitchWindow {
-        backwards: bool,
-    },
-    MoveSwitchCursor(isize),
-    CancelSwitch,
-    /// A key that means nothing while the switcher is up or a screenshot is being set up,
-    /// and shouldn't reach the client.
-    Swallow,
-    /// Print Screen, which starts setting up a screenshot, or calls it off.
-    ToggleScreenshot,
-    CancelScreenshot,
-    /// Space going down or coming up while a screenshot is being set up.
-    ScreenshotSpace {
-        held: bool,
-    },
+    /// What the key means to the overlay that took it (`crate::overlay`).
+    Overlay(Command),
     OpenTerminal,
     /// Win+Shift+Enter: a terminal with a layout of its own.
     OpenTerminalLayout,
     /// Win+S: the list of windows to summon.
     Summon,
-    /// Win+/: the window finder.
-    FindWindows,
-    /// A key press while the window finder is up.
-    Finder(finder::Key),
     OpenLauncher,
     Snap(Direction),
     /// Win+1 and so on.
     GoToLayout(usize),
-    /// Win+Tab, or Win+Shift+Tab going backwards.
-    CycleLayouts {
-        backwards: bool,
-    },
-    /// Escape while Win+Tab is going through the layouts.
-    CancelLayoutCycle,
     SwitchVt(i32),
     Quit,
     Run(&'static [&'static str]),
@@ -108,7 +86,7 @@ fn brightness_key_change(keysym: u32) -> Option<i32> {
 }
 
 /// Whether `modifiers` are Win on its own, the modifier for custco's own shortcuts.
-fn win_alone(modifiers: &ModifiersState) -> bool {
+pub(crate) fn win_alone(modifiers: &ModifiersState) -> bool {
     modifiers.logo && !modifiers.shift && !modifiers.ctrl && !modifiers.alt
 }
 
@@ -122,29 +100,9 @@ fn toggles_shortcuts_inhibitor(modifiers: &ModifiersState, keysym: u32) -> bool 
     win_alone(modifiers) && keysym == keysyms::KEY_Escape
 }
 
-/// What a key press does to the window switcher: Alt+Tab brings it up or moves it along, and
-/// while it's up the other keys are for it too, so none of them reach the client.
-fn switcher_action(switching: bool, modifiers: &ModifiersState, keysym: u32) -> Option<Action> {
-    let tab = keysym == keysyms::KEY_Tab || keysym == keysyms::KEY_ISO_Left_Tab;
-    if modifiers.alt && !modifiers.ctrl && !modifiers.logo && tab {
-        return Some(Action::SwitchWindow {
-            backwards: modifiers.shift,
-        });
-    }
-    if !switching {
-        return None;
-    }
-    Some(match keysym {
-        keysyms::KEY_Escape => Action::CancelSwitch,
-        keysyms::KEY_Left => Action::MoveSwitchCursor(-1),
-        keysyms::KEY_Right => Action::MoveSwitchCursor(1),
-        _ => Action::Swallow,
-    })
-}
-
 /// Whether `keysym` is a modifier key, like Shift or Win, rather than a key that modifiers
 /// modify.
-fn is_modifier(keysym: u32) -> bool {
+pub(crate) fn is_modifier(keysym: u32) -> bool {
     (keysyms::KEY_Shift_L..=keysyms::KEY_Hyper_R).contains(&keysym)
         || matches!(
             keysym,
@@ -153,20 +111,6 @@ fn is_modifier(keysym: u32) -> bool {
                 | keysyms::KEY_Mode_switch
                 | keysyms::KEY_Num_Lock
         )
-}
-
-/// What a key going down or coming up does while a screenshot is being set up, when the
-/// keyboard is for that. Nothing reaches the client but the modifiers, which it has to keep
-/// track of, and keys coming back up.
-fn screenshot_action(key_state: KeyState, keysym: u32) -> Option<Action> {
-    let pressed = key_state == KeyState::Pressed;
-    match keysym {
-        keysyms::KEY_space => Some(Action::ScreenshotSpace { held: pressed }),
-        _ if !pressed || is_modifier(keysym) => None,
-        keysyms::KEY_Escape => Some(Action::CancelScreenshot),
-        keysyms::KEY_Print => Some(Action::ToggleScreenshot),
-        _ => Some(Action::Swallow),
-    }
 }
 
 /// Which of the desktop and the layouts a key press asks for, which Win+1 to Win+9 and then
@@ -179,32 +123,6 @@ fn layout_key(modifiers: &ModifiersState, keysym: u32) -> Option<usize> {
     match keysym {
         keysyms::KEY_1..=keysyms::KEY_9 => Some((keysym - keysyms::KEY_1) as usize),
         keysyms::KEY_0 => Some(9),
-        _ => None,
-    }
-}
-
-/// Whether this is Win+Tab, with or without Shift, which goes through the layouts from the
-/// most recently used.
-fn cycles_layouts(modifiers: &ModifiersState, keysym: u32) -> bool {
-    let tab = keysym == keysyms::KEY_Tab || keysym == keysyms::KEY_ISO_Left_Tab;
-    modifiers.logo && !modifiers.ctrl && !modifiers.alt && tab
-}
-
-/// What a key press does to the layout switcher while Win+Tab has it up: Tab and the arrows
-/// move it along, and Escape calls it off. Other keys do what they always do.
-fn layout_cycle_action(cycling: bool, modifiers: &ModifiersState, keysym: u32) -> Option<Action> {
-    if !cycling {
-        return None;
-    }
-    if cycles_layouts(modifiers, keysym) {
-        return Some(Action::CycleLayouts {
-            backwards: modifiers.shift,
-        });
-    }
-    match keysym {
-        keysyms::KEY_Escape => Some(Action::CancelLayoutCycle),
-        keysyms::KEY_Left => Some(Action::CycleLayouts { backwards: true }),
-        keysyms::KEY_Right => Some(Action::CycleLayouts { backwards: false }),
         _ => None,
     }
 }
@@ -224,6 +142,102 @@ fn switch_vt_target(keysym: u32) -> Option<i32> {
     (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12)
         .contains(&keysym)
         .then(|| (keysym - keysyms::KEY_XF86Switch_VT_1 + 1) as i32)
+}
+
+/// Whether the client that has the keyboard inhibits custco's shortcuts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Inhibitor {
+    /// It has no inhibitor.
+    None,
+    /// It has one, which Win+Escape has turned off for now.
+    Off,
+    On,
+}
+
+/// What a key going down or coming up does, if custco keeps it from the client. `None` is a
+/// key that goes to the client. `is_up` says which overlays are up, and `goes_elsewhere`
+/// whether Win and a number would bring up something other than what's up.
+///
+/// The key goes to the first of these that has a use for it:
+/// - the overlays in the first run of `Overlay::KEY_ORDER`, which have their keys whatever
+///   the client inhibits, a screenshot being set up even keys coming back up;
+/// - Win+Escape, which turns the client's inhibitor off and on;
+/// - the overlays in the second run, which the client can't inhibit either;
+/// - for a client that's inhibiting, Win and a number that has something else to bring up,
+///   as the way out of a full screen view whose client inhibits, like kagami while it has the
+///   keyboard grabbed. That client gets every other key;
+/// - custco's shortcuts.
+fn route_key(
+    key_state: KeyState,
+    modifiers: &ModifiersState,
+    keysym: Keysym,
+    is_up: impl Fn(Overlay) -> bool,
+    inhibitor: Inhibitor,
+    goes_elsewhere: impl Fn(usize) -> bool,
+) -> Option<Action> {
+    let sym = keysym.raw();
+    let ask = |overlay: Overlay| overlay.key(is_up(overlay), key_state, modifiers, keysym);
+    let kept = |claim: Claim| match claim {
+        Claim::Take(command) => Some(Action::Overlay(command)),
+        Claim::LetThrough => None,
+    };
+    let (first, second) = Overlay::KEY_ORDER;
+
+    if let Some(claim) = first.into_iter().find_map(ask) {
+        return kept(claim);
+    }
+    if key_state != KeyState::Pressed {
+        return None;
+    }
+    if inhibitor != Inhibitor::None && toggles_shortcuts_inhibitor(modifiers, sym) {
+        return Some(Action::ToggleShortcutsInhibitor);
+    }
+    if let Some(claim) = second.into_iter().find_map(ask) {
+        return kept(claim);
+    }
+    if inhibitor == Inhibitor::On {
+        let layout = layout_key(modifiers, sym).filter(|layout| goes_elsewhere(*layout));
+        return layout.map(Action::GoToLayout);
+    }
+    shortcut(modifiers, keysym)
+}
+
+/// What a key press does as one of custco's own shortcuts, the ones a client can inhibit.
+fn shortcut(modifiers: &ModifiersState, keysym: Keysym) -> Option<Action> {
+    let sym = keysym.raw();
+    if win_alone(modifiers) && sym == keysyms::KEY_Return {
+        return Some(Action::OpenTerminal);
+    }
+    if win_shift(modifiers) && sym == keysyms::KEY_Return {
+        return Some(Action::OpenTerminalLayout);
+    }
+    if win_alone(modifiers) && sym == keysyms::KEY_s {
+        return Some(Action::Summon);
+    }
+    if win_alone(modifiers) && sym == keysyms::KEY_space {
+        return Some(Action::OpenLauncher);
+    }
+    // The keys that bring the overlays up.
+    if let Some(command) = Overlay::all().find_map(|overlay| overlay.shortcut(modifiers, keysym)) {
+        return Some(Action::Overlay(command));
+    }
+    if modifiers.ctrl && modifiers.alt && sym == keysyms::KEY_BackSpace {
+        return Some(Action::Quit);
+    }
+    if let Some(command) = volume_key_command(sym) {
+        return Some(Action::Run(command));
+    }
+    if let Some(change) = brightness_key_change(sym) {
+        return Some(Action::Brightness(change));
+    }
+    if let Some(vt) = switch_vt_target(sym) {
+        return Some(Action::SwitchVt(vt));
+    }
+    if let Some(layout) = layout_key(modifiers, sym) {
+        return Some(Action::GoToLayout(layout));
+    }
+    let direction = arrow_direction(sym).filter(|_| win_alone(modifiers));
+    direction.map(Action::Snap)
 }
 
 /// How long the quit prompt waits for Ctrl+Alt+Backspace to be pressed again.
@@ -420,16 +434,14 @@ impl State {
     fn on_key<I: InputBackend>(&mut self, event: I::KeyboardKeyEvent) {
         let keyboard = self.keyboard();
         let key_state = event.state();
-        // A client that inhibits shortcuts gets them while it has focus, except Win+Escape, the
-        // switchers, and Win and a number that has something else to bring up.
         let inhibitor = keyboard
             .current_focus()
             .and_then(|surface| self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface));
-        let inhibited = inhibitor.as_ref().is_some_and(|i| i.is_active());
-        let switching = self.is_switching();
-        let screenshotting = self.is_screenshotting();
-        let cycling = self.is_cycling_layouts();
-        let finding = self.is_finding();
+        let inhibiting = match &inhibitor {
+            None => Inhibitor::None,
+            Some(inhibitor) if inhibitor.is_active() => Inhibitor::On,
+            Some(_) => Inhibitor::Off,
+        };
 
         let action = keyboard.input(
             self,
@@ -438,93 +450,16 @@ impl State {
             SERIAL_COUNTER.next_serial(),
             event.time_msec(),
             |state, modifiers, keysym| {
-                let sym = keysym.modified_sym().raw();
-                // Like Win+Escape, this works whatever the client inhibits.
-                if screenshotting {
-                    return match screenshot_action(key_state, sym) {
-                        Some(action) => FilterResult::Intercept(action),
-                        None => FilterResult::Forward,
-                    };
-                }
-                if key_state != KeyState::Pressed {
-                    return FilterResult::Forward;
-                }
-                // While the window finder is up the keyboard is its own, whatever the client
-                // inhibits. Clients still keep track of the modifiers.
-                if finding {
-                    if is_modifier(sym) {
-                        return FilterResult::Forward;
-                    }
-                    let key = finder::key_pressed(modifiers, keysym.modified_sym());
-                    return FilterResult::Intercept(Action::Finder(key));
-                }
-                // So does the layout switcher once it's up, since each layout it goes through
-                // focuses a window, which may be one that inhibits. Its Escape comes before
-                // Win+Escape's other meaning.
-                if let Some(action) = layout_cycle_action(cycling, modifiers, sym) {
-                    return FilterResult::Intercept(action);
-                }
-                if inhibitor.is_some() && toggles_shortcuts_inhibitor(modifiers, sym) {
-                    return FilterResult::Intercept(Action::ToggleShortcutsInhibitor);
-                }
-                // Like Win+Escape, the switcher works whatever the client inhibits.
-                if let Some(action) = switcher_action(switching, modifiers, sym) {
-                    return FilterResult::Intercept(action);
-                }
-                if inhibited {
-                    // Win and a number still work, as the way out of a full screen view whose
-                    // client inhibits, like kagami while it has the keyboard grabbed. The
-                    // client gets the key when the number has nothing else to bring up.
-                    return match layout_key(modifiers, sym) {
-                        Some(layout) if state.goes_elsewhere(layout) => {
-                            FilterResult::Intercept(Action::GoToLayout(layout))
-                        }
-                        _ => FilterResult::Forward,
-                    };
-                }
-                if win_alone(modifiers) && sym == keysyms::KEY_Return {
-                    return FilterResult::Intercept(Action::OpenTerminal);
-                }
-                if win_shift(modifiers) && sym == keysyms::KEY_Return {
-                    return FilterResult::Intercept(Action::OpenTerminalLayout);
-                }
-                if win_alone(modifiers) && sym == keysyms::KEY_s {
-                    return FilterResult::Intercept(Action::Summon);
-                }
-                if win_alone(modifiers) && sym == keysyms::KEY_slash {
-                    return FilterResult::Intercept(Action::FindWindows);
-                }
-                if win_alone(modifiers) && sym == keysyms::KEY_space {
-                    return FilterResult::Intercept(Action::OpenLauncher);
-                }
-                // With Win already down or not, since Win and a click is one way to go on.
-                if sym == keysyms::KEY_Print {
-                    return FilterResult::Intercept(Action::ToggleScreenshot);
-                }
-                if modifiers.ctrl && modifiers.alt && sym == keysyms::KEY_BackSpace {
-                    return FilterResult::Intercept(Action::Quit);
-                }
-                if let Some(command) = volume_key_command(sym) {
-                    return FilterResult::Intercept(Action::Run(command));
-                }
-                if let Some(change) = brightness_key_change(sym) {
-                    return FilterResult::Intercept(Action::Brightness(change));
-                }
-                if let Some(vt) = switch_vt_target(sym) {
-                    return FilterResult::Intercept(Action::SwitchVt(vt));
-                }
-                if let Some(layout) = layout_key(modifiers, sym) {
-                    return FilterResult::Intercept(Action::GoToLayout(layout));
-                }
-                if cycles_layouts(modifiers, sym) {
-                    return FilterResult::Intercept(Action::CycleLayouts {
-                        backwards: modifiers.shift,
-                    });
-                }
-                match arrow_direction(sym).filter(|_| win_alone(modifiers)) {
-                    Some(direction) => FilterResult::Intercept(Action::Snap(direction)),
-                    None => FilterResult::Forward,
-                }
+                let state: &Self = state;
+                let action = route_key(
+                    key_state,
+                    modifiers,
+                    keysym.modified_sym(),
+                    |overlay| overlay.is_up(state),
+                    inhibiting,
+                    |layout| state.goes_elsewhere(layout),
+                );
+                action.map_or(FilterResult::Forward, FilterResult::Intercept)
             },
         );
 
@@ -538,23 +473,13 @@ impl State {
                     }
                 }
             }
-            Some(Action::SwitchWindow { backwards }) => self.switch_window(backwards),
-            Some(Action::MoveSwitchCursor(by)) => self.move_switch_cursor(by),
-            Some(Action::CancelSwitch) => self.cancel_switch(),
-            Some(Action::Swallow) => {}
-            Some(Action::ToggleScreenshot) => self.toggle_screenshot(),
-            Some(Action::CancelScreenshot) => self.end_screenshot(),
-            Some(Action::ScreenshotSpace { held }) => self.screenshot_space(held),
+            Some(Action::Overlay(command)) => command.run(self),
             Some(Action::OpenTerminal) => self.spawn_terminal(),
             Some(Action::OpenTerminalLayout) => self.spawn_terminal_layout(),
             Some(Action::Summon) => self.open_summon_picker(),
-            Some(Action::FindWindows) => self.open_window_finder(),
-            Some(Action::Finder(key)) => self.finder_key(key),
             Some(Action::OpenLauncher) => self.spawn_launcher(),
             Some(Action::Snap(direction)) => self.snap_focused_window(direction),
             Some(Action::GoToLayout(number)) => self.go_to_numbered(number),
-            Some(Action::CycleLayouts { backwards }) => self.cycle_layouts(backwards),
-            Some(Action::CancelLayoutCycle) => self.cancel_layout_cycle(),
             Some(Action::SwitchVt(vt)) => self.backend.change_vt(vt),
             Some(Action::Quit) => self.request_quit(),
             Some(Action::Run(argv)) => self.spawn_argv(argv),
@@ -562,15 +487,15 @@ impl State {
             None => {}
         }
 
-        // Letting go of Alt settles on the window under the switcher's cursor. The release
-        // itself goes through to the client like any other, so it never sees Alt stuck down.
-        if self.is_switching() && !keyboard.modifier_state().alt {
-            self.finish_switch();
-        }
-        // Letting go of Win settles on the layout that Win+Tab got to.
-        if self.is_cycling_layouts() && !keyboard.modifier_state().logo {
-            self.finish_layout_cycle();
-        }
+        // An overlay that's up for as long as a modifier is held settles when it's let go.
+        self.overlays_modifiers_changed(&keyboard.modifier_state());
+    }
+
+    /// Call when the user moves the pointer to `location`, for what's custco's own to follow
+    /// it: the overlays, and a press on the task bar that may be dragging a button along it.
+    fn pointer_moved_to(&mut self, location: Point<f64, Logical>) {
+        self.overlays_pointer_moved(location);
+        self.bar_pointer_moved(location);
     }
 
     fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
@@ -605,10 +530,7 @@ impl State {
             return;
         };
         self.move_pointer(target, event.time_msec());
-        self.switcher_pointer_moved(target);
-        self.finder_pointer_moved(target);
-        self.bar_pointer_moved(target);
-        self.screenshot_pointer_moved(target);
+        self.pointer_moved_to(target);
         self.activate_pointer_constraint();
     }
 
@@ -644,10 +566,7 @@ impl State {
         let pos = event.position_transformed(geometry.size) + geometry.loc.to_f64();
         let pos = clamp_to(pos, geometry);
         self.move_pointer(pos, event.time_msec());
-        self.switcher_pointer_moved(pos);
-        self.finder_pointer_moved(pos);
-        self.bar_pointer_moved(pos);
-        self.screenshot_pointer_moved(pos);
+        self.pointer_moved_to(pos);
     }
 
     fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
@@ -659,8 +578,9 @@ impl State {
         let mut frame_press = None;
         let was_grabbed = pointer.is_grabbed();
 
-        // While a screenshot is being set up, the buttons are for that.
-        if self.screenshot_button(button, state) {
+        // An overlay that keeps the buttons to itself gets them before anything else, as a
+        // screenshot being set up does.
+        if self.overlays_button(button, state) {
             return;
         }
 
@@ -677,32 +597,17 @@ impl State {
 
         if state == ButtonState::Pressed && !was_grabbed {
             let under = self.under(pointer.current_location());
-            // A click anywhere but on the switcher picks a window itself, so the switcher has
-            // nothing left to do. What was clicked is in the layout it's showing, which stays.
-            if !matches!(under, Some(Under::Switcher(_))) {
-                self.leave_switch();
-            }
+            // The overlays that the press isn't on hear that it went down elsewhere.
+            let on_overlay = match &under {
+                Some(Under::Overlay(hit)) => Some(hit.overlay),
+                _ => None,
+            };
+            self.overlays_pressed_past(on_overlay);
             match under {
-                // A click on the switcher's strip is the switcher's, and goes no further.
-                Some(Under::Switcher(part)) => {
+                // A click on an overlay is the overlay's, and goes no further.
+                Some(Under::Overlay(hit)) => {
                     if button == BTN_LEFT {
-                        self.click_switcher(part);
-                    }
-                    self.swallowed_buttons.push(button);
-                    return;
-                }
-                // So is a click on the layout switcher.
-                Some(Under::LayoutSwitcher(part)) => {
-                    if button == BTN_LEFT {
-                        self.click_layout_switcher(part);
-                    }
-                    self.swallowed_buttons.push(button);
-                    return;
-                }
-                // While the window finder is up, every click is its own.
-                Some(Under::Finder(card)) => {
-                    if button == BTN_LEFT {
-                        self.click_finder(card);
+                        hit.overlay.click(self, hit.item);
                     }
                     self.swallowed_buttons.push(button);
                     return;
@@ -746,8 +651,6 @@ impl State {
                     }
                 }
                 Some(Under::Layer(layer, _)) => self.focus_pressed_layer(&layer, serial),
-                // Its buttons never get this far.
-                Some(Under::Screenshot) => {}
                 None => self.focus_outside_windows(None, serial),
             }
         }
@@ -801,9 +704,8 @@ impl State {
     }
 
     fn on_pointer_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
-        // Nothing scrolls under the screenshot overlay or the window finder, and no window
-        // moves.
-        if self.is_screenshotting() || self.is_finding() {
+        // Nothing scrolls under an overlay that covers the screens, and no window moves.
+        if self.overlay_covers_screens() {
             return;
         }
         let source = event.source();
@@ -943,72 +845,6 @@ mod tests {
     }
 
     #[test]
-    fn alt_tab_switches_windows_and_shift_goes_backwards() {
-        let alt = modifiers(false, false, false, true);
-        assert!(matches!(
-            switcher_action(false, &alt, keysyms::KEY_Tab),
-            Some(Action::SwitchWindow { backwards: false })
-        ));
-        let alt_shift = modifiers(false, false, true, true);
-        assert!(matches!(
-            switcher_action(true, &alt_shift, keysyms::KEY_ISO_Left_Tab),
-            Some(Action::SwitchWindow { backwards: true })
-        ));
-        let ctrl_alt = modifiers(false, true, false, true);
-        assert!(switcher_action(false, &ctrl_alt, keysyms::KEY_Tab).is_none());
-        assert!(switcher_action(false, &alt, keysyms::KEY_a).is_none());
-    }
-
-    #[test]
-    fn while_switching_the_keyboard_belongs_to_the_switcher() {
-        let alt = modifiers(false, false, false, true);
-        assert!(matches!(
-            switcher_action(true, &alt, keysyms::KEY_Escape),
-            Some(Action::CancelSwitch)
-        ));
-        assert!(matches!(
-            switcher_action(true, &alt, keysyms::KEY_Right),
-            Some(Action::MoveSwitchCursor(1))
-        ));
-        assert!(matches!(
-            switcher_action(true, &alt, keysyms::KEY_a),
-            Some(Action::Swallow)
-        ));
-        assert!(switcher_action(false, &alt, keysyms::KEY_Escape).is_none());
-    }
-
-    #[test]
-    fn while_a_screenshot_is_set_up_the_keyboard_belongs_to_it() {
-        let (down, up) = (KeyState::Pressed, KeyState::Released);
-        assert!(matches!(
-            screenshot_action(down, keysyms::KEY_Escape),
-            Some(Action::CancelScreenshot)
-        ));
-        assert!(matches!(
-            screenshot_action(down, keysyms::KEY_Print),
-            Some(Action::ToggleScreenshot)
-        ));
-        assert!(matches!(
-            screenshot_action(down, keysyms::KEY_a),
-            Some(Action::Swallow)
-        ));
-        // Space is followed both ways, to know whether it's held.
-        assert!(matches!(
-            screenshot_action(down, keysyms::KEY_space),
-            Some(Action::ScreenshotSpace { held: true })
-        ));
-        assert!(matches!(
-            screenshot_action(up, keysyms::KEY_space),
-            Some(Action::ScreenshotSpace { held: false })
-        ));
-        // Clients keep track of the modifiers, and of keys coming back up.
-        assert!(screenshot_action(down, keysyms::KEY_Super_L).is_none());
-        assert!(screenshot_action(down, keysyms::KEY_Shift_R).is_none());
-        assert!(screenshot_action(up, keysyms::KEY_a).is_none());
-        assert!(screenshot_action(up, keysyms::KEY_Escape).is_none());
-    }
-
-    #[test]
     fn win_and_a_digit_pick_a_layout() {
         let win = modifiers(true, false, false, false);
         assert_eq!(layout_key(&win, keysyms::KEY_1), Some(0));
@@ -1023,47 +859,6 @@ mod tests {
     }
 
     #[test]
-    fn win_tab_goes_through_the_layouts_and_alt_tab_doesnt() {
-        let win = modifiers(true, false, false, false);
-        assert!(cycles_layouts(&win, keysyms::KEY_Tab));
-        let win_shift = modifiers(true, false, true, false);
-        assert!(cycles_layouts(&win_shift, keysyms::KEY_ISO_Left_Tab));
-        let alt = modifiers(false, false, false, true);
-        assert!(!cycles_layouts(&alt, keysyms::KEY_Tab));
-        assert!(!cycles_layouts(&win, keysyms::KEY_a));
-    }
-
-    #[test]
-    fn while_layouts_are_cycling_the_arrows_and_escape_are_the_switchers() {
-        let win = modifiers(true, false, false, false);
-        assert!(matches!(
-            layout_cycle_action(true, &win, keysyms::KEY_Tab),
-            Some(Action::CycleLayouts { backwards: false })
-        ));
-        let win_shift = modifiers(true, false, true, false);
-        assert!(matches!(
-            layout_cycle_action(true, &win_shift, keysyms::KEY_ISO_Left_Tab),
-            Some(Action::CycleLayouts { backwards: true })
-        ));
-        assert!(matches!(
-            layout_cycle_action(true, &win, keysyms::KEY_Left),
-            Some(Action::CycleLayouts { backwards: true })
-        ));
-        assert!(matches!(
-            layout_cycle_action(true, &win, keysyms::KEY_Right),
-            Some(Action::CycleLayouts { backwards: false })
-        ));
-        assert!(matches!(
-            layout_cycle_action(true, &win, keysyms::KEY_Escape),
-            Some(Action::CancelLayoutCycle)
-        ));
-        // Other keys keep their meaning, and so do these when nothing is cycling.
-        assert!(layout_cycle_action(true, &win, keysyms::KEY_1).is_none());
-        assert!(layout_cycle_action(false, &win, keysyms::KEY_Left).is_none());
-        assert!(layout_cycle_action(false, &win, keysyms::KEY_Escape).is_none());
-    }
-
-    #[test]
     fn win_escape_toggles_the_shortcuts_inhibitor() {
         let win = modifiers(true, false, false, false);
         assert!(toggles_shortcuts_inhibitor(&win, keysyms::KEY_Escape));
@@ -1072,5 +867,240 @@ mod tests {
         assert!(!toggles_shortcuts_inhibitor(&ctrl_win, keysyms::KEY_Escape));
         let none = modifiers(false, false, false, false);
         assert!(!toggles_shortcuts_inhibitor(&none, keysyms::KEY_Escape));
+    }
+
+    use crate::{finder, layout_switcher, screenshot, switcher};
+
+    const DOWN: KeyState = KeyState::Pressed;
+    const UP: KeyState = KeyState::Released;
+
+    /// What a key does with these overlays up, for a client that has `inhibitor`, when no
+    /// number has anything else to bring up.
+    fn route(
+        up: &[Overlay],
+        inhibitor: Inhibitor,
+        key_state: KeyState,
+        modifiers: &ModifiersState,
+        keysym: u32,
+    ) -> Option<Action> {
+        route_key(
+            key_state,
+            modifiers,
+            Keysym::new(keysym),
+            |overlay| up.contains(&overlay),
+            inhibitor,
+            |_| false,
+        )
+    }
+
+    fn none() -> ModifiersState {
+        modifiers(false, false, false, false)
+    }
+
+    fn win() -> ModifiersState {
+        modifiers(true, false, false, false)
+    }
+
+    fn alt() -> ModifiersState {
+        modifiers(false, false, false, true)
+    }
+
+    #[test]
+    fn a_screenshot_being_set_up_has_every_key_before_anything_else() {
+        let up = [Overlay::Screenshot, Overlay::Switcher];
+        let nothing = Some(Action::Overlay(Command::Screenshot(
+            screenshot::Key::Nothing,
+        )));
+        for inhibitor in [Inhibitor::None, Inhibitor::On] {
+            let route =
+                |modifiers: &ModifiersState, keysym| route(&up, inhibitor, DOWN, modifiers, keysym);
+            assert_eq!(route(&alt(), keysyms::KEY_Tab), nothing);
+            assert_eq!(route(&win(), keysyms::KEY_Return), nothing);
+            // Escape calls it off, with Win held or not.
+            let cancel = Some(Action::Overlay(Command::Screenshot(
+                screenshot::Key::Cancel,
+            )));
+            assert_eq!(route(&none(), keysyms::KEY_Escape), cancel);
+            assert_eq!(route(&win(), keysyms::KEY_Escape), cancel);
+            // Clients keep track of the modifiers.
+            assert_eq!(route(&win(), keysyms::KEY_Super_L), None);
+        }
+        // Keys coming back up go to the client, but for Space, which it follows both ways.
+        assert_eq!(
+            route(&up, Inhibitor::None, UP, &none(), keysyms::KEY_a),
+            None
+        );
+        assert_eq!(
+            route(&up, Inhibitor::None, UP, &none(), keysyms::KEY_space),
+            Some(Action::Overlay(Command::Screenshot(
+                screenshot::Key::Space { held: false }
+            )))
+        );
+    }
+
+    #[test]
+    fn the_finder_has_every_key_press_before_the_switchers_and_the_shortcuts() {
+        let up = [Overlay::Finder, Overlay::LayoutSwitcher, Overlay::Switcher];
+        let finder = |key| Some(Action::Overlay(Command::Finder(key)));
+        for inhibitor in [Inhibitor::None, Inhibitor::On] {
+            let route =
+                |modifiers: &ModifiersState, keysym| route(&up, inhibitor, DOWN, modifiers, keysym);
+            assert_eq!(
+                route(&none(), keysyms::KEY_Escape),
+                finder(finder::Key::Close)
+            );
+            assert_eq!(
+                route(&none(), keysyms::KEY_Print),
+                finder(finder::Key::Nothing)
+            );
+            assert_eq!(
+                route(&alt(), keysyms::KEY_Tab),
+                finder(finder::Key::Step(1))
+            );
+            assert_eq!(
+                route(&win(), keysyms::KEY_Escape),
+                finder(finder::Key::Close)
+            );
+            assert_eq!(route(&none(), keysyms::KEY_Shift_L), None);
+        }
+        // Keys coming back up go to the client.
+        let finding = [Overlay::Finder];
+        assert_eq!(
+            route(&finding, Inhibitor::None, UP, &none(), keysyms::KEY_a),
+            None
+        );
+    }
+
+    #[test]
+    fn the_layout_switchers_escape_comes_before_the_inhibitors() {
+        let cancel = Some(Action::Overlay(Command::LayoutSwitcher(
+            layout_switcher::Key::Cancel,
+        )));
+        let cycling = [Overlay::LayoutSwitcher];
+        for inhibitor in [Inhibitor::Off, Inhibitor::On] {
+            assert_eq!(
+                route(&cycling, inhibitor, DOWN, &win(), keysyms::KEY_Escape),
+                cancel
+            );
+            // With nothing cycling, Win+Escape is the inhibitor's.
+            assert_eq!(
+                route(&[], inhibitor, DOWN, &win(), keysyms::KEY_Escape),
+                Some(Action::ToggleShortcutsInhibitor)
+            );
+        }
+        // A client that inhibits nothing gets Win+Escape.
+        assert_eq!(
+            route(&[], Inhibitor::None, DOWN, &win(), keysyms::KEY_Escape),
+            None
+        );
+        // The keys the layout switcher has no use for do what they always do.
+        assert_eq!(
+            route(&cycling, Inhibitor::None, DOWN, &win(), keysyms::KEY_Return),
+            Some(Action::OpenTerminal)
+        );
+        assert_eq!(
+            route(&cycling, Inhibitor::None, UP, &win(), keysyms::KEY_Escape),
+            None
+        );
+    }
+
+    #[test]
+    fn the_inhibitors_escape_comes_before_the_window_switchers() {
+        let switching = [Overlay::Switcher];
+        assert_eq!(
+            route(&switching, Inhibitor::On, DOWN, &win(), keysyms::KEY_Escape),
+            Some(Action::ToggleShortcutsInhibitor)
+        );
+        let switcher = |key| Some(Action::Overlay(Command::Switcher(key)));
+        assert_eq!(
+            route(&switching, Inhibitor::On, DOWN, &alt(), keysyms::KEY_Escape),
+            switcher(switcher::Key::Cancel)
+        );
+        // While it's up, the window switcher has every other key going down too, shortcuts
+        // included, and none coming up.
+        assert_eq!(
+            route(
+                &switching,
+                Inhibitor::None,
+                DOWN,
+                &win(),
+                keysyms::KEY_Return
+            ),
+            switcher(switcher::Key::Nothing)
+        );
+        assert_eq!(
+            route(&switching, Inhibitor::None, UP, &alt(), keysyms::KEY_Tab),
+            None
+        );
+    }
+
+    #[test]
+    fn a_client_that_inhibits_gets_the_shortcuts_but_not_alt_tab_or_a_way_out() {
+        let route = |inhibitor, modifiers: &ModifiersState, keysym| {
+            route(&[], inhibitor, DOWN, modifiers, keysym)
+        };
+        assert_eq!(route(Inhibitor::On, &win(), keysyms::KEY_Return), None);
+        assert_eq!(route(Inhibitor::On, &win(), keysyms::KEY_Tab), None);
+        assert_eq!(route(Inhibitor::On, &win(), keysyms::KEY_slash), None);
+        assert_eq!(route(Inhibitor::On, &none(), keysyms::KEY_Print), None);
+        assert_eq!(
+            route(Inhibitor::On, &alt(), keysyms::KEY_Tab),
+            Some(Action::Overlay(Command::Switcher(switcher::Key::Switch {
+                backwards: false
+            })))
+        );
+        // One whose inhibitor is turned off gets none of them.
+        assert_eq!(
+            route(Inhibitor::Off, &win(), keysyms::KEY_Return),
+            Some(Action::OpenTerminal)
+        );
+
+        // Win and a number is the way out, when the number has something else to bring up.
+        let numbered = |goes_elsewhere: bool| {
+            route_key(
+                DOWN,
+                &win(),
+                Keysym::new(keysyms::KEY_2),
+                |_| false,
+                Inhibitor::On,
+                |layout| goes_elsewhere && layout == 1,
+            )
+        };
+        assert_eq!(numbered(true), Some(Action::GoToLayout(1)));
+        assert_eq!(numbered(false), None);
+    }
+
+    #[test]
+    fn the_keys_that_bring_overlays_up_are_among_the_shortcuts() {
+        let route = |modifiers: &ModifiersState, keysym| {
+            route(&[], Inhibitor::None, DOWN, modifiers, keysym)
+        };
+        assert_eq!(
+            route(&none(), keysyms::KEY_Print),
+            Some(Action::Overlay(Command::Screenshot(
+                screenshot::Key::Toggle
+            )))
+        );
+        assert_eq!(
+            route(&win(), keysyms::KEY_slash),
+            Some(Action::Overlay(Command::Finder(finder::Key::Open)))
+        );
+        assert_eq!(
+            route(&win(), keysyms::KEY_Tab),
+            Some(Action::Overlay(Command::LayoutSwitcher(
+                layout_switcher::Key::Cycle { backwards: false }
+            )))
+        );
+        assert_eq!(
+            route(&win(), keysyms::KEY_Left),
+            Some(Action::Snap(Direction::Left))
+        );
+        assert_eq!(route(&win(), keysyms::KEY_1), Some(Action::GoToLayout(0)));
+        assert_eq!(route(&none(), keysyms::KEY_a), None);
+        // Nothing but a screenshot being set up has a use for a key coming back up.
+        assert_eq!(
+            self::route(&[], Inhibitor::None, UP, &win(), keysyms::KEY_Return),
+            None
+        );
     }
 }

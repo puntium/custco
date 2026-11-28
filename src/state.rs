@@ -9,7 +9,7 @@ use smithay::{
         egl::EGLDevice,
         renderer::{gles::GlesRenderer, ImportDma},
     },
-    desktop::{layer_map_for_output, PopupManager, Space, Window, WindowSurfaceType},
+    desktop::{layer_map_for_output, PopupManager, Space, Window},
     input::{
         keyboard::KeyboardHandle,
         pointer::{CursorIcon, CursorImageStatus, MotionEvent, PointerHandle},
@@ -77,7 +77,6 @@ use crate::{
     config::{Config, Xkb},
     drag_icon::DragIcon,
     fade::FadeProgram,
-    fullscreen,
     geometry::overlap_area,
     handlers::send_pending,
     handles,
@@ -85,12 +84,13 @@ use crate::{
     layers::Under,
     layouts::Layouts,
     locale1,
+    overlay::{OverlayPainters, Overlays},
     picker::{Picked, Picker},
-    screenshot::{Screenshot, ScreenshotPainter, Taken},
+    screenshot::Taken,
     scroll_move::Scroll,
     shell_click::ShellClick,
     super_hover::Zone,
-    switcher::{self, Switcher, SwitcherPainter},
+    switcher,
     titlebar::{self, ButtonLook, TitleButton, TitlebarPainter, TITLEBAR_HEIGHT},
 };
 
@@ -135,10 +135,8 @@ pub struct State {
     pub seat: Seat<Self>,
     pub cursor_status: CursorImageStatus,
     pub painters: Painters,
-    /// The window switcher, while Alt+Tab has it up.
-    pub switcher: Option<Switcher>,
-    /// The screenshot being set up, from Print Screen until it's taken or called off.
-    pub screenshot: Option<Screenshot>,
+    /// The overlays that are up, like the window switcher.
+    pub overlays: Overlays,
     /// Where the threads that make PNGs of screenshots say they're done.
     pub screenshots_taken: channel::Sender<Taken>,
     /// The desktop and the layouts, and what each one shows of the windows.
@@ -151,8 +149,6 @@ pub struct State {
     pub summoning: Picker<Window>,
     /// Where a list of windows to summon sends what was picked from it.
     pub summon_sender: channel::Sender<Picked>,
-    /// The window finder, while Win+/ has it up.
-    pub finder: Option<crate::finder::Finder>,
     pub active_resize: Option<(Window, ResizeEdge)>,
     /// The window whose resize last ended, and when, for its size to stay up a moment.
     pub resize_ended: Option<(Window, std::time::Instant)>,
@@ -300,24 +296,19 @@ impl State {
             cursor_status: CursorImageStatus::default_named(),
             painters: Painters {
                 titlebar: TitlebarPainter::new(),
-                switcher: SwitcherPainter::new(),
-                layout_switcher: crate::layout_switcher::LayoutSwitcherPainter::new(),
-                finder: crate::finder::FinderPainter::new(),
+                overlays: OverlayPainters::new(),
                 bar: BarPainter::new(),
-                screenshot: ScreenshotPainter::new(),
                 fade,
                 blur,
                 cursor: crate::cursor::Cursor::new(cursor_look),
             },
-            switcher: None,
-            screenshot: None,
+            overlays: Overlays::default(),
             screenshots_taken,
             layouts: Layouts::new(),
             drag_icon: None,
             bar_press: None,
             summoning: Picker::default(),
             summon_sender,
-            finder: None,
             active_resize: None,
             resize_ended: None,
             resize_edge_in_reach: None,
@@ -474,86 +465,6 @@ impl State {
             window,
             self.space.element_geometry(window)?,
         ))
-    }
-
-    /// Finds the topmost window at `pos`, and which part of it is there, among the windows
-    /// drawn over panels at `pos` or those drawn under them. Over panels are a fullscreen window
-    /// and anything stacked above it, on its output.
-    pub fn window_under(
-        &self,
-        pos: Point<f64, Logical>,
-        over_panels: bool,
-    ) -> Option<(Window, WindowPart)> {
-        let cover = self
-            .output_at(pos)
-            .and_then(|output| fullscreen::cover_start(self.space.elements(), output));
-        let range = match (cover, over_panels) {
-            (Some(start), true) => start..self.space.elements().len(),
-            (None, true) => 0..0,
-            (cover, false) => 0..cover.unwrap_or(self.space.elements().len()),
-        };
-        let windows = self.space.elements().enumerate().rev();
-        let mut windows = windows.filter(|(index, _)| range.contains(index));
-        windows.find_map(|(_, window)| {
-            // A window dragged along with a drag and drop lets the drop through to what's
-            // behind it.
-            if self.is_dragged_along(window) {
-                return None;
-            }
-            let location = self.space.element_location(window)?;
-            let surface_origin = location - window.geometry().loc;
-            let surface_under = |surface_type| {
-                let (surface, surface_loc) =
-                    window.surface_under(pos - surface_origin.to_f64(), surface_type)?;
-                let surface_loc = (surface_loc + surface_origin).to_f64();
-                Some((window.clone(), WindowPart::Surface((surface, surface_loc))))
-            };
-
-            // Menus can reach past the window, and take clicks before anything else.
-            let popups = WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE;
-            if let Some(hit) = surface_under(popups) {
-                return Some(hit);
-            }
-
-            let toplevel = WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE;
-
-            // A fullscreen window has nothing around it but its backdrop.
-            if let Some(output) = fullscreen::output_of(window) {
-                if let Some(hit) = surface_under(toplevel) {
-                    return Some(hit);
-                }
-                let geometry = self.space.output_geometry(&output)?;
-                return geometry
-                    .to_f64()
-                    .contains(pos)
-                    .then(|| (window.clone(), WindowPart::Backdrop));
-            }
-
-            // Clients that draw their own borders, like Chrome, take input a little way past
-            // their window, right where the resize targets are. The targets come first there,
-            // so a drag anywhere on one does what it shows rather than whatever the client
-            // makes of it. They never cover the window itself.
-            let frame = self.window_frame(window)?;
-            if let Some(edge) = handles::target_at(frame, pos) {
-                return Some((window.clone(), WindowPart::ResizeHandle(edge)));
-            }
-
-            if let Some(hit) = surface_under(toplevel) {
-                return Some(hit);
-            }
-
-            let titlebar =
-                Rectangle::new(frame.loc, (frame.size.w, titlebar::height(window)).into());
-            if titlebar.to_f64().contains(pos) {
-                let part = match titlebar::button_at(frame, pos) {
-                    Some(button) => WindowPart::Button(button),
-                    None => WindowPart::Titlebar,
-                };
-                return Some((window.clone(), part));
-            }
-
-            None
-        })
     }
 
     /// The title bar button the pointer is doing something to, if any, and what.

@@ -16,9 +16,8 @@ use smithay::{
 
 use crate::{
     bar::{self, BarPart},
-    layout_switcher,
+    overlay,
     state::{State, SurfaceHit, WindowPart},
-    switcher::StripPart,
 };
 
 /// The layers drawn over windows, topmost first.
@@ -26,21 +25,14 @@ pub const ABOVE_WINDOWS: [Layer; 2] = [Layer::Overlay, Layer::Top];
 /// The layers drawn under windows, topmost first.
 pub const BELOW_WINDOWS: [Layer; 2] = [Layer::Bottom, Layer::Background];
 
-/// What's at some point in the scene.
+/// What's at some point in the scene (`crate::scene`).
 pub enum Under {
     Window(Window, WindowPart),
     Layer(LayerSurface, SurfaceHit),
-    /// The window switcher's strip, which is over everything else while it's up.
-    Switcher(StripPart),
-    /// The layout switcher, which is over everything else too while it's up.
-    LayoutSwitcher(layout_switcher::Part),
+    /// One of the overlays, like the window switcher's strip, and the part of it there.
+    Overlay(overlay::Hit),
     /// The desktop's task bar, along the bottom of the screen.
     Bar(BarPart),
-    /// The window finder, which is over everything else while it's up: the card this far
-    /// along the ones that match, or the dimming round them.
-    Finder(Option<usize>),
-    /// The overlay that's over everything while a screenshot is being set up.
-    Screenshot,
 }
 
 impl Under {
@@ -48,12 +40,7 @@ impl Under {
     pub fn into_surface(self) -> Option<SurfaceHit> {
         match self {
             Under::Window(_, WindowPart::Surface(hit)) | Under::Layer(_, hit) => Some(hit),
-            Under::Window(..)
-            | Under::Switcher(_)
-            | Under::LayoutSwitcher(_)
-            | Under::Bar(_)
-            | Under::Finder(_)
-            | Under::Screenshot => None,
+            Under::Window(..) | Under::Overlay(_) | Under::Bar(_) => None,
         }
     }
 }
@@ -63,42 +50,9 @@ pub fn is_above_windows(layer: &LayerSurface) -> bool {
 }
 
 impl State {
-    /// Finds what's at `pos`, in the order the scene is drawn. While a screenshot is being set
-    /// up, that's its overlay, wherever `pos` is.
-    pub fn under(&self, pos: Point<f64, Logical>) -> Option<Under> {
-        if self.is_screenshotting() {
-            return Some(Under::Screenshot);
-        }
-        // So is the window finder, under that.
-        if self.is_finding() {
-            return Some(Under::Finder(self.finder_under(pos)));
-        }
-        self.scene_under(pos)
-    }
-
-    /// Finds what's at `pos` under the screenshot overlay, in the order the scene is drawn. A
-    /// fullscreen window, and what's stacked above it, comes over the top layer but under the
-    /// overlay layer. The window switcher's strip and the layout switcher come over all of it. The bar is just under
-    /// the top layer.
-    pub fn scene_under(&self, pos: Point<f64, Logical>) -> Option<Under> {
-        let window_under = |over_panels| {
-            self.window_under(pos, over_panels)
-                .map(|(window, part)| Under::Window(window, part))
-        };
-        self.switcher_under(pos)
-            .map(Under::Switcher)
-            .or_else(|| self.layout_switcher_under(pos).map(Under::LayoutSwitcher))
-            .or_else(|| self.layer_under(&[Layer::Overlay], pos))
-            .or_else(|| window_under(true))
-            .or_else(|| self.layer_under(&[Layer::Top], pos))
-            .or_else(|| self.bar_under(pos).map(Under::Bar))
-            .or_else(|| window_under(false))
-            .or_else(|| self.layer_under(&BELOW_WINDOWS, pos))
-    }
-
     /// The part of the task bar at `pos`, if the bar is there. Every output has one while
     /// the desktop is up.
-    fn bar_under(&self, pos: Point<f64, Logical>) -> Option<BarPart> {
+    pub fn bar_under(&self, pos: Point<f64, Logical>) -> Option<BarPart> {
         if !self.desktop_is_up() {
             return None;
         }
@@ -119,9 +73,10 @@ impl State {
         }
     }
 
+    /// The shell's surface at `pos` on one of `layers`, the first of them in front.
     /// `LayerMap::layer_under` only looks at bounding boxes, so a surface that lets clicks
     /// through with its input region would still stop the search.
-    fn layer_under(&self, layers: &[Layer], pos: Point<f64, Logical>) -> Option<Under> {
+    pub fn layer_under(&self, layers: &[Layer], pos: Point<f64, Logical>) -> Option<Under> {
         self.space.outputs().find_map(|output| {
             let origin = self.space.output_geometry(output)?.loc;
             let map = layer_map_for_output(output);

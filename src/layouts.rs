@@ -924,7 +924,7 @@ impl State {
             return false;
         }
         // Whatever the window switcher was showing, this is what's up now.
-        if self.switcher.is_some() {
+        if self.is_switching() {
             self.drop_switch();
             self.sync_minimized();
         }
@@ -1131,15 +1131,12 @@ impl State {
         self.queue_redraw();
     }
 
-    /// A click on the layout switcher: on a card, what the card is for is what's in use now,
-    /// as letting go of Super with it chosen would make it. Anywhere else on the switcher it
-    /// does nothing.
-    pub fn click_layout_switcher(&mut self, part: layout_switcher::Part) {
-        let layout_switcher::Part::Card(index) = part else {
-            return;
-        };
+    /// A click on the layout switcher: on the card this far along, what the card is for is
+    /// what's in use now, as letting go of Super with it chosen would make it. Anywhere else
+    /// on the switcher it does nothing.
+    pub fn click_layout_switcher(&mut self, card: Option<usize>) {
         let cycle = self.layouts.cycle.as_ref();
-        let Some(target) = cycle.and_then(|cycle| cycle.order.get(index).copied()) else {
+        let Some(target) = cycle.and_then(|cycle| cycle.order.get(card?).copied()) else {
             return;
         };
         self.show_workspace(target, false);

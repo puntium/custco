@@ -38,6 +38,7 @@ use crate::{
     badges,
     bar::slab,
     geometry::{border_rects, grown},
+    input::win_alone,
     layout_switcher::{card_size, paint_card, solid, window_elements, CardLook, Mini, CARD_PAD},
     layouts::LayoutId,
     state::State,
@@ -72,9 +73,11 @@ const GLIDE: f64 = 0.055;
 /// How faint the words in the box are before anything is typed.
 const HINT_TEXT: f32 = 0.45;
 
-/// What a key press means to the finder while it's up.
+/// What a key press means to the finder: `Open` when it brings it up, and the rest while
+/// it's up.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Key {
+    Open,
     Close,
     /// Go to the chosen window.
     Go,
@@ -91,7 +94,12 @@ pub enum Key {
     Nothing,
 }
 
-/// What pressing `keysym` with `modifiers` held means to the finder.
+/// What a key press does as the shortcut that brings the finder up, which is Win+/.
+pub fn shortcut(modifiers: &ModifiersState, keysym: u32) -> Option<Key> {
+    (win_alone(modifiers) && keysym == keysyms::KEY_slash).then_some(Key::Open)
+}
+
+/// What pressing `keysym` with `modifiers` held means to the finder while it's up.
 pub fn key_pressed(modifiers: &ModifiersState, keysym: Keysym) -> Key {
     let plain = !modifiers.ctrl && !modifiers.alt && !modifiers.logo;
     match keysym.raw() {
@@ -319,12 +327,12 @@ fn progress(seconds: f64) -> f64 {
 
 impl State {
     pub fn is_finding(&self) -> bool {
-        self.finder.is_some()
+        self.overlays.finder.is_some()
     }
 
     /// Brings the finder up on the screen the pointer is on, unless something else that
     /// takes the keyboard is up or there are no windows.
-    pub fn open_window_finder(&mut self) {
+    fn open_window_finder(&mut self) {
         if self.is_finding() || self.picker_is_open() || self.is_cycling_layouts() {
             return;
         }
@@ -396,7 +404,7 @@ impl State {
         }
         // The switcher would otherwise be left up under it, with nothing to put it away.
         self.cancel_switch();
-        self.finder = Some(Finder {
+        self.overlays.finder = Some(Finder {
             entries,
             query: String::new(),
             cursor: 0,
@@ -412,7 +420,7 @@ impl State {
 
     /// Puts the finder away without going anywhere.
     pub fn close_finder(&mut self) {
-        if self.finder.take().is_some() {
+        if self.overlays.finder.take().is_some() {
             self.refresh_pointer_focus();
             self.queue_redraw();
         }
@@ -420,21 +428,25 @@ impl State {
 
     /// The finder's grid on its screen, if it's up and the screen is still there.
     fn finder_grid(&self) -> Option<(Grid, Rectangle<i32, Logical>)> {
-        let finder = self.finder.as_ref()?;
+        let finder = self.overlays.finder.as_ref()?;
         let geometry = self.space.output_geometry(&finder.output)?;
         Some((Grid::new(geometry.size, finder.entries.len()), geometry))
     }
 
-    /// A key press while the finder is up.
+    /// Does what a key press means to the finder.
     pub fn finder_key(&mut self, key: Key) {
+        if key == Key::Open {
+            return self.open_window_finder();
+        }
         let columns = self.finder_grid().map_or(1, |(grid, _)| grid.columns);
         let pointer = self.pointer_location();
-        let Some(finder) = &mut self.finder else {
+        let Some(finder) = &mut self.overlays.finder else {
             return;
         };
         finder.pointer_rest = Some(pointer);
         let matched = finder.matched();
         match key {
+            Key::Open | Key::Nothing => {}
             Key::Close => return self.close_finder(),
             Key::Go => return self.finder_go(),
             Key::Step(by) => finder.cursor = stepped(finder.cursor, matched, by),
@@ -454,7 +466,6 @@ impl State {
                     finder.requery();
                 }
             }
-            Key::Nothing => {}
         }
         self.queue_redraw();
     }
@@ -462,7 +473,7 @@ impl State {
     /// Goes to the chosen card's window, in the layout the card is for, and puts the finder
     /// away. With nothing chosen, because nothing matches, the finder stays.
     fn finder_go(&mut self) {
-        let Some(finder) = &self.finder else {
+        let Some(finder) = &self.overlays.finder else {
             return;
         };
         let mut matched = finder.entries.iter().filter(|entry| entry.matches);
@@ -470,7 +481,7 @@ impl State {
             return;
         };
         let (window, layout) = (chosen.window.clone(), chosen.layout);
-        self.finder = None;
+        self.overlays.finder = None;
         self.show_window_in(&window, layout);
         // The finder has gone from over the pointer, and the windows under it have changed.
         self.refresh_pointer_focus();
@@ -479,7 +490,7 @@ impl State {
 
     /// Which of the cards that match is at `pos`, if the finder is up and one is there.
     pub fn finder_under(&self, pos: Point<f64, Logical>) -> Option<usize> {
-        let finder = self.finder.as_ref()?;
+        let finder = self.overlays.finder.as_ref()?;
         let (grid, geometry) = self.finder_grid()?;
         let pos = pos - geometry.loc.to_f64();
         grid.card_at(finder.matched(), finder.first_row, pos)
@@ -488,7 +499,7 @@ impl State {
     /// A click while the finder is up: on a card, it goes to that window, and anywhere else
     /// it puts the finder away.
     pub fn click_finder(&mut self, card: Option<usize>) {
-        match (card, &mut self.finder) {
+        match (card, &mut self.overlays.finder) {
             (Some(card), Some(finder)) => {
                 finder.cursor = card;
                 self.finder_go();
@@ -501,7 +512,7 @@ impl State {
     /// the pointer being moved does, and not by a nudge.
     pub fn finder_pointer_moved(&mut self, location: Point<f64, Logical>) {
         let card = self.finder_under(location);
-        let Some(finder) = &mut self.finder else {
+        let Some(finder) = &mut self.overlays.finder else {
             return;
         };
         if let Some(rest) = finder.pointer_rest {
@@ -518,7 +529,7 @@ impl State {
     /// Call each frame: drops the cards of windows that have closed, and moves every card
     /// along towards where it goes.
     pub fn finder_tick(&mut self, now: Instant) {
-        let Some(finder) = &mut self.finder else {
+        let Some(finder) = &mut self.overlays.finder else {
             return;
         };
         let open: Vec<&Window> = self.layouts.windows().iter().collect();
@@ -540,14 +551,14 @@ impl State {
         if self.space.output_geometry(&finder.output).is_none() {
             let pointer = self.pointer_location();
             match self.output_at(pointer).cloned() {
-                Some(output) => self.finder.as_mut().expect("it's up").output = output,
+                Some(output) => self.overlays.finder.as_mut().expect("it's up").output = output,
                 None => return self.close_finder(),
             }
         }
         let Some((grid, _)) = self.finder_grid() else {
             return self.close_finder();
         };
-        let finder = self.finder.as_mut().expect("it's up");
+        let finder = self.overlays.finder.as_mut().expect("it's up");
         let matched = finder.matched();
         finder.cursor = finder.cursor.min(matched.saturating_sub(1));
         finder.first_row = grid.first_row(finder.first_row, finder.cursor, matched);
@@ -589,7 +600,7 @@ impl State {
 
     /// What the finder shows.
     pub fn finder_view(&self) -> Option<FinderView> {
-        let finder = self.finder.as_ref()?;
+        let finder = self.overlays.finder.as_ref()?;
         let (grid, _) = self.finder_grid()?;
         let mut index = 0;
         let mut cards = Vec::new();
@@ -897,6 +908,17 @@ mod tests {
             shift,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn win_and_slash_brings_the_finder_up() {
+        let win = modifiers(true, false, false);
+        assert_eq!(shortcut(&win, keysyms::KEY_slash), Some(Key::Open));
+        assert_eq!(shortcut(&win, keysyms::KEY_a), None);
+        let none = modifiers(false, false, false);
+        assert_eq!(shortcut(&none, keysyms::KEY_slash), None);
+        let win_shift = modifiers(true, false, true);
+        assert_eq!(shortcut(&win_shift, keysyms::KEY_slash), None);
     }
 
     #[test]

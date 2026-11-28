@@ -25,6 +25,7 @@ use smithay::{
         Color32F,
     },
     desktop::Window,
+    input::keyboard::{keysyms, ModifiersState},
     utils::{Logical, Physical, Point, Rectangle, Scale, Size},
 };
 
@@ -35,6 +36,7 @@ use crate::{
     bar::slab,
     geometry::{border_rects, grown},
     layouts::Workspace,
+    state::State,
     switcher::{draw_icon, find_icon, forget_spare_icons, icon_key, Icons, WindowIcon},
     titlebar::{
         self, app_color, baseline, rgb, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE, PAPER,
@@ -109,6 +111,65 @@ pub enum Part {
     Card(usize),
     /// The band the cards are on.
     Band,
+}
+
+impl Part {
+    /// Which card it is, if it's one.
+    pub fn card(self) -> Option<usize> {
+        match self {
+            Part::Card(index) => Some(index),
+            Part::Band => None,
+        }
+    }
+}
+
+/// What a key press means to the layout switcher.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Key {
+    /// Win+Tab, or Win+Shift+Tab going backwards: on to the next layout, which brings the
+    /// switcher up if it isn't.
+    Cycle { backwards: bool },
+    /// Escape, which goes back to what was up when it started.
+    Cancel,
+}
+
+/// Whether this is Win+Tab, with or without Shift, which goes through the layouts from the
+/// most recently used.
+fn cycles_layouts(modifiers: &ModifiersState, keysym: u32) -> bool {
+    let tab = keysym == keysyms::KEY_Tab || keysym == keysyms::KEY_ISO_Left_Tab;
+    modifiers.logo && !modifiers.ctrl && !modifiers.alt && tab
+}
+
+/// What a key press does as the shortcut that brings the layout switcher up, which is
+/// Win+Tab.
+pub fn shortcut(modifiers: &ModifiersState, keysym: u32) -> Option<Key> {
+    cycles_layouts(modifiers, keysym).then_some(Key::Cycle {
+        backwards: modifiers.shift,
+    })
+}
+
+/// What a key press does to the layout switcher while Win+Tab has it up: Tab and the arrows
+/// move it along, and Escape calls it off. Other keys do what they always do.
+pub fn key(modifiers: &ModifiersState, keysym: u32) -> Option<Key> {
+    if let Some(key) = shortcut(modifiers, keysym) {
+        return Some(key);
+    }
+    match keysym {
+        keysyms::KEY_Escape => Some(Key::Cancel),
+        keysyms::KEY_Left => Some(Key::Cycle { backwards: true }),
+        keysyms::KEY_Right => Some(Key::Cycle { backwards: false }),
+        _ => None,
+    }
+}
+
+impl State {
+    /// Does what a key press means to the layout switcher.
+    pub fn layout_switcher_key(&mut self, key: Key) {
+        match key {
+            Key::Cycle { backwards } => self.cycle_layouts(backwards),
+            Key::Cancel => self.cancel_layout_cycle(),
+        }
+    }
 }
 
 /// Where the switcher's parts are on an output, from its top-left corner.
@@ -587,6 +648,57 @@ pub(crate) fn paint_card(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn modifiers(logo: bool, shift: bool, alt: bool) -> ModifiersState {
+        ModifiersState {
+            logo,
+            shift,
+            alt,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn win_tab_goes_through_the_layouts_and_alt_tab_doesnt() {
+        let win = modifiers(true, false, false);
+        assert_eq!(
+            shortcut(&win, keysyms::KEY_Tab),
+            Some(Key::Cycle { backwards: false })
+        );
+        let win_shift = modifiers(true, true, false);
+        assert_eq!(
+            shortcut(&win_shift, keysyms::KEY_ISO_Left_Tab),
+            Some(Key::Cycle { backwards: true })
+        );
+        let alt = modifiers(false, false, true);
+        assert_eq!(shortcut(&alt, keysyms::KEY_Tab), None);
+        assert_eq!(shortcut(&win, keysyms::KEY_a), None);
+    }
+
+    #[test]
+    fn while_layouts_are_cycling_the_arrows_and_escape_are_the_switchers() {
+        let win = modifiers(true, false, false);
+        assert_eq!(
+            key(&win, keysyms::KEY_Tab),
+            Some(Key::Cycle { backwards: false })
+        );
+        let win_shift = modifiers(true, true, false);
+        assert_eq!(
+            key(&win_shift, keysyms::KEY_ISO_Left_Tab),
+            Some(Key::Cycle { backwards: true })
+        );
+        assert_eq!(
+            key(&win, keysyms::KEY_Left),
+            Some(Key::Cycle { backwards: true })
+        );
+        assert_eq!(
+            key(&win, keysyms::KEY_Right),
+            Some(Key::Cycle { backwards: false })
+        );
+        assert_eq!(key(&win, keysyms::KEY_Escape), Some(Key::Cancel));
+        // Other keys keep their meaning.
+        assert_eq!(key(&win, keysyms::KEY_1), None);
+    }
 
     #[test]
     fn the_chosen_card_sits_in_the_middle_and_the_rest_run_off_to_its_sides() {
