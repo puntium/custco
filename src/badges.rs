@@ -30,7 +30,7 @@ use zbus::{
 use crate::{
     bar::slab,
     icons,
-    titlebar::{baseline, rgb, Canvas, Rgb, Text, TitlebarPainter},
+    paint::{baseline, rgb, Canvas, Rgb, Text, TextPainter},
 };
 
 const INTERFACE: &str = "com.canonical.Unity.LauncherEntry";
@@ -308,7 +308,7 @@ pub(crate) struct Tag {
 impl Tag {
     /// A tag for `count`, with the number `size` logical pixels high, on a canvas at a scale
     /// of `s`.
-    pub(crate) fn new(text: &mut TitlebarPainter, count: u32, size: f32, s: f32) -> Self {
+    pub(crate) fn new(text: &mut TextPainter, count: u32, size: f32, s: f32) -> Self {
         let number = text.shape_narrow(&label(count), size * s, 0.0);
         let height = (size * 1.5 * s).round() as i32;
         let side = (size * 0.35 * s).round() as i32;
@@ -327,7 +327,7 @@ impl Tag {
     pub(crate) fn draw(
         &self,
         canvas: &mut Canvas,
-        text: &mut TitlebarPainter,
+        text: &mut TextPainter,
         right: i32,
         top: i32,
         tint: Option<fn(Rgb) -> Rgb>,
@@ -348,7 +348,7 @@ impl Tag {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn paint(
     canvas: &mut Canvas,
-    text: &mut TitlebarPainter,
+    text: &mut TextPainter,
     count: u32,
     icon_right: i32,
     icon_top: i32,

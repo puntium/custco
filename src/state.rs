@@ -79,12 +79,13 @@ use crate::{
     fade::FadeProgram,
     geometry::overlap_area,
     handlers::send_pending,
-    handles,
+    handles, identity,
     input::TitlebarPress,
     layers::Under,
     layouts::Layouts,
     locale1,
     overlay::{OverlayPainters, Overlays},
+    paint::TextPainter,
     picker::{Picked, Picker},
     screenshot::Taken,
     scroll_move::Scroll,
@@ -295,7 +296,9 @@ impl State {
             seat,
             cursor_status: CursorImageStatus::default_named(),
             painters: Painters {
-                titlebar: TitlebarPainter::new(),
+                text: TextPainter::new(),
+                titlebar: TitlebarPainter::default(),
+                notices: crate::notices::NoticePainter::default(),
                 overlays: OverlayPainters::new(),
                 bar: BarPainter::new(),
                 fade,
@@ -965,7 +968,7 @@ fn remember_client_process(client: &Client, display: &DisplayHandle) {
     };
     let _ = data.process.set(ClientProcess {
         pid: credentials.pid,
-        name: titlebar::process_name_of_pid(credentials.pid),
+        name: identity::process_name_of_pid(credentials.pid),
     });
 }
 

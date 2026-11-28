@@ -93,7 +93,7 @@ use smithay::{
 };
 
 use crate::{
-    attention, fullscreen, layers,
+    attention, fullscreen, identity, layers,
     state::{ClientState, State},
     titlebar,
 };
@@ -316,7 +316,7 @@ impl XdgShellHandler for State {
             .and_then(|client| client.get_data::<ClientState>())
             .is_some_and(|data| !data.has_had_a_window.swap(true, Ordering::Relaxed));
         let window = Window::new_wayland_window(surface);
-        titlebar::remember_process(&window, pid);
+        identity::remember_process(&window, pid);
         self.track_window(&window, pid, first);
         self.list_window(&window);
     }
@@ -339,10 +339,10 @@ impl XdgShellHandler for State {
         // Logged so there's a way to find out what to put in `scroll-factor app-id="..."`.
         if let Some(window) = self.window_for_surface(surface.wl_surface()) {
             self.relist_window(&window);
-            let (title, app_id) = titlebar::toplevel_names(&window);
+            let (title, app_id) = identity::toplevel_names(&window);
             tracing::info!(
                 app_id = app_id.as_deref().unwrap_or(""),
-                process = titlebar::process_name_of(&window),
+                process = identity::process_name_of(&window),
                 title,
                 "a window set its app ID"
             );
@@ -663,7 +663,7 @@ impl XdgSystemBellHandler for State {
         };
         if self.ask_for_attention(&window) {
             tracing::info!(
-                app_id = titlebar::toplevel_names(&window).1.as_deref().unwrap_or(""),
+                app_id = identity::toplevel_names(&window).1.as_deref().unwrap_or(""),
                 "a window is asking for attention, by ringing the bell"
             );
         }
@@ -794,14 +794,14 @@ impl XdgActivationHandler for State {
         if token_data.user_data.get::<Rejected>().is_some() {
             if self.ask_for_attention(&window) {
                 tracing::info!(
-                    app_id = titlebar::toplevel_names(&window).1.as_deref().unwrap_or(""),
+                    app_id = identity::toplevel_names(&window).1.as_deref().unwrap_or(""),
                     "a window is asking for attention, with an activation token that was rejected"
                 );
             }
             return;
         }
         tracing::debug!(
-            app_id = titlebar::toplevel_names(&window).1.as_deref().unwrap_or(""),
+            app_id = identity::toplevel_names(&window).1.as_deref().unwrap_or(""),
             "bringing a window to the front for an activation request"
         );
         self.reveal_window(&window);
@@ -839,8 +839,8 @@ impl State {
             return;
         };
         tracing::info!(
-            app_id = titlebar::toplevel_names(&window).1.as_deref().unwrap_or(""),
-            process = titlebar::process_name_of(&window),
+            app_id = identity::toplevel_names(&window).1.as_deref().unwrap_or(""),
+            process = identity::process_name_of(&window),
             "a window set its {what} to {value:?}"
         );
     }
@@ -858,7 +858,7 @@ impl State {
     /// window, like a popup menu, counts as the app of its client's first window.
     pub fn app_id_for_surface(&self, surface: &WlSurface) -> Option<String> {
         match self.window_for_surface(&root_surface(surface)) {
-            Some(window) => titlebar::toplevel_names(&window).1,
+            Some(window) => identity::toplevel_names(&window).1,
             None => self.app_id_of_client(&surface.client()?.id()),
         }
     }
@@ -871,7 +871,7 @@ impl State {
                 .and_then(|toplevel| toplevel.wl_surface().client())
                 .is_some_and(|owner| owner.id() == *client)
         })?;
-        titlebar::toplevel_names(window).1
+        identity::toplevel_names(window).1
     }
 
     /// The app ID of the client that asked for an activation token, going by its windows.

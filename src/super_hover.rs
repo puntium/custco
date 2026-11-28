@@ -17,9 +17,9 @@ use smithay::{
 use crate::{
     fullscreen,
     layers::Under,
+    paint::{self, rgb, Canvas, Rgb, TextPainter, INK, OUTLINE},
     stack,
     state::{State, WindowPart},
-    titlebar::{self, rgb, Canvas, Rgb, TitlebarPainter, INK, OUTLINE},
 };
 
 /// Each button's size, on a window with room for them.
@@ -156,7 +156,7 @@ type PaintedButtons = RefCell<[Option<(ButtonLook, MemoryRenderBuffer)>; 2]>;
 /// look different.
 pub fn button_element(
     renderer: &mut GlesRenderer,
-    text: &mut TitlebarPainter,
+    text: &mut TextPainter,
     window: &Window,
     frame: Rectangle<i32, Logical>,
     button: HoverButton,
@@ -187,12 +187,12 @@ pub fn button_element(
     }
     let (_, buffer) = painted.as_ref().expect("just painted");
 
-    titlebar::buffer_element(renderer, buffer, rect.loc, scale, None)
+    paint::buffer_element(renderer, buffer, rect.loc, scale, None)
 }
 
 /// A slab outlined in black, with what the button is for and a mark beside it: a box that's
 /// filled in while the window is always on top, or a minus sign for removing the window from the layout.
-fn paint_button(text: &mut TitlebarPainter, look: &ButtonLook) -> MemoryRenderBuffer {
+fn paint_button(text: &mut TextPainter, look: &ButtonLook) -> MemoryRenderBuffer {
     let scale = look.buffer_scale;
     let s = scale as f32;
     let (width, height) = (look.size.0 * scale, look.size.1 * scale);
@@ -235,7 +235,7 @@ fn paint_button(text: &mut TitlebarPainter, look: &ButtonLook) -> MemoryRenderBu
             canvas.fill(left, above, left + box_size, above + line, INK);
         }
     }
-    let baseline = titlebar::baseline(0, height, BUTTON_TEXT_SIZE, s);
+    let baseline = paint::baseline(0, height, BUTTON_TEXT_SIZE, s);
     let x = left as f32 + box_size as f32 + BOX_GAP * s;
     text.draw_text(&mut canvas, &label, x, baseline, 1.0);
 

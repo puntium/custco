@@ -11,7 +11,7 @@ use smithay::{
     },
 };
 
-use crate::{state::State, titlebar};
+use crate::{identity, state::State};
 
 impl ForeignToplevelListHandler for State {
     fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
@@ -29,7 +29,7 @@ fn handle_of(window: &Window) -> Option<&ForeignToplevelHandle> {
 impl State {
     /// Adds a new window to the list.
     pub fn list_window(&mut self, window: &Window) {
-        let (title, app_id) = titlebar::toplevel_names(window);
+        let (title, app_id) = identity::toplevel_names(window);
         let handle = self
             .foreign_toplevel_list_state
             .new_toplevel::<Self>(title, app_id.unwrap_or_default());
@@ -41,7 +41,7 @@ impl State {
         let Some(handle) = handle_of(window) else {
             return;
         };
-        let (title, app_id) = titlebar::toplevel_names(window);
+        let (title, app_id) = identity::toplevel_names(window);
         let app_id = app_id.unwrap_or_default();
         if handle.title() == title && handle.app_id() == app_id {
             return;

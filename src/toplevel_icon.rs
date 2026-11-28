@@ -44,8 +44,8 @@ use wayland_protocols::xdg::{
 
 use crate::{
     icons::{self, Icon},
+    identity,
     state::State,
-    titlebar,
 };
 
 /// The icon size custco asks apps for, in logical pixels: the biggest it shows an app's icon
@@ -369,7 +369,7 @@ impl State {
         let process = toplevel
             .client()
             .and_then(|client| self.pid_of(&client))
-            .map(titlebar::process_name_of_pid)
+            .map(identity::process_name_of_pid)
             .unwrap_or_default();
 
         with_states(surface.wl_surface(), |states| {

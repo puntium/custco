@@ -49,7 +49,9 @@ use crate::{
     cursor::Cursor,
     fade::{self, FadeProgram, Faded},
     frame_log,
+    notices::NoticePainter,
     overlay::OverlayPainters,
+    paint::TextPainter,
     state::State,
     titlebar::TitlebarPainter,
     transition,
@@ -73,7 +75,10 @@ render_elements! {
 
 /// What draws custco's own graphics, and the shaders they need.
 pub struct Painters {
+    /// The fonts, and text laid out in them, which the rest of these draw with.
+    pub text: TextPainter,
     pub titlebar: TitlebarPainter,
+    pub notices: NoticePainter,
     pub overlays: OverlayPainters,
     pub bar: BarPainter,
     pub fade: FadeProgram,

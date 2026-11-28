@@ -420,9 +420,7 @@ impl<'a> Painting<'a> {
     }
 
     fn overlay(&mut self, overlay: Overlay) {
-        let Painters {
-            titlebar, overlays, ..
-        } = &mut *self.painters;
+        let Painters { text, overlays, .. } = &mut *self.painters;
         let mut views = self.marks.overlays.iter();
         let Some(view) = views.find(|view| view.overlay() == overlay) else {
             return overlay.put_away(overlays);
@@ -430,7 +428,7 @@ impl<'a> Painting<'a> {
         let drawn = view.draw(
             self.renderer,
             overlays,
-            titlebar,
+            text,
             self.output,
             self.geometry,
             self.scale,
@@ -443,9 +441,9 @@ impl<'a> Painting<'a> {
     }
 
     fn notices(&mut self) {
-        let text = &mut self.painters.titlebar;
+        let Painters { text, notices, .. } = &mut *self.painters;
         if let Some(geometry) = self.geometry.filter(|_| self.marks.quit_prompt) {
-            match text.quit_prompt_element(self.renderer, geometry.size, self.scale) {
+            match notices.quit_prompt_element(self.renderer, text, geometry.size, self.scale) {
                 Ok(element) => self.elements.push(element.into()),
                 Err(error) => tracing::error!(?error, "failed to draw the quit prompt"),
             }
@@ -457,14 +455,14 @@ impl<'a> Painting<'a> {
             Some(Rectangle::new(frame.loc - origin.loc, frame.size))
         });
         if let Some(frame) = sized {
-            match text.window_size_element(self.renderer, frame, None, self.scale) {
+            match notices.window_size_element(self.renderer, text, frame, None, self.scale) {
                 Ok(element) => self.elements.push(element.into()),
                 Err(error) => tracing::error!(?error, "failed to draw a window's size"),
             }
         }
         if let Some(notice) = &self.marks.config_notice {
             let area = layer_map_for_output(self.output).non_exclusive_zone();
-            match text.config_notice_element(self.renderer, notice, area, self.scale) {
+            match notices.config_notice_element(self.renderer, text, notice, area, self.scale) {
                 Ok(element) => self.elements.push(element.into()),
                 Err(error) => tracing::error!(?error, "failed to draw the config notice"),
             }
@@ -475,16 +473,9 @@ impl<'a> Painting<'a> {
         let (Some(geometry), Some(view)) = (self.geometry, &self.marks.bar) else {
             return;
         };
-        let Painters { titlebar, bar, .. } = &mut *self.painters;
+        let Painters { text, bar, .. } = &mut *self.painters;
         let now = Instant::now();
-        let bar = bar.elements(
-            self.renderer,
-            titlebar,
-            view,
-            geometry.size,
-            self.scale,
-            now,
-        );
+        let bar = bar.elements(self.renderer, text, view, geometry.size, self.scale, now);
         self.elements.extend(bar);
     }
 
@@ -591,12 +582,14 @@ impl<'a> Painting<'a> {
                     };
                     // They're laid out over the window without its title bar.
                     let body = Rectangle::new(location, shown.size);
-                    let text = &mut self.painters.titlebar;
+                    let Painters { text, notices, .. } = &mut *self.painters;
                     // Its size goes over the buttons, title bar included, as a window rule
                     // would give it.
                     let whole = titlebar::framed(window, body);
                     let above = super_hover::size_place(body);
-                    match text.window_size_element(self.renderer, whole, Some(above), scale) {
+                    let size =
+                        notices.window_size_element(self.renderer, text, whole, Some(above), scale);
+                    match size {
                         Ok(element) => self.elements.push(element.into()),
                         Err(error) => tracing::error!(?error, "failed to draw a window's size"),
                     }
@@ -673,8 +666,10 @@ impl<'a> Painting<'a> {
                         }
                         _ => None,
                     };
-                    match self.painters.titlebar.element(
+                    let Painters { text, titlebar, .. } = &mut *self.painters;
+                    match titlebar.element(
                         self.renderer,
+                        text,
                         window,
                         Rectangle::new(bar_location, (shown.size.w, bar_height).into()),
                         look,

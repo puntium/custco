@@ -36,10 +36,9 @@ use crate::{
     backend::Element,
     badges,
     config::{Color, LayoutBar},
+    identity,
+    paint::{self, app_color, baseline, rgb, wash_out, Canvas, Rgb, TextPainter, INK, OUTLINE},
     switcher::{draw_icon, find_icon, forget_spare_icons, icon_key, Icons, WindowIcon},
-    titlebar::{
-        self, app_color, baseline, rgb, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE,
-    },
     toplevel_icon, transition,
 };
 
@@ -381,7 +380,7 @@ impl BarPainter {
     pub fn elements(
         &mut self,
         renderer: &mut GlesRenderer,
-        text: &mut TitlebarPainter,
+        text: &mut TextPainter,
         view: &BarView,
         size: Size<i32, Logical>,
         scale: f64,
@@ -406,7 +405,7 @@ impl BarPainter {
                 .to_f64()
         };
         let mut draw = |buffer: &MemoryRenderBuffer, location: Point<f64, Physical>| {
-            titlebar::buffer_element_at(renderer, buffer, location, None)
+            paint::buffer_element_at(renderer, buffer, location, None)
                 .map(Element::from)
                 .inspect_err(|error| tracing::error!(?error, "failed to draw the bar"))
                 .ok()
@@ -431,13 +430,13 @@ impl BarPainter {
             button.slide.head_for(place, now);
 
             let (x, width) = button.slide.place(now);
-            let (_, app_id) = titlebar::toplevel_names(&entry.window);
+            let (_, app_id) = identity::toplevel_names(&entry.window);
             let look = ButtonLook {
                 title: entry.title.clone(),
                 name: entry.name.clone(),
                 badge: badges::of(app_id.as_deref()),
                 app_id,
-                process: titlebar::process_name_of(&entry.window),
+                process: identity::process_name_of(&entry.window),
                 icon: WindowIcon {
                     ruled: entry.icon.clone(),
                     own: toplevel_icon::of(&entry.window),
@@ -501,7 +500,7 @@ fn paint_back(width: i32, height: i32, scale: i32, paper: Rgb) -> MemoryRenderBu
 /// icon and the text are washed out. While the window is asking for attention the button is
 /// lit up instead.
 fn paint_button(
-    text: &mut TitlebarPainter,
+    text: &mut TextPainter,
     icons: &mut Icons,
     look: &ButtonLook,
 ) -> MemoryRenderBuffer {

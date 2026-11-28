@@ -14,7 +14,7 @@ use std::cell::Cell;
 
 use smithay::desktop::Window;
 
-use crate::{state::State, titlebar};
+use crate::{identity, state::State};
 
 /// Whether a window has appeared, and so had the rules applied, kept in its user data.
 #[derive(Default)]
@@ -29,9 +29,9 @@ impl State {
         }
         appeared.0.set(true);
 
-        let (title, app_id) = titlebar::toplevel_names(window);
+        let (title, app_id) = identity::toplevel_names(window);
         let app_id = app_id.unwrap_or_default();
-        let command = titlebar::command_of(window);
+        let command = identity::command_of(window);
         let properties = self.window_properties_of(window);
         // Logged so there's a way to find out what a rule for the window has to match.
         tracing::info!(

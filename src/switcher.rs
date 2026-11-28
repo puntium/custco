@@ -33,9 +33,10 @@ use smithay::utils::SERIAL_COUNTER;
 use crate::{
     badges, fade,
     icons::{self, Icon},
+    identity,
     layouts::Workspace,
+    paint::{self, app_color, wash_out, Canvas, Rgb, TextPainter, INK, OUTLINE, PAPER},
     state::State,
-    titlebar::{self, app_color, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE, PAPER},
     toplevel_icon::{self, OwnIcon},
 };
 use cosmic_text::Weight;
@@ -564,7 +565,7 @@ impl SwitcherPainter {
     pub fn element(
         &mut self,
         renderer: &mut GlesRenderer,
-        text: &mut TitlebarPainter,
+        text: &mut TextPainter,
         view: &SwitcherView,
         size: Size<i32, Logical>,
         scale: f64,
@@ -575,8 +576,8 @@ impl SwitcherPainter {
                 .iter()
                 .zip(view.icons.iter().cloned().chain(std::iter::repeat(None)))
                 .map(|(window, ruled)| {
-                    let (title, app_id) = titlebar::toplevel_names(window);
-                    let process = titlebar::process_name_of(window);
+                    let (title, app_id) = identity::toplevel_names(window);
+                    let process = identity::process_name_of(window);
                     let badge = badges::of(app_id.as_deref());
                     let own = toplevel_icon::of(window);
                     (title, app_id, process, WindowIcon { ruled, own }, badge)
@@ -594,7 +595,7 @@ impl SwitcherPainter {
         let (_, buffer) = self.painted.as_ref().expect("just painted");
 
         let location = layout.location(size);
-        titlebar::buffer_element(renderer, buffer, location, scale, None)
+        paint::buffer_element(renderer, buffer, location, scale, None)
     }
 
     /// A paper slab outlined in black, with a cell per window in rows across it and the chosen
@@ -602,7 +603,7 @@ impl SwitcherPainter {
     /// other icons are washed out like the windows behind them.
     fn paint(
         &mut self,
-        text: &mut TitlebarPainter,
+        text: &mut TextPainter,
         appearance: &Appearance,
         layout: &Layout,
     ) -> MemoryRenderBuffer {
@@ -710,8 +711,8 @@ impl SwitcherPainter {
         let room = (width - 2 * PADDING * scale) as f32;
         let caption = text.shape_to_fit(&caption.to_uppercase(), CAPTION_SIZE * s, room);
         let caption_top = (layout.caption_top() * scale) as f32;
-        let baseline = caption_top
-            + (CAPTION_HEIGHT as f32 * s + titlebar::CAP_HEIGHT * CAPTION_SIZE * s) / 2.0;
+        let baseline =
+            caption_top + (CAPTION_HEIGHT as f32 * s + paint::CAP_HEIGHT * CAPTION_SIZE * s) / 2.0;
         let left = (width as f32 - caption.width()) / 2.0;
         text.draw_text(&mut canvas, &caption, left, baseline, 1.0);
 
@@ -800,7 +801,7 @@ pub(crate) fn draw_icon(
 #[allow(clippy::too_many_arguments)]
 fn paint_tile(
     canvas: &mut Canvas,
-    text: &mut TitlebarPainter,
+    text: &mut TextPainter,
     initial: &str,
     left: i32,
     top: i32,
@@ -819,7 +820,7 @@ fn paint_tile(
     );
     let letter = text.shape(initial, Weight::EXTRA_BOLD, INITIAL_SIZE * s, 0.0);
     let x = left as f32 + (size as f32 - letter.width()) / 2.0;
-    let baseline = top as f32 + (size as f32 + titlebar::CAP_HEIGHT * INITIAL_SIZE * s) / 2.0;
+    let baseline = top as f32 + (size as f32 + paint::CAP_HEIGHT * INITIAL_SIZE * s) / 2.0;
     text.draw_text(canvas, &letter, x, baseline, 1.0);
 }
 

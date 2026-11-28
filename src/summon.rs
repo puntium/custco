@@ -8,9 +8,9 @@
 use smithay::desktop::Window;
 
 use crate::{
+    identity,
     picker::{self, Picked},
     state::State,
-    titlebar,
 };
 
 impl State {
@@ -49,8 +49,8 @@ impl State {
     /// A window's line in the list: the number of the layout it lives in, its app and its
     /// title, with its icon.
     fn summon_line(&self, window: &Window) -> String {
-        let (title, app_id) = titlebar::toplevel_names(window);
-        let process = titlebar::process_name_of(window);
+        let (title, app_id) = identity::toplevel_names(window);
+        let process = identity::process_name_of(window);
         let number = self.home_number(window);
         let line = picker::window_text(number, &process, app_id.as_deref(), &title);
         let ruled = self.window_properties_of(window).icon;

@@ -55,9 +55,10 @@ use crate::{
     layers::{is_above_windows, Under},
     notify,
     overlay::Overlay,
+    paint::{self, Canvas, TextPainter, INK, OUTLINE, PAPER},
     scene,
     state::State,
-    titlebar::{self, Canvas, Look, TitlebarPainter, INK, OUTLINE, PAPER},
+    titlebar::{self, Look},
 };
 
 /// What the screens are dimmed with, outside the region being dragged out.
@@ -454,8 +455,9 @@ impl State {
                 Look::Unfocused
             };
             let bar = Rectangle::new(frame.loc, (frame.size.w, bar).into());
+            let text = &mut self.painters.text;
             let painter = &mut self.painters.titlebar;
-            match painter.element(renderer, window, bar, look, None, scale, 1.0) {
+            match painter.element(renderer, text, window, bar, look, None, scale, 1.0) {
                 Ok(element) => elements.push(element.into()),
                 Err(error) => tracing::error!(?error, "failed to draw a title bar"),
             }
@@ -726,7 +728,7 @@ impl ScreenshotPainter {
     pub fn box_elements(
         &mut self,
         renderer: &mut GlesRenderer,
-        text: &mut TitlebarPainter,
+        text: &mut TextPainter,
         view: &ScreenshotView,
         output: &Output,
         geometry: Rectangle<i32, Logical>,
@@ -745,7 +747,7 @@ impl ScreenshotPainter {
         };
         let pointer = (view.pointer - geometry.loc.to_f64()).to_i32_round();
         let location = label_location(pointer, label.size, geometry.size);
-        match titlebar::buffer_element(renderer, &label.buffer, location, scale, None) {
+        match paint::buffer_element(renderer, &label.buffer, location, scale, None) {
             Ok(element) => elements.push(element.into()),
             Err(error) => tracing::error!(?error, "failed to draw the screenshot's size"),
         }
@@ -787,7 +789,7 @@ fn solid(id: &Id, area: Rectangle<i32, Physical>, color: [f32; 4]) -> Element {
 }
 
 /// A slab with `text` on it, outlined in black like custco's other notices.
-fn paint_label(painter: &mut TitlebarPainter, text: String, buffer_scale: i32) -> Label {
+fn paint_label(painter: &mut TextPainter, text: String, buffer_scale: i32) -> Label {
     let s = buffer_scale as f32;
     let shaped = painter.shape(&text, Weight::EXTRA_BOLD, LABEL_TEXT_SIZE * s, 0.0);
     let padding = LABEL_PADDING as f32 * s;
@@ -802,7 +804,7 @@ fn paint_label(painter: &mut TitlebarPainter, text: String, buffer_scale: i32) -
     canvas.fill(0, 0, line, height, INK);
     canvas.fill(width - line, 0, width, height, INK);
     let left = (width as f32 - shaped.width()) / 2.0;
-    let baseline = titlebar::baseline(0, height, LABEL_TEXT_SIZE, s);
+    let baseline = paint::baseline(0, height, LABEL_TEXT_SIZE, s);
     painter.draw_text(&mut canvas, &shaped, left, baseline, 1.0);
 
     Label {

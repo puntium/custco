@@ -12,6 +12,7 @@ use smithay::{
 };
 
 use crate::{
+    identity,
     socket::{self, Request},
     state::State,
     titlebar,
@@ -47,7 +48,7 @@ impl State {
     /// Every window there is, in the order they opened.
     pub fn listed_windows(&self) -> Vec<Listed> {
         let listed = |window: &Window| {
-            let (title, app_id) = titlebar::toplevel_names(window);
+            let (title, app_id) = identity::toplevel_names(window);
             let pid = window
                 .toplevel()
                 .and_then(|toplevel| toplevel.wl_surface().client())

@@ -20,7 +20,7 @@ use wayland_protocols_wlr::foreign_toplevel::v1::server::{
     zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
 };
 
-use crate::{backend::is_activated, fullscreen, snap, state::State, titlebar};
+use crate::{backend::is_activated, fullscreen, identity, snap, state::State};
 
 const VERSION: u32 = 3;
 
@@ -265,7 +265,7 @@ impl State {
     }
 
     fn facts_of(&self, window: &Window) -> Facts {
-        let (title, app_id) = titlebar::toplevel_names(window);
+        let (title, app_id) = identity::toplevel_names(window);
         let on_screen = self.is_on_screen(window);
         let output = fullscreen::output_of(window)
             .or_else(|| self.output_of_window(window).cloned())

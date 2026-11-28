@@ -72,7 +72,7 @@ use crate::{
     config::WindowNames,
     dialogs, fade, fullscreen,
     handlers::send_pending,
-    launch,
+    identity, launch,
     layout_switcher::{self, Card, LayoutSwitcherView},
     squeeze::inset_for_moves,
     state::State,
@@ -344,9 +344,9 @@ impl State {
 
     /// What the config file's window rules give `window`, as it is now.
     pub fn window_properties_of(&self, window: &Window) -> crate::config::WindowProperties {
-        let (title, app_id) = titlebar::toplevel_names(window);
+        let (title, app_id) = identity::toplevel_names(window);
         let app_id = app_id.unwrap_or_default();
-        let command = titlebar::command_of(window);
+        let command = identity::command_of(window);
         self.config.window_properties(&WindowNames {
             title: &title,
             app_id: &app_id,
@@ -358,11 +358,11 @@ impl State {
     /// whatever the config file's `terminal` runs. The desktop's terminal is another program,
     /// and its windows are the desktop's like any other app's.
     fn is_terminal(&self, window: &Window) -> bool {
-        let (_, app_id) = titlebar::toplevel_names(window);
+        let (_, app_id) = identity::toplevel_names(window);
         if app_id.as_deref() == Some(GHOSTTY) {
             return true;
         }
-        let process = titlebar::process_name_of(window);
+        let process = identity::process_name_of(window);
         let terminal = self.config.terminal.first().map(|program| {
             let name = program.rsplit('/').next().unwrap_or(program);
             name.to_owned()
@@ -795,7 +795,7 @@ impl State {
             let layout = self.layouts.model.layout(id)?;
             let screen = self.space.output_geometry(self.output_of(layout)?)?;
             let properties = self.window_properties_of(layout.primary());
-            let title = titlebar::toplevel_names(layout.primary()).0;
+            let title = identity::toplevel_names(layout.primary()).0;
             Some(Card {
                 workspace: *workspace,
                 window: Some(layout.primary().clone()),
@@ -1090,7 +1090,7 @@ impl State {
         }
         let entry = |window: &Window| {
             let properties = self.window_properties_of(window);
-            let title = titlebar::toplevel_names(window).0;
+            let title = identity::toplevel_names(window).0;
             let mut on_screen = self.space.elements();
             let attention = attention::wanted_by(window)
                 || on_screen

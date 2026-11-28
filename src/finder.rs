@@ -38,15 +38,14 @@ use crate::{
     badges,
     bar::slab,
     geometry::{border_rects, grown},
+    identity,
     input::win_alone,
     layout_switcher::{card_size, paint_card, solid, window_elements, CardLook, Mini, CARD_PAD},
     layouts::LayoutId,
+    paint::{self, app_color, baseline, Canvas, TextPainter, INK, OUTLINE, PAPER, TITLE_TRACKING},
     state::State,
     switcher::{self, forget_spare_icons, Icons, WindowIcon},
-    titlebar::{
-        self, app_color, baseline, Canvas, TitlebarPainter, INK, OUTLINE, PAPER, TITLE_TRACKING,
-    },
-    toplevel_icon,
+    titlebar, toplevel_icon,
 };
 
 // Sizes are in logical pixels.
@@ -351,8 +350,8 @@ impl State {
                 places.into_iter().map(Some).collect()
             };
             for place in places {
-                let (title, app_id) = titlebar::toplevel_names(&window);
-                let process = titlebar::process_name_of(&window);
+                let (title, app_id) = identity::toplevel_names(&window);
+                let process = identity::process_name_of(&window);
                 let properties = self.window_properties_of(&window);
                 let app = match &properties.layout_name {
                     Some(name) => name.clone(),
@@ -367,8 +366,8 @@ impl State {
                 let mut title = properties.title_in_layout_list(&title);
                 // Where it's a guest in the layout, whose layout that is.
                 if let Some(host) = place.as_ref().and_then(|place| place.host.as_ref()) {
-                    let host_process = titlebar::process_name_of(host);
-                    let (host_title, host_app_id) = titlebar::toplevel_names(host);
+                    let host_process = identity::process_name_of(host);
+                    let (host_title, host_app_id) = identity::toplevel_names(host);
                     let host = [host_process, host_app_id.unwrap_or_default(), host_title]
                         .into_iter()
                         .find(|name| !name.is_empty());
@@ -735,7 +734,7 @@ impl FinderPainter {
     pub fn elements(
         &mut self,
         renderer: &mut GlesRenderer,
-        text: &mut TitlebarPainter,
+        text: &mut TextPainter,
         view: &FinderView,
         scale: f64,
     ) -> Vec<Element> {
@@ -767,8 +766,8 @@ impl FinderPainter {
         forget_spare_icons(&mut self.icons);
         for card in &view.cards {
             let window = &card.window;
-            let (_, app_id) = titlebar::toplevel_names(window);
-            let process = titlebar::process_name_of(window);
+            let (_, app_id) = identity::toplevel_names(window);
+            let process = identity::process_name_of(window);
             let bar = titlebar::height(window);
             let size = window.geometry().size;
             let (mut frame, bar) = fit((size.w, size.h + bar).into(), bar, grid.preview);
@@ -834,7 +833,7 @@ fn push_buffer(
     corner: Point<f64, Physical>,
     alpha: f32,
 ) {
-    match titlebar::buffer_element_at(renderer, buffer, corner, Some(alpha)) {
+    match paint::buffer_element_at(renderer, buffer, corner, Some(alpha)) {
         Ok(element) => elements.push(element.into()),
         Err(error) => tracing::error!(?error, "failed to draw part of the window finder"),
     }
@@ -842,7 +841,7 @@ fn push_buffer(
 
 /// The box along the top: what's been typed, with a block after it where the next letter
 /// goes, and on the right how many of the windows match.
-fn paint_query(text: &mut TitlebarPainter, look: &QueryLook) -> MemoryRenderBuffer {
+fn paint_query(text: &mut TextPainter, look: &QueryLook) -> MemoryRenderBuffer {
     let scale = look.buffer_scale;
     let s = scale as f32;
     let (width, height) = (look.size.w * scale, look.size.h * scale);
@@ -879,7 +878,7 @@ fn paint_query(text: &mut TitlebarPainter, look: &QueryLook) -> MemoryRenderBuff
         canvas.fill(0, line, pad as i32, height - line, PAPER);
         canvas.fill(0, 0, line, height, INK);
         let caret = (left + end + QUERY_SIZE * s * 0.15).round() as i32;
-        let cap = (titlebar::CAP_HEIGHT * QUERY_SIZE * s).round() as i32;
+        let cap = (paint::CAP_HEIGHT * QUERY_SIZE * s).round() as i32;
         let bottom = y.round() as i32 + scale;
         canvas.fill(
             caret,

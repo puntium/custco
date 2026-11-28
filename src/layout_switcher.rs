@@ -35,13 +35,14 @@ use crate::{
     badges,
     bar::slab,
     geometry::{border_rects, grown},
+    identity,
     layouts::Workspace,
+    paint::{
+        self, app_color, baseline, rgb, wash_out, Canvas, Rgb, TextPainter, INK, OUTLINE, PAPER,
+    },
     state::State,
     switcher::{draw_icon, find_icon, forget_spare_icons, icon_key, Icons, WindowIcon},
-    titlebar::{
-        self, app_color, baseline, rgb, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE, PAPER,
-    },
-    toplevel_icon,
+    titlebar, toplevel_icon,
 };
 
 // Sizes are in logical pixels.
@@ -370,7 +371,7 @@ impl LayoutSwitcherPainter {
     pub fn elements(
         &mut self,
         renderer: &mut GlesRenderer,
-        text: &mut TitlebarPainter,
+        text: &mut TextPainter,
         view: &LayoutSwitcherView,
         size: Size<i32, Logical>,
         scale: f64,
@@ -402,8 +403,8 @@ impl LayoutSwitcherPainter {
             let minis = card.windows.iter().map(|(window, frame)| {
                 let mut frame = shrink.rect(*frame);
                 frame.loc += Point::from((CARD_PAD, CARD_PAD));
-                let (_, app_id) = titlebar::toplevel_names(window);
-                let process = titlebar::process_name_of(window);
+                let (_, app_id) = identity::toplevel_names(window);
+                let process = identity::process_name_of(window);
                 Mini {
                     frame,
                     bar: shrink.bar(titlebar::height(window), frame.size.h),
@@ -414,8 +415,8 @@ impl LayoutSwitcherPainter {
             // with its initial, as an app whose icon wasn't found does.
             let (app_id, process, own_icon) = match &card.window {
                 Some(window) => (
-                    titlebar::toplevel_names(window).1,
-                    titlebar::process_name_of(window),
+                    identity::toplevel_names(window).1,
+                    identity::process_name_of(window),
                     toplevel_icon::of(window),
                 ),
                 None => (None, "desktop".to_owned(), None),
@@ -470,7 +471,7 @@ impl LayoutSwitcherPainter {
                     1.0,
                 ));
             }
-            match titlebar::buffer_element_at(renderer, buffer, corner.to_f64(), None) {
+            match paint::buffer_element_at(renderer, buffer, corner.to_f64(), None) {
                 Ok(element) => elements.push(element.into()),
                 Err(error) => tracing::error!(?error, "failed to draw a layout's card"),
             }
@@ -524,7 +525,7 @@ pub(crate) fn solid(id: &Id, area: Rectangle<i32, Physical>, [r, g, b]: Rgb) -> 
 /// contents go, and under it the primary window's icon, its app's name and its title. The
 /// chosen layout's is in its app's colour, and the rest are washed out.
 pub(crate) fn paint_card(
-    text: &mut TitlebarPainter,
+    text: &mut TextPainter,
     icons: &mut Icons,
     look: &CardLook,
 ) -> MemoryRenderBuffer {

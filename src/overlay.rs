@@ -35,11 +35,11 @@ use crate::{
     finder::{self, Finder, FinderPainter, FinderView},
     input::is_modifier,
     layout_switcher::{self, LayoutSwitcherPainter, LayoutSwitcherView},
+    paint::TextPainter,
     scene::{self, Stratum},
     screenshot::{self, Screenshot, ScreenshotPainter, ScreenshotView},
     state::State,
     switcher::{self, Switcher, SwitcherPainter, SwitcherView},
-    titlebar::TitlebarPainter,
 };
 
 /// One of the overlays, whether or not it's up.
@@ -383,7 +383,7 @@ impl View {
         &self,
         renderer: &mut GlesRenderer,
         painters: &mut OverlayPainters,
-        text: &mut TitlebarPainter,
+        text: &mut TextPainter,
         output: &Output,
         geometry: Option<Rectangle<i32, Logical>>,
         scale: f64,
