@@ -31,7 +31,9 @@ pub struct FrameLog {
 pub struct Screen {
     pub name: String,
     pub refresh: Duration,
-    /// How drawing for it is timed. Nested, the host decides when frames are drawn.
+    /// How drawing for it is timed, as the root compositor. Nested there's none of this:
+    /// custco draws when something asks it to, and the host's frame callback only says when
+    /// the next frame can go.
     pub pacing: Option<Pacing>,
 }
 
