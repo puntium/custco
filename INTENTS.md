@@ -575,3 +575,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for a survey of the codebase, with suggestions for architectural refinements.
 - Asked for all six of the survey's main refinements to be carried out, by a group of subagents that the agent manages: the nested backend drawing only when asked, one interface for the overlays, draw order and hit-test order from one list, one owner for each window's geometry, the workspace model pulled out of `State`, and `titlebar.rs` split up with `State`'s fields grouped.
 - Asked for the refinements to be committed and pushed.
+- Asked for the refinements' branch to be merged into `main`.
