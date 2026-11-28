@@ -24,6 +24,7 @@ use smithay::{
 
 use crate::{
     fullscreen,
+    handlers::send_pending,
     resize::{self, window_size_limits},
     screen_memory, snap,
     squeeze::{self, inset_for_moves},
@@ -84,9 +85,7 @@ impl State {
         for window in &windows {
             self.fit_window(window);
             if let Some(toplevel) = window.toplevel() {
-                if toplevel.is_initial_configure_sent() {
-                    toplevel.send_pending_configure();
-                }
+                send_pending(toplevel);
             }
         }
     }
@@ -127,10 +126,7 @@ impl State {
             return rect;
         };
         let titlebar = titlebar::height(window);
-        let frame = Rectangle::new(
-            rect.loc - Point::from((0, titlebar)),
-            (rect.size.w, rect.size.h + titlebar).into(),
-        );
+        let frame = titlebar::framed(window, rect);
         let fitted = fitted_frame(frame, room, self.smallest_frame(window));
         let size = if rect.size.is_empty() {
             rect.size
@@ -176,9 +172,7 @@ impl State {
             if let Some(toplevel) = window.toplevel().filter(|toplevel| toplevel.alive()) {
                 let size = (fitted.size.w, fitted.size.h - titlebar).into();
                 toplevel.with_pending_state(|state| state.size = Some(size));
-                if toplevel.is_initial_configure_sent() {
-                    toplevel.send_pending_configure();
-                }
+                send_pending(toplevel);
             }
         }
         self.queue_redraw();

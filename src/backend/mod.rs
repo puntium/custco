@@ -35,7 +35,7 @@ use smithay::{
         wayland_server::{protocol::wl_surface::WlSurface, Resource},
     },
     render_elements,
-    utils::{Logical, Point, Rectangle, Scale, Transform},
+    utils::{Clock, Logical, Monotonic, Physical, Point, Rectangle, Scale, Transform},
     wayland::{
         compositor::{send_surface_state, SurfaceData},
         fractional_scale::with_fractional_scale,
@@ -212,7 +212,7 @@ impl State {
             Backend::Nested(nested) => nested.watched_screens(),
             Backend::Session(udev) => udev.watched_screens(),
         };
-        let greeting = frame_log::greeting(self.backend.is_session(), frame_log::now(), &screens);
+        let greeting = frame_log::greeting(self.backend.is_session(), monotonic_now(), &screens);
         self.frame_log.add(watcher, &greeting);
     }
 
@@ -344,6 +344,24 @@ impl State {
 /// whole number, and `wp_fractional_scale_v1` carries it as it is. Chrome only listens to the
 /// second, and with neither it goes by the screens it knows of, which is 1 whenever there are
 /// none, as there are for a moment when the only lit screen is unplugged.
+/// `window`'s surfaces and popups as things to draw, with the corner of its geometry's
+/// coordinates at `origin`.
+pub(crate) fn window_surfaces(
+    renderer: &mut GlesRenderer,
+    window: &Window,
+    origin: Point<i32, Physical>,
+    scale: f64,
+    alpha: f32,
+) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
+    AsRenderElements::<GlesRenderer>::render_elements(window, renderer, origin, scale.into(), alpha)
+}
+
+/// The time now on the monotonic clock, which vblanks, frame records and presentation times
+/// all go by.
+pub(crate) fn monotonic_now() -> Duration {
+    Clock::<Monotonic>::new().now().into()
+}
+
 pub(crate) fn send_scale(surface: &WlSurface, states: &SurfaceData, scale: f64) {
     send_surface_state(surface, states, scale.ceil() as i32, Transform::Normal);
     with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));
@@ -425,13 +443,7 @@ pub fn scene_elements(
         }
     }
     let sized = marks.showing_size.as_ref().and_then(|window| {
-        let location = space.element_location(window)?;
-        let titlebar = titlebar::height(window);
-        let size = window.geometry().size;
-        let frame = Rectangle::new(
-            (location.x, location.y - titlebar).into(),
-            (size.w, size.h + titlebar).into(),
-        );
+        let frame = titlebar::framed(window, space.element_geometry(window)?);
         // Where it is on this output, if it's on it at all.
         let origin = geometry.filter(|geometry| geometry.overlaps(frame))?.loc;
         Some(Rectangle::new(frame.loc - origin, frame.size))
@@ -574,11 +586,7 @@ pub fn scene_elements(
             let text = &mut painters.titlebar;
             // Its size goes over the buttons, title bar included, as a window rule would
             // give it.
-            let bar = titlebar::height(window);
-            let whole = Rectangle::new(
-                (location.x, location.y - bar).into(),
-                (shown.size.w, shown.size.h + bar).into(),
-            );
+            let whole = titlebar::framed(window, frame);
             let above = super_hover::size_place(frame);
             match text.window_size_element(renderer, whole, Some(above), scale) {
                 Ok(element) => elements.push(element.into()),
@@ -600,9 +608,7 @@ pub fn scene_elements(
             elements.push(faded(Element::from(snapshot)));
         }
         let surface_origin = corner - geometry.loc.to_physical_precise_round(scale);
-        let surfaces = AsRenderElements::<GlesRenderer>::render_elements::<
-            WaylandSurfaceRenderElement<GlesRenderer>,
-        >(window, renderer, surface_origin, scale.into(), alpha);
+        let surfaces = window_surfaces(renderer, window, surface_origin, scale, alpha);
         if shown.size == geometry.size {
             elements.extend(
                 surfaces

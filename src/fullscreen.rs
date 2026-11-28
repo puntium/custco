@@ -16,6 +16,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Size, SERIAL_COUNTER},
 };
 
+use crate::handlers::send_pending;
 use crate::{snap::SetAside, state::State};
 
 const BACKDROP: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
@@ -31,13 +32,7 @@ struct Fullscreen {
 type WindowFullscreen = RefCell<Option<Fullscreen>>;
 
 fn fullscreen_of(window: &Window) -> &WindowFullscreen {
-    window
-        .user_data()
-        .insert_if_missing(WindowFullscreen::default);
-    window
-        .user_data()
-        .get::<WindowFullscreen>()
-        .expect("just inserted")
+    window.user_data().get_or_insert(WindowFullscreen::default)
 }
 
 /// Whether `window` is fullscreen.
@@ -83,7 +78,7 @@ impl State {
         let Some(geometry) = self.space.output_geometry(&output) else {
             return;
         };
-        let Some(location) = self.space.element_location(window) else {
+        let Some(before) = self.space.element_geometry(window) else {
             return;
         };
         self.glide(window, |state| {
@@ -94,7 +89,6 @@ impl State {
                     fullscreen.output = output.clone();
                 });
             if already.is_none() {
-                let before = Rectangle::new(location, window.geometry().size);
                 let set_aside = state.set_snap_aside(window);
                 *fullscreen_of(window).borrow_mut() = Some(Fullscreen {
                     output,
@@ -112,12 +106,7 @@ impl State {
             });
             state.map_window(window, geometry.loc, false);
             state.focus_window(window, SERIAL_COUNTER.next_serial());
-            // Before its first configure, a client gets all this in that.
-            let serial = toplevel
-                .is_initial_configure_sent()
-                .then(|| toplevel.send_pending_configure())
-                .flatten();
-            (geometry, serial)
+            (geometry, send_pending(&toplevel))
         });
     }
 
@@ -190,8 +179,8 @@ impl State {
             state.size = Some(geometry.size);
             resized
         });
-        if resized && toplevel.is_initial_configure_sent() {
-            toplevel.send_pending_configure();
+        if resized {
+            send_pending(toplevel);
         }
         self.apply_fullscreen(window);
     }
@@ -210,13 +199,9 @@ pub fn backdrop_element(
         return None;
     }
     type Backdrop = RefCell<SolidColorBuffer>;
-    window.user_data().insert_if_missing(|| -> Backdrop {
-        RefCell::new(SolidColorBuffer::new((0, 0), BACKDROP))
-    });
     let mut buffer = window
         .user_data()
-        .get::<Backdrop>()
-        .expect("just inserted")
+        .get_or_insert(|| -> Backdrop { RefCell::new(SolidColorBuffer::new((0, 0), BACKDROP)) })
         .borrow_mut();
     buffer.resize(size);
     // Elements are placed relative to the output.

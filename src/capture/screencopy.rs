@@ -5,8 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use smithay::{
     output::Output,
     reexports::wayland_server::{
-        backend::ClientId, protocol::wl_shm, Client, DataInit, Dispatch, DisplayHandle,
-        GlobalDispatch, New, Resource,
+        backend::ClientId, protocol::wl_shm, Client, DataInit, Dispatch, DisplayHandle, Resource,
     },
     utils::{Logical, Physical, Rectangle},
 };
@@ -16,7 +15,7 @@ use wayland_protocols_wlr::screencopy::v1::server::{
 };
 
 use super::{region_in_output, Content, DamageKey, Owner, Pending, Reply, Target};
-use crate::state::State;
+use crate::{globals::plain_global, state::State};
 
 const VERSION: u32 = 3;
 
@@ -33,18 +32,7 @@ pub struct ScreencopyFrameData {
     used: AtomicBool,
 }
 
-impl GlobalDispatch<ZwlrScreencopyManagerV1, ()> for State {
-    fn bind(
-        _state: &mut Self,
-        _handle: &DisplayHandle,
-        _client: &Client,
-        resource: New<ZwlrScreencopyManagerV1>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        data_init.init(resource, ());
-    }
-}
+plain_global!(ZwlrScreencopyManagerV1);
 
 impl Dispatch<ZwlrScreencopyManagerV1, ()> for State {
     fn request(

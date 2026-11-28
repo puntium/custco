@@ -28,9 +28,9 @@ use zbus::{
 };
 
 use crate::{
-    bar::{baseline, slab},
+    bar::slab,
     icons,
-    titlebar::{rgb, Canvas, Rgb, Text, TitlebarPainter, INK},
+    titlebar::{baseline, rgb, Canvas, Rgb, Text, TitlebarPainter},
 };
 
 const INTERFACE: &str = "com.canonical.Unity.LauncherEntry";
@@ -335,7 +335,7 @@ impl Tag {
         let line = (self.s as i32).max(1);
         let (left, bottom) = (right - self.width, top + self.height);
         let fill = tint.map_or(FILL, |tint| tint(FILL));
-        slab(canvas, left, top, right, bottom, line, INK, fill);
+        slab(canvas, left, top, right, bottom, line, fill);
         let x = (left + right) as f32 / 2.0 - self.number.width() / 2.0;
         let y = baseline(top, bottom, self.size, self.s);
         text.draw_text_in(canvas, &self.number, x, y, NUMBER, 1.0);

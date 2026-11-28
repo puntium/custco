@@ -43,7 +43,7 @@ impl State {
         button: u32,
         serial: Serial,
     ) {
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         let start_data = GrabStartData {
             focus: None,
             button,
@@ -60,7 +60,7 @@ impl State {
         let Some(squeeze) = self.begin_squeeze(&window) else {
             return;
         };
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         let grab = WindowGrab {
             start_data,
             window,
@@ -79,7 +79,7 @@ impl State {
         let Some(resize) = self.begin_resize(&window, edge) else {
             return;
         };
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         let grab = WindowGrab {
             start_data,
             window,

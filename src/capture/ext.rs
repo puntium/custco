@@ -14,7 +14,7 @@ use smithay::{
     desktop::{Space, Window},
     reexports::wayland_server::{
         backend::ClientId, protocol::wl_buffer::WlBuffer, Client, DataInit, Dispatch,
-        DisplayHandle, GlobalDispatch, New, Resource, WEnum,
+        DisplayHandle, Resource, WEnum,
     },
     utils::{Physical, Point, Size},
     wayland::foreign_toplevel_list::ForeignToplevelHandle,
@@ -36,7 +36,7 @@ use wayland_protocols::ext::{
 };
 
 use super::{Capture, Content, DamageKey, Owner, Pending, Reply, Target, SHM_FORMATS};
-use crate::state::State;
+use crate::{globals::plain_global, state::State};
 
 /// The cursor size to tell a cursor session before the cursor has been drawn at all.
 const CURSOR_SIZE_BEFORE_DRAWN: i32 = 64;
@@ -67,19 +67,12 @@ pub struct CursorSessionData {
     has_session: AtomicBool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Kind {
-    /// What's on the target, with the cursor painted in or not.
-    Scene { cursor: bool },
-    /// The cursor image on its own.
-    Cursor,
-}
-
 /// A capture session, as custco keeps track of it.
 pub struct Session {
     pub session: ExtImageCopyCaptureSessionV1,
     pub target: Target,
-    pub kind: Kind,
+    /// What it captures. A scene is always all of the target, never a region of it.
+    pub content: Content,
     /// The buffer size the client was last told.
     pub size: Size<i32, Physical>,
 }
@@ -156,11 +149,11 @@ impl Capture {
         space: &Space<Window>,
         session: ExtImageCopyCaptureSessionV1,
         target: Target,
-        kind: Kind,
+        content: Content,
     ) {
-        let size = match kind {
-            Kind::Scene { .. } => target.buffer_size(space),
-            Kind::Cursor => Some(self.cursor_size.unwrap_or(Size::from((
+        let size = match content {
+            Content::Scene { .. } => target.buffer_size(space),
+            Content::Cursor => Some(self.cursor_size.unwrap_or(Size::from((
                 CURSOR_SIZE_BEFORE_DRAWN,
                 CURSOR_SIZE_BEFORE_DRAWN,
             )))),
@@ -172,7 +165,7 @@ impl Capture {
         let session = Session {
             session,
             target,
-            kind,
+            content,
             size,
         };
         session.send_constraints(self.dmabuf_device, &self.dmabuf_formats);
@@ -203,19 +196,12 @@ impl Capture {
             return;
         }
 
-        let content = match session.kind {
+        let pending = Pending {
+            target: session.target.clone(),
             // If the target changes size before the capture is served, the buffer no longer
             // fits all of it and the capture fails, for the client to try again with one that
             // does.
-            Kind::Scene { cursor } => Content::Scene {
-                region: None,
-                cursor,
-            },
-            Kind::Cursor => Content::Cursor,
-        };
-        let pending = Pending {
-            target: session.target.clone(),
-            content,
+            content: session.content,
             buffer,
             // A new session's first capture always has damage, because there's nothing
             // to compare it with, so this never holds that one up.
@@ -228,18 +214,7 @@ impl Capture {
     }
 }
 
-impl GlobalDispatch<ExtOutputImageCaptureSourceManagerV1, ()> for State {
-    fn bind(
-        _state: &mut Self,
-        _handle: &DisplayHandle,
-        _client: &Client,
-        resource: New<ExtOutputImageCaptureSourceManagerV1>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        data_init.init(resource, ());
-    }
-}
+plain_global!(ExtOutputImageCaptureSourceManagerV1);
 
 impl Dispatch<ExtOutputImageCaptureSourceManagerV1, ()> for State {
     fn request(
@@ -265,18 +240,7 @@ impl Dispatch<ExtOutputImageCaptureSourceManagerV1, ()> for State {
     }
 }
 
-impl GlobalDispatch<ExtForeignToplevelImageCaptureSourceManagerV1, ()> for State {
-    fn bind(
-        _state: &mut Self,
-        _handle: &DisplayHandle,
-        _client: &Client,
-        resource: New<ExtForeignToplevelImageCaptureSourceManagerV1>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        data_init.init(resource, ());
-    }
-}
+plain_global!(ExtForeignToplevelImageCaptureSourceManagerV1);
 
 impl Dispatch<ExtForeignToplevelImageCaptureSourceManagerV1, ()> for State {
     fn request(
@@ -322,18 +286,7 @@ impl Dispatch<ExtImageCaptureSourceV1, SourceData> for State {
     }
 }
 
-impl GlobalDispatch<ExtImageCopyCaptureManagerV1, ()> for State {
-    fn bind(
-        _state: &mut Self,
-        _handle: &DisplayHandle,
-        _client: &Client,
-        resource: New<ExtImageCopyCaptureManagerV1>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        data_init.init(resource, ());
-    }
-}
+plain_global!(ExtImageCopyCaptureManagerV1);
 
 impl Dispatch<ExtImageCopyCaptureManagerV1, ()> for State {
     fn request(
@@ -365,12 +318,13 @@ impl Dispatch<ExtImageCopyCaptureManagerV1, ()> for State {
                 let target = source.data::<SourceData>().and_then(|data| data.0.clone());
                 match target {
                     Some(target) => {
-                        let kind = Kind::Scene {
+                        let content = Content::Scene {
+                            region: None,
                             cursor: options.contains(Options::PaintCursors),
                         };
                         state
                             .capture
-                            .add_session(&state.space, session, target, kind);
+                            .add_session(&state.space, session, target, content);
                     }
                     None => session.stopped(),
                 }
@@ -429,7 +383,7 @@ impl Dispatch<ExtImageCopyCaptureCursorSessionV1, CursorSessionData> for State {
                         &state.space,
                         session,
                         target.clone(),
-                        Kind::Cursor,
+                        Content::Cursor,
                     ),
                     None => session.stopped(),
                 }

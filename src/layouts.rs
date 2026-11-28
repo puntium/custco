@@ -59,7 +59,8 @@ use crate::{
     backend::is_activated,
     bar::{BarEntry, BarView},
     config::WindowNames,
-    dialogs, fullscreen,
+    dialogs, fade, fullscreen,
+    handlers::send_pending,
     join::Joining,
     launch,
     layout_switcher::{self, Card, LayoutSwitcherView},
@@ -216,7 +217,7 @@ impl Ramp {
     fn at(&self, now: Instant) -> f32 {
         let elapsed = now.saturating_duration_since(self.since);
         let t = (elapsed.as_secs_f32() / FADE.as_secs_f32()).clamp(0.0, 1.0);
-        self.from + (self.to - self.from) * t * t * (3.0 - 2.0 * t)
+        self.from + (self.to - self.from) * fade::smoothstep(t)
     }
 
     fn is_done(&self, now: Instant) -> bool {
@@ -807,11 +808,7 @@ impl State {
     /// Where the current layout puts each of its windows, title bar left out.
     fn placements(&self) -> Vec<(Window, Rectangle<i32, Logical>)> {
         let below_titlebar = |(window, frame): (Window, Rectangle<i32, Logical>)| {
-            let titlebar = titlebar::height(&window);
-            let target = Rectangle::new(
-                (frame.loc.x, frame.loc.y + titlebar).into(),
-                (frame.size.w.max(1), (frame.size.h - titlebar).max(1)).into(),
-            );
+            let target = titlebar::contents_of(frame, titlebar::height(&window));
             (window, target)
         };
         self.arrangement().into_iter().map(below_titlebar).collect()
@@ -943,7 +940,7 @@ impl State {
         if target == self.layouts.current {
             return false;
         }
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         if pointer.is_grabbed() && !force {
             return false;
         }
@@ -1153,7 +1150,7 @@ impl State {
     pub fn layout_switcher_under(&self, pos: Point<f64, Logical>) -> Option<layout_switcher::Part> {
         let cycle = self.layouts.cycle.as_ref()?;
         // Every output shows the switcher.
-        let geometry = self.space.output_geometry(self.output_at(pos)?)?;
+        let geometry = self.output_geometry_at(pos)?;
         let position = cycle.position(Instant::now());
         let pos = pos - geometry.loc.to_f64();
         layout_switcher::part_at(geometry.size, cycle.order.len(), position, pos)
@@ -1191,9 +1188,7 @@ impl State {
     /// The desktop's card in the layout switcher, with its windows where they are, or were
     /// when it was last up.
     fn desktop_card(&self) -> Option<Card> {
-        let screen = self
-            .space
-            .output_geometry(self.output_at(self.pointer_location())?)?;
+        let screen = self.output_geometry_at(self.pointer_location())?;
         let title = match self.layouts.desktop.len() {
             0 => "No windows".to_owned(),
             1 => "1 window".to_owned(),
@@ -1221,12 +1216,7 @@ impl State {
         let frame = |window: &Window| {
             let on_screen = self.space.element_location(window);
             let location = on_screen.or_else(|| in_layouts(window).hidden_at.get())?;
-            let size = window.geometry().size;
-            let titlebar = titlebar::height(window);
-            let frame = Rectangle::new(
-                location - Point::from((0, titlebar)),
-                (size.w, size.h + titlebar).into(),
-            );
+            let frame = titlebar::framed(window, Rectangle::new(location, window.geometry().size));
             Some((window.clone(), frame))
         };
         let windows = stack.iter();
@@ -1337,11 +1327,7 @@ impl State {
         transition::cancel(window);
         self.space.unmap_elem(window);
         window.set_activated(false);
-        if let Some(toplevel) = window.toplevel() {
-            if toplevel.is_initial_configure_sent() {
-                toplevel.send_pending_configure();
-            }
-        }
+        send_changes(window);
         in_layouts(window).hidden_at.set(Some(location));
         fade_to(window, 0.0, now);
         let leaving = &mut self.layouts.leaving;
@@ -1620,9 +1606,7 @@ impl State {
 /// had its first configure.
 fn send_changes(window: &Window) {
     if let Some(toplevel) = window.toplevel() {
-        if toplevel.is_initial_configure_sent() {
-            toplevel.send_pending_configure();
-        }
+        send_pending(toplevel);
     }
 }
 

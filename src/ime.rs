@@ -60,8 +60,7 @@ impl State {
         // The screen the text cursor is on, from the corner of the parent's surface.
         let screen = self.popup_root_location(&parent.surface).and_then(|root| {
             let origin = root - parent.location.loc;
-            let output = self.output_at((origin + cursor.loc).to_f64())?;
-            let mut geometry = self.space.output_geometry(output)?;
+            let mut geometry = self.output_geometry_at((origin + cursor.loc).to_f64())?;
             geometry.loc -= origin;
             Some(geometry)
         });
@@ -81,7 +80,7 @@ impl State {
     /// holds a grab for as long as a text field is in use, to get the keys first, and that's
     /// no reason to refuse a menu its own grab or to leave keyboard focus where it is.
     pub fn keyboard_grabbed_besides_ime(&self) -> bool {
-        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        let keyboard = self.keyboard();
         keyboard
             .with_grab(|_, grab| !grab.is::<InputMethodKeyboardGrab>())
             .unwrap_or(false)

@@ -102,7 +102,7 @@ impl State {
         if !self.desktop_is_up() {
             return None;
         }
-        let geometry = self.space.output_geometry(self.output_at(pos)?)?;
+        let geometry = self.output_geometry_at(pos)?;
         let pos = pos - geometry.loc.to_f64();
         // Most of the screen is above the bar, where there's no call to work out what's on it.
         if pos.y < f64::from(geometry.size.h - bar::height_for(geometry.size)) {
@@ -263,7 +263,7 @@ impl State {
     /// this covers the end of a popup grab, which hands focus to the popup's root surface even
     /// when that's a panel that takes no keyboard input.
     pub fn refresh_layer_focus(&mut self) {
-        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        let keyboard = self.keyboard();
         if self.keyboard_grabbed_besides_ime() {
             return;
         }

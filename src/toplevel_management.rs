@@ -363,7 +363,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ZwlrForeignToplevelManagerV1> for Sta
         match request {
             // As a click on the window's icon in the Alt+Tab strip does: its layout comes up
             // if the window isn't on screen, and it's raised and focused.
-            Request::Activate { .. } => state.show_window(&window),
+            Request::Activate { .. } => state.reveal_window(&window),
             Request::Close => state.close_or_dismiss(&window),
             Request::SetMaximized => {
                 state.set_maximized(&window, true);
@@ -375,7 +375,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ZwlrForeignToplevelManagerV1> for Sta
             Request::SetMinimized => state.minimize_or_dismiss(&window),
             Request::UnsetMinimized => {
                 if layouts::is_minimized(&window) {
-                    state.show_window(&window);
+                    state.reveal_window(&window);
                 }
             }
             // Fullscreen is the window's own app's to ask for, and a panel has no minimizing

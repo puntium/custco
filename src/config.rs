@@ -649,9 +649,9 @@ fn validate(parsed: &Parsed) -> Vec<Problem> {
             xkb.rules,
             xkb.options.as_deref().unwrap_or("")
         );
-        problems.push(match parsed.xkb_line {
-            Some(line) => Problem::at(line, message),
-            None => Problem::whole_file(message),
+        problems.push(Problem {
+            line: parsed.xkb_line,
+            message,
         });
     }
     for (line, kind, curve) in &parsed.curves {
@@ -695,9 +695,11 @@ fn parse_document(text: &str) -> Result<(Parsed, Vec<Problem>), Vec<Problem>> {
             .collect::<Vec<_>>()
     })?;
 
-    for node in document.nodes() {
-        let line = line_of(text, node.span().offset());
-        let result = match node.name().value() {
+    each_node(
+        document.nodes(),
+        text,
+        &mut problems,
+        |node, _, problems| match node.name().value() {
             "spawn-at-startup" => {
                 command(node).map(|command| parsed.config.spawn_at_startup.push(command))
             }
@@ -711,18 +713,13 @@ fn parse_document(text: &str) -> Result<(Parsed, Vec<Problem>), Vec<Problem>> {
             }
             "screenshot-dir" => folder(node).map(|dir| parsed.config.screenshot_dir = dir),
             "window-margin" => margin(node).map(|margin| parsed.config.window_margin = margin),
-            "layout-bar" => layout_bar(node, text, &mut parsed.config.layout_bar, &mut problems),
-            "cursor" => cursor(node, text, &mut parsed.config.cursor, &mut problems),
-            "input" => input(node, text, &mut parsed, &mut problems),
-            "window-rules" => {
-                window_rules(node, text, &mut parsed.config.window_rules, &mut problems)
-            }
+            "layout-bar" => layout_bar(node, text, &mut parsed.config.layout_bar, problems),
+            "cursor" => cursor(node, text, &mut parsed.config.cursor, problems),
+            "input" => input(node, text, &mut parsed, problems),
+            "window-rules" => window_rules(node, text, &mut parsed.config.window_rules, problems),
             name => Err(format!("custco doesn't know `{name}`")),
-        };
-        if let Err(message) = result {
-            problems.push(Problem::at(line, message));
-        }
-    }
+        },
+    );
 
     Ok((parsed, problems))
 }
@@ -734,19 +731,18 @@ fn input(
     parsed: &mut Parsed,
     problems: &mut Vec<Problem>,
 ) -> Result<(), String> {
-    for section in children(node)? {
-        let line = line_of(text, section.span().offset());
-        let result = match section.name().value() {
+    each_node(
+        children(node)?,
+        text,
+        problems,
+        |section, _, problems| match section.name().value() {
             "keyboard" => keyboard(section, text, parsed, problems),
             "touchpad" => touchpad(section, text, parsed, problems),
             "mouse" => mouse(section, text, parsed, problems),
             "device" => device(section, text, parsed, problems),
             name => Err(format!("custco doesn't know `input {{ {name} }}`")),
-        };
-        if let Err(message) = result {
-            problems.push(Problem::at(line, message));
-        }
-    }
+        },
+    );
     Ok(())
 }
 
@@ -756,17 +752,16 @@ fn cursor(
     cursor: &mut CursorConfig,
     problems: &mut Vec<Problem>,
 ) -> Result<(), String> {
-    for setting in children(node)? {
-        let line = line_of(text, setting.span().offset());
-        let result = match setting.name().value() {
+    each_node(
+        children(node)?,
+        text,
+        problems,
+        |setting, _, _| match setting.name().value() {
             "xcursor-theme" => string(setting).map(|theme| cursor.theme = Some(theme)),
             "xcursor-size" => cursor_size(setting).map(|size| cursor.size = Some(size)),
             name => Err(format!("custco doesn't know `cursor {{ {name} }}`")),
-        };
-        if let Err(message) = result {
-            problems.push(Problem::at(line, message));
-        }
-    }
+        },
+    );
     Ok(())
 }
 
@@ -777,18 +772,17 @@ fn layout_bar(
     bar: &mut LayoutBar,
     problems: &mut Vec<Problem>,
 ) -> Result<(), String> {
-    for setting in children(node)? {
-        let line = line_of(text, setting.span().offset());
-        let result = match setting.name().value() {
+    each_node(
+        children(node)?,
+        text,
+        problems,
+        |setting, _, _| match setting.name().value() {
             "background" => color(setting).map(|color| bar.background = color),
             "button" => color(setting).map(|color| bar.button = color),
             "active-button" => color(setting).map(|color| bar.active_button = color),
             name => Err(format!("custco doesn't know `layout-bar {{ {name} }}`")),
-        };
-        if let Err(message) = result {
-            problems.push(Problem::at(line, message));
-        }
-    }
+        },
+    );
     Ok(())
 }
 
@@ -808,16 +802,15 @@ fn window_rules(
     rules: &mut Vec<WindowRule>,
     problems: &mut Vec<Problem>,
 ) -> Result<(), String> {
-    for rule in children(node)? {
-        let line = line_of(text, rule.span().offset());
-        let result = match rule.name().value() {
+    each_node(
+        children(node)?,
+        text,
+        problems,
+        |rule, _, problems| match rule.name().value() {
             "window" => window_rule(rule, text, problems).map(|rule| rules.push(rule)),
             name => Err(format!("custco doesn't know `window-rules {{ {name} }}`")),
-        };
-        if let Err(message) = result {
-            problems.push(Problem::at(line, message));
-        }
-    }
+        },
+    );
     Ok(())
 }
 
@@ -864,9 +857,11 @@ fn window_rule(
     let mut icon = None;
     let mut minimum_width = None;
     let mut minimum_height = None;
-    for setting in node.children().map_or(&[][..], |block| block.nodes()) {
-        let line = line_of(text, setting.span().offset());
-        let result = match setting.name().value() {
+    each_node(
+        block_nodes(node),
+        text,
+        problems,
+        |setting, _, _| match setting.name().value() {
             "always-on-top" => flag(setting).map(|on| always_on_top = Some(on)),
             "full-screen-view" => flag(setting).map(|on| full_screen_view = Some(on)),
             "preferred-size" => size(setting).map(|size| preferred_size = Some(size)),
@@ -878,11 +873,8 @@ fn window_rule(
             name => Err(format!(
                 "custco doesn't know `window-rules {{ window {{ {name} }} }}`"
             )),
-        };
-        if let Err(message) = result {
-            problems.push(Problem::at(line, message));
-        }
-    }
+        },
+    );
     Ok(WindowRule {
         title,
         app_id,
@@ -915,9 +907,7 @@ fn icon_name(node: &KdlNode) -> Result<String, String> {
 /// `preferred-size 1400 900`.
 fn size(node: &KdlNode) -> Result<(i32, i32), String> {
     let name = node.name().value();
-    if node.children().is_some() {
-        return Err(format!("`{name}` doesn't take a block"));
-    }
+    no_block(node)?;
     let pixels = |entry: &kdl::KdlEntry| {
         let whole = entry
             .value()
@@ -960,24 +950,17 @@ const MAX_CURSOR_SIZE: u32 = 256;
 
 fn cursor_size(node: &KdlNode) -> Result<u32, String> {
     let name = node.name().value();
-    if node.children().is_some() {
-        return Err(format!("`{name}` doesn't take a block"));
-    }
-    match node.entries() {
-        [entry] if entry.name().is_none() => entry
-            .value()
-            .as_integer()
-            .and_then(|pixels| u32::try_from(pixels).ok())
-            .filter(|pixels| (1..=MAX_CURSOR_SIZE).contains(pixels))
-            .ok_or_else(|| {
-                format!(
-                    "`{name}` takes a whole number of pixels from 1 to {MAX_CURSOR_SIZE}, and `{}` \
-                     isn't one",
-                    entry.value()
-                )
-            }),
-        _ => Err(format!("`{name}` takes exactly one number")),
-    }
+    let value = one_value(node, "number")?;
+    value
+        .as_integer()
+        .and_then(|pixels| u32::try_from(pixels).ok())
+        .filter(|pixels| (1..=MAX_CURSOR_SIZE).contains(pixels))
+        .ok_or_else(|| {
+            format!(
+                "`{name}` takes a whole number of pixels from 1 to {MAX_CURSOR_SIZE}, and `{value}` \
+                 isn't one"
+            )
+        })
 }
 
 fn keyboard(
@@ -986,9 +969,11 @@ fn keyboard(
     parsed: &mut Parsed,
     problems: &mut Vec<Problem>,
 ) -> Result<(), String> {
-    for setting in children(node)? {
-        let line = line_of(text, setting.span().offset());
-        let result = match setting.name().value() {
+    each_node(
+        children(node)?,
+        text,
+        problems,
+        |setting, line, problems| match setting.name().value() {
             "xkb" => {
                 parsed.xkb_line.get_or_insert(line);
                 xkb(setting, text, &mut parsed.config.keyboard.xkb, problems)
@@ -996,11 +981,8 @@ fn keyboard(
             name => Err(format!(
                 "custco doesn't know `input {{ keyboard {{ {name} }} }}`"
             )),
-        };
-        if let Err(message) = result {
-            problems.push(Problem::at(line, message));
-        }
-    }
+        },
+    );
     Ok(())
 }
 
@@ -1010,9 +992,11 @@ fn xkb(
     xkb: &mut Xkb,
     problems: &mut Vec<Problem>,
 ) -> Result<(), String> {
-    for setting in children(node)? {
-        let line = line_of(text, setting.span().offset());
-        let result = match setting.name().value() {
+    each_node(
+        children(node)?,
+        text,
+        problems,
+        |setting, _, _| match setting.name().value() {
             "rules" => string(setting).map(|value| xkb.rules = value),
             "model" => string(setting).map(|value| xkb.model = value),
             "layout" => string(setting).map(|value| xkb.layout = value),
@@ -1021,11 +1005,8 @@ fn xkb(
             name => Err(format!(
                 "custco doesn't know `input {{ keyboard {{ xkb {{ {name} }} }} }}`"
             )),
-        };
-        if let Err(message) = result {
-            problems.push(Problem::at(line, message));
-        }
-    }
+        },
+    );
     Ok(())
 }
 
@@ -1037,9 +1018,11 @@ fn touchpad(
 ) -> Result<(), String> {
     let mut accel = parsed.config.touchpad.accel.clone();
     let mut block = AccelBlock::default();
-    for setting in children(node)? {
-        let line = line_of(text, setting.span().offset());
-        let result = match setting.name().value() {
+    each_node(
+        children(node)?,
+        text,
+        problems,
+        |setting, line, _| match setting.name().value() {
             "natural-scroll" => flag(setting).map(|on| parsed.config.touchpad.natural_scroll = on),
             "tap" => flag(setting).map(|on| parsed.config.touchpad.tap = on),
             "scroll-factor" => app_scroll_factor(setting).and_then(|factor| {
@@ -1063,11 +1046,8 @@ fn touchpad(
             name => Err(format!(
                 "custco doesn't know `input {{ touchpad {{ {name} }} }}`"
             )),
-        };
-        if let Err(message) = result {
-            problems.push(Problem::at(line, message));
-        }
-    }
+        },
+    );
     problems.extend(block.problem(&accel));
     parsed.config.touchpad.accel = accel;
     Ok(())
@@ -1079,39 +1059,33 @@ fn mouse(
     parsed: &mut Parsed,
     problems: &mut Vec<Problem>,
 ) -> Result<(), String> {
-    for setting in children(node)? {
-        let line = line_of(text, setting.span().offset());
-        let result = match setting.name().value() {
+    each_node(
+        children(node)?,
+        text,
+        problems,
+        |setting, _, _| match setting.name().value() {
             "natural-scroll" => flag(setting).map(|on| parsed.config.mouse.natural_scroll = on),
             name => Err(format!(
                 "custco doesn't know `input {{ mouse {{ {name} }} }}`"
             )),
-        };
-        if let Err(message) = result {
-            problems.push(Problem::at(line, message));
-        }
-    }
+        },
+    );
     Ok(())
 }
 
 /// A scroll factor for one app, like `scroll-factor 0.5 app-id="firefox"`.
 fn app_scroll_factor(node: &KdlNode) -> Result<AppScrollFactor, String> {
-    if node.children().is_some() {
-        return Err("`scroll-factor` doesn't take a block".to_owned());
-    }
+    no_block(node)?;
     let mut factor = None;
     let mut app_id = None;
     for entry in node.entries() {
         match entry.name().map(|name| name.value()) {
             None if factor.is_none() => {
                 let value = entry.value();
-                let number = value
-                    .as_float()
-                    .or_else(|| value.as_integer().map(|integer| integer as f64))
-                    .ok_or_else(|| {
-                        format!("`scroll-factor` takes a number, and `{value}` isn't one")
-                    })?;
-                factor = Some(positive_scroll_factor(number)?);
+                let written = number(value).ok_or_else(|| {
+                    format!("`scroll-factor` takes a number, and `{value}` isn't one")
+                })?;
+                factor = Some(positive_scroll_factor(written)?);
             }
             Some("app-id") if app_id.is_none() => {
                 let value = entry.value().as_string().ok_or_else(|| {
@@ -1175,14 +1149,16 @@ fn device(
     let mut accel = Accel::default();
     let mut block = AccelBlock::default();
     let mut scroll_factor = None;
-    for setting in node.children().map_or(&[][..], |block| block.nodes()) {
-        let line = line_of(text, setting.span().offset());
-        let result = match setting.name().value() {
+    each_node(
+        block_nodes(node),
+        text,
+        problems,
+        |setting, line, _| match setting.name().value() {
             "scroll-factor" => {
                 if setting.entries().iter().any(|entry| entry.name().is_some()) {
                     Err(
                         "a device's `scroll-factor` takes just a number, for all its \
-                         scrolling. Factors for apps go in the `touchpad` block"
+                             scrolling. Factors for apps go in the `touchpad` block"
                             .to_owned(),
                     )
                 } else {
@@ -1197,11 +1173,8 @@ fn device(
             setting_name => Err(format!(
                 "custco doesn't know `input {{ device {{ {setting_name} }} }}`"
             )),
-        };
-        if let Err(message) = result {
-            problems.push(Problem::at(line, message));
-        }
-    }
+        },
+    );
     problems.extend(block.problem(&accel));
     parsed.config.devices.push(Device {
         name: name.to_owned(),
@@ -1276,9 +1249,7 @@ fn accel_setting(
 /// A curve like `accel-curve step=0.25 0 0.05 0.15`, or `accel-curve "scroll" step=1 0 1` for a
 /// kind of movement other than pointer motion.
 fn accel_curve(node: &KdlNode) -> Result<(Movement, Curve), String> {
-    if node.children().is_some() {
-        return Err("`accel-curve` doesn't take a block".to_owned());
-    }
+    no_block(node)?;
     let mut kind = Movement::Motion;
     let mut step = None;
     let mut points = Vec::new();
@@ -1334,16 +1305,55 @@ fn children(node: &KdlNode) -> Result<&[KdlNode], String> {
     if !node.entries().is_empty() {
         return Err(format!("`{name}` takes a block and nothing else"));
     }
-    Ok(node.children().map_or(&[], |block| block.nodes()))
+    Ok(block_nodes(node))
+}
+
+/// The nodes in a node's block, which is none when it has no block.
+fn block_nodes(node: &KdlNode) -> &[KdlNode] {
+    node.children().map_or(&[], |block| block.nodes())
+}
+
+/// Reads each of a block's nodes with `read`, which gets the node, its line and the problems so
+/// far, and notes down what `read` says is wrong with a node at that node's line.
+fn each_node(
+    nodes: &[KdlNode],
+    text: &str,
+    problems: &mut Vec<Problem>,
+    mut read: impl FnMut(&KdlNode, usize, &mut Vec<Problem>) -> Result<(), String>,
+) {
+    for node in nodes {
+        let line = line_of(text, node.span().offset());
+        if let Err(message) = read(node, line, problems) {
+            problems.push(Problem::at(line, message));
+        }
+    }
+}
+
+/// Turns down a block on a setting that doesn't take one.
+fn no_block(node: &KdlNode) -> Result<(), String> {
+    if node.children().is_some() {
+        return Err(format!("`{}` doesn't take a block", node.name().value()));
+    }
+    Ok(())
+}
+
+/// The value of a setting that takes exactly one, `what` being the kind of value it is.
+fn one_value<'a>(node: &'a KdlNode, what: &str) -> Result<&'a kdl::KdlValue, String> {
+    no_block(node)?;
+    match node.entries() {
+        [entry] if entry.name().is_none() => Ok(entry.value()),
+        _ => Err(format!(
+            "`{}` takes exactly one {what}",
+            node.name().value()
+        )),
+    }
 }
 
 /// A setting that's on when it's there, like `natural-scroll`, or set outright, like
 /// `natural-scroll false`.
 fn flag(node: &KdlNode) -> Result<bool, String> {
     let name = node.name().value();
-    if node.children().is_some() {
-        return Err(format!("`{name}` doesn't take a block"));
-    }
+    no_block(node)?;
     match node.entries() {
         [] => Ok(true),
         [entry] if entry.name().is_none() => entry.value().as_bool().ok_or_else(|| {
@@ -1359,37 +1369,22 @@ fn flag(node: &KdlNode) -> Result<bool, String> {
 /// A setting that takes one number, like `accel-speed 0.2`.
 fn number_setting(node: &KdlNode) -> Result<f64, String> {
     let name = node.name().value();
-    if node.children().is_some() {
-        return Err(format!("`{name}` doesn't take a block"));
-    }
-    match node.entries() {
-        [entry] if entry.name().is_none() => number(entry.value())
-            .ok_or_else(|| format!("`{name}` takes a number, and `{}` isn't one", entry.value())),
-        _ => Err(format!("`{name}` takes exactly one number")),
-    }
+    let value = one_value(node, "number")?;
+    number(value).ok_or_else(|| format!("`{name}` takes a number, and `{value}` isn't one"))
 }
 
 /// A setting that takes a number of logical pixels that can be 0, like `window-margin 10` or a
 /// window rule's `minimum-width 740`.
 fn margin(node: &KdlNode) -> Result<i32, String> {
     let name = node.name().value();
-    if node.children().is_some() {
-        return Err(format!("`{name}` doesn't take a block"));
-    }
-    match node.entries() {
-        [entry] if entry.name().is_none() => entry
-            .value()
-            .as_integer()
-            .and_then(|pixels| i32::try_from(pixels).ok())
-            .filter(|pixels| *pixels >= 0)
-            .ok_or_else(|| {
-                format!(
-                    "`{name}` takes a whole number of pixels, 0 or more, and `{}` isn't one",
-                    entry.value()
-                )
-            }),
-        _ => Err(format!("`{name}` takes exactly one number")),
-    }
+    let value = one_value(node, "number")?;
+    value
+        .as_integer()
+        .and_then(|pixels| i32::try_from(pixels).ok())
+        .filter(|pixels| *pixels >= 0)
+        .ok_or_else(|| {
+            format!("`{name}` takes a whole number of pixels, 0 or more, and `{value}` isn't one")
+        })
 }
 
 /// A number, whether it's written like `1` or like `1.0`.
@@ -1402,17 +1397,11 @@ fn number(value: &kdl::KdlValue) -> Option<f64> {
 /// A setting that takes one string, like `layout "us"`.
 fn string(node: &KdlNode) -> Result<String, String> {
     let name = node.name().value();
-    if node.children().is_some() {
-        return Err(format!("`{name}` doesn't take a block"));
-    }
-    match node.entries() {
-        [entry] if entry.name().is_none() => {
-            entry.value().as_string().map(str::to_owned).ok_or_else(|| {
-                format!("`{name}` takes a string, and `{}` isn't one", entry.value())
-            })
-        }
-        _ => Err(format!("`{name}` takes exactly one string")),
-    }
+    let value = one_value(node, "string")?;
+    value
+        .as_string()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("`{name}` takes a string, and `{value}` isn't one"))
 }
 
 /// A setting that takes a folder, like `screenshot-dir "~/Screenshots"`, as a full path or one
@@ -1433,9 +1422,7 @@ fn folder(node: &KdlNode) -> Result<String, String> {
 /// pass it.
 fn command(node: &KdlNode) -> Result<Vec<String>, String> {
     let name = node.name().value();
-    if node.children().is_some() {
-        return Err(format!("`{name}` doesn't take a block"));
-    }
+    no_block(node)?;
     let mut command = Vec::new();
     for entry in node.entries() {
         if let Some(property) = entry.name() {

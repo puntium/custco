@@ -128,11 +128,7 @@ impl CompositorHandler for State {
         on_commit_buffer_handler::<Self>(surface);
 
         if !is_sync_subsurface(surface) {
-            let mut root = surface.clone();
-            while let Some(parent) = get_parent(&root) {
-                root = parent;
-            }
-            if let Some(window) = self.window_for_surface(&root) {
+            if let Some(window) = self.window_for_surface(&root_surface(surface)) {
                 window.on_commit();
                 self.place_new_window(&window);
                 self.apply_window_rules(&window);
@@ -321,10 +317,7 @@ impl XdgShellHandler for State {
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let client = surface.wl_surface().client();
-        let pid = client
-            .as_ref()
-            .and_then(|client| client.get_credentials(&self.display_handle).ok())
-            .map(|credentials| credentials.pid);
+        let pid = client.as_ref().and_then(|client| self.pid_of(client));
         let first = client
             .as_ref()
             .and_then(|client| client.get_data::<ClientState>())
@@ -559,9 +552,17 @@ fn set_decoration_mode(toplevel: &ToplevelSurface, mode: DecorationMode) {
     toplevel.with_pending_state(|state| {
         state.decoration_mode = Some(mode);
     });
-    if toplevel.is_initial_configure_sent() {
-        toplevel.send_pending_configure();
-    }
+    send_pending(toplevel);
+}
+
+/// Tells `toplevel`'s client whatever it hasn't been told yet, and gives the configure's
+/// serial if there was anything to tell. Before its first configure a client gets it all in
+/// that one, so nothing is sent.
+pub(crate) fn send_pending(toplevel: &ToplevelSurface) -> Option<Serial> {
+    toplevel
+        .is_initial_configure_sent()
+        .then(|| toplevel.send_pending_configure())
+        .flatten()
 }
 
 /// Ghostty asks for decorations through this older KDE protocol, which starts out with the
@@ -661,13 +662,10 @@ impl XdgForeignHandler for State {
 /// as asking for attention, which the task bar shows.
 impl XdgSystemBellHandler for State {
     fn ring(&mut self, surface: Option<WlSurface>) {
-        let Some(mut root) = surface else {
+        let Some(surface) = surface else {
             return;
         };
-        while let Some(parent) = get_parent(&root) {
-            root = parent;
-        }
-        let Some(window) = self.window_for_surface(&root) else {
+        let Some(window) = self.window_for_surface(&root_surface(&surface)) else {
             return;
         };
         if self.ask_for_attention(&window) {
@@ -813,7 +811,7 @@ impl XdgActivationHandler for State {
             app_id = titlebar::toplevel_names(&window).1.as_deref().unwrap_or(""),
             "bringing a window to the front for an activation request"
         );
-        self.show_window(&window);
+        self.reveal_window(&window);
         // The window may have come up under the pointer.
         let time = self.start_time.elapsed().as_millis() as u32;
         self.move_pointer(self.pointer_location(), time);
@@ -825,7 +823,7 @@ impl State {
     /// A window that has the keyboard already has the user's attention. Returns whether the
     /// window is newly marked.
     fn ask_for_attention(&mut self, window: &Window) -> bool {
-        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        let keyboard = self.keyboard();
         let focused = keyboard.current_focus();
         let surface = window.toplevel().map(|toplevel| toplevel.wl_surface());
         if focused.is_some() && focused.as_ref() == surface {
@@ -867,11 +865,7 @@ impl State {
     /// The app ID of the window that `surface` belongs to. A surface that isn't part of a
     /// window, like a popup menu, counts as the app of its client's first window.
     pub fn app_id_for_surface(&self, surface: &WlSurface) -> Option<String> {
-        let mut root = surface.clone();
-        while let Some(parent) = get_parent(&root) {
-            root = parent;
-        }
-        match self.window_for_surface(&root) {
+        match self.window_for_surface(&root_surface(surface)) {
             Some(window) => titlebar::toplevel_names(&window).1,
             None => self.app_id_of_client(&surface.client()?.id()),
         }
@@ -906,7 +900,7 @@ impl State {
         if Seat::<Self>::from_resource(seat).is_none() {
             return Some("its serial is for a seat that isn't custco's");
         }
-        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        let keyboard = self.keyboard();
         // With nothing focused, there's no focus to steal.
         let fresh = keyboard
             .last_enter()
@@ -1003,3 +997,13 @@ delegate_xdg_foreign!(State);
 delegate_xdg_shell!(State);
 delegate_xdg_system_bell!(State);
 delegate_xdg_toplevel_tag!(State);
+
+/// The surface at the top of the tree `surface` is in, which is itself unless it's a
+/// subsurface.
+pub(crate) fn root_surface(surface: &WlSurface) -> WlSurface {
+    let mut root = surface.clone();
+    while let Some(parent) = get_parent(&root) {
+        root = parent;
+    }
+    root
+}

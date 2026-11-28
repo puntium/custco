@@ -108,11 +108,7 @@ struct Anchor {
 type WindowAnchor = RefCell<Option<Anchor>>;
 
 fn anchor_of(window: &Window) -> &WindowAnchor {
-    window.user_data().insert_if_missing(WindowAnchor::default);
-    window
-        .user_data()
-        .get::<WindowAnchor>()
-        .expect("just inserted")
+    window.user_data().get_or_insert(WindowAnchor::default)
 }
 
 /// Whether a resize of `window` is still holding its far sides still.

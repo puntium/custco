@@ -18,7 +18,7 @@ use smithay::{
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point},
     wayland::{
-        compositor::{get_parent, RegionAttributes},
+        compositor::RegionAttributes,
         pointer_constraints::{
             with_pointer_constraint, PointerConstraint, PointerConstraintsHandler,
         },
@@ -26,6 +26,7 @@ use smithay::{
 };
 
 use crate::{
+    handlers::root_surface,
     layers::Under,
     state::{State, SurfaceHit},
 };
@@ -39,18 +40,10 @@ pub enum Hold {
     Confined(SurfaceHit, Option<RegionAttributes>),
 }
 
-fn root_of(surface: &WlSurface) -> WlSurface {
-    let mut root = surface.clone();
-    while let Some(parent) = get_parent(&root) {
-        root = parent;
-    }
-    root
-}
-
 impl State {
     /// The client surface the pointer is over and has as its focus, with its origin.
     fn pointed_surface(&self) -> Option<SurfaceHit> {
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         let focus = pointer.current_focus()?;
         self.under(pointer.current_location())
             .and_then(Under::into_surface)
@@ -60,7 +53,7 @@ impl State {
     /// Whether clients get to constrain the pointer right now. A drag keeps it to itself, and
     /// so does Win.
     fn constraints_apply(&self) -> bool {
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         self.backend.is_session() && !pointer.is_grabbed() && !self.win_held()
     }
 
@@ -72,7 +65,7 @@ impl State {
         let Some(hit) = self.pointed_surface() else {
             return Hold::Free;
         };
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         with_pointer_constraint(&hit.0, &pointer, |constraint| match constraint {
             Some(constraint) if constraint.is_active() => match &*constraint {
                 PointerConstraint::Locked(_) => Hold::Locked,
@@ -121,12 +114,12 @@ impl State {
         let Some((surface, origin)) = self.pointed_surface() else {
             return;
         };
-        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
-        let focused = keyboard.current_focus().map(|focus| root_of(&focus));
-        if focused != Some(root_of(&surface)) {
+        let keyboard = self.keyboard();
+        let focused = keyboard.current_focus().map(|focus| root_surface(&focus));
+        if focused != Some(root_surface(&surface)) {
             return;
         }
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         let position = (pointer.current_location() - origin).to_i32_floor();
         with_pointer_constraint(&surface, &pointer, |constraint| {
             let Some(constraint) = constraint.filter(|constraint| !constraint.is_active()) else {
@@ -146,7 +139,7 @@ impl State {
     /// pointer what it's over, so it must never be called from inside one of Smithay's
     /// callbacks for the pointer or the keyboard, which hold their locks.
     pub fn release_pointer_constraint(&mut self) {
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         let Some(surface) = pointer.current_focus() else {
             return;
         };

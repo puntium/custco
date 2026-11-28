@@ -59,7 +59,8 @@ impl Fade {
     }
 }
 
-fn smoothstep(t: f32) -> f32 {
+/// Eases `t`, from 0 to 1, in and out.
+pub(crate) fn smoothstep(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
@@ -67,8 +68,7 @@ fn smoothstep(t: f32) -> f32 {
 type FadeCell = Cell<Option<Fade>>;
 
 fn fade_of(window: &Window) -> &FadeCell {
-    window.user_data().insert_if_missing(|| FadeCell::new(None));
-    window.user_data().get::<FadeCell>().expect("just inserted")
+    window.user_data().get_or_insert(|| FadeCell::new(None))
 }
 
 /// Sends `window` fading towards `target`, from wherever it is now. A window already heading

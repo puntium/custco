@@ -27,27 +27,18 @@ use std::{
 };
 
 use smithay::{
-    backend::{
-        allocator::Fourcc,
-        renderer::{
-            element::{
-                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                Kind,
-            },
-            gles::GlesRenderer,
-        },
-    },
+    backend::renderer::{element::memory::MemoryRenderBuffer, gles::GlesRenderer},
     desktop::Window,
-    utils::{Logical, Physical, Point, Rectangle, Size, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Size},
 };
 
 use crate::{
     backend::Element,
     badges,
     config::{Color, LayoutBar},
-    switcher::{draw_icon, find_icon, forget_icons_past, icon_key, Icons, WindowIcon, ICONS_KEPT},
+    switcher::{draw_icon, find_icon, forget_spare_icons, icon_key, Icons, WindowIcon},
     titlebar::{
-        self, app_color, rgb, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE, TITLE_TRACKING,
+        self, app_color, baseline, rgb, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE,
     },
     toplevel_icon, transition,
 };
@@ -404,7 +395,7 @@ impl BarPainter {
             self.strips.clear();
         }
         let Self { strips, icons } = self;
-        forget_icons_past(icons, ICONS_KEPT);
+        forget_spare_icons(icons);
         let strip = strips.entry(key).or_default();
         let cells = Cells::new(view.entries.len(), size.w, metrics);
         let bar_top = size.h - metrics.height;
@@ -415,18 +406,10 @@ impl BarPainter {
                 .to_f64()
         };
         let mut draw = |buffer: &MemoryRenderBuffer, location: Point<f64, Physical>| {
-            MemoryRenderBufferRenderElement::from_buffer(
-                renderer,
-                location,
-                buffer,
-                None,
-                None,
-                None,
-                Kind::Unspecified,
-            )
-            .map(Element::from)
-            .inspect_err(|error| tracing::error!(?error, "failed to draw the bar"))
-            .ok()
+            titlebar::buffer_element_at(renderer, buffer, location, None)
+                .map(Element::from)
+                .inspect_err(|error| tracing::error!(?error, "failed to draw the bar"))
+                .ok()
         };
 
         // Each window's button heads for its cell, from wherever it was. A window that's new
@@ -497,25 +480,10 @@ impl BarPainter {
     }
 }
 
-/// Where text `size` high sits to be centred between `top` and `bottom`, at a scale of `s`.
-pub(crate) fn baseline(top: i32, bottom: i32, size: f32, s: f32) -> f32 {
-    (top + bottom) as f32 / 2.0 + titlebar::CAP_HEIGHT * size * s / 2.0
-}
-
-/// Outlines the rectangle from (`x0`, `y0`) to (`x1`, `y1`) in `edge`, `line` thick, and fills
-/// it with `fill`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn slab(
-    canvas: &mut Canvas,
-    x0: i32,
-    y0: i32,
-    x1: i32,
-    y1: i32,
-    line: i32,
-    edge: Rgb,
-    fill: Rgb,
-) {
-    canvas.fill(x0, y0, x1, y1, edge);
+/// Outlines the rectangle from (`x0`, `y0`) to (`x1`, `y1`), `line` thick, and fills it with
+/// `fill`.
+pub(crate) fn slab(canvas: &mut Canvas, x0: i32, y0: i32, x1: i32, y1: i32, line: i32, fill: Rgb) {
+    canvas.fill(x0, y0, x1, y1, INK);
     canvas.fill(x0 + line, y0 + line, x1 - line, y1 - line, fill);
 }
 
@@ -524,14 +492,7 @@ fn paint_back(width: i32, height: i32, scale: i32, paper: Rgb) -> MemoryRenderBu
     let (width, height) = (width * scale, height * scale);
     let mut canvas = Canvas::new(width, height, paper);
     canvas.fill(0, 0, width, OUTLINE * scale, INK);
-    MemoryRenderBuffer::from_slice(
-        &canvas.into_argb(),
-        Fourcc::Argb8888,
-        (width, height),
-        scale,
-        Transform::Normal,
-        None,
-    )
+    canvas.into_buffer(scale)
 }
 
 /// A window's button: its icon, with its app's count on it if it has one, and, if there's
@@ -603,16 +564,7 @@ fn paint_button(
             // A tile with the app's initial stands in for an icon that wasn't found.
             let tile = tint.map_or(color, |wash| wash(color));
             let (right, bottom) = (icon_left + icon_pixels, icon_top + icon_pixels);
-            slab(
-                &mut canvas,
-                icon_left,
-                icon_top,
-                right,
-                bottom,
-                scale,
-                INK,
-                tile,
-            );
+            slab(&mut canvas, icon_left, icon_top, right, bottom, scale, tile);
             let initial: String = app.chars().next().map_or_else(
                 || "?".to_string(),
                 |initial| initial.to_uppercase().to_string(),
@@ -642,10 +594,7 @@ fn paint_button(
     if with_name {
         let room = text_right - text_left;
         let mut line_of = |canvas: &mut Canvas, words: &str, size: f32, y: f32, opacity: f32| {
-            let ellipsis = text.shape_narrow("…", size * s, TITLE_TRACKING);
-            let words = text
-                .shape_narrow(&words.to_uppercase(), size * s, TITLE_TRACKING)
-                .fit(room, &ellipsis);
+            let words = text.shape_narrow_to_fit(&words.to_uppercase(), size * s, room);
             text.draw_text(canvas, &words, text_left, y, opacity);
         };
         let title = if look.title.is_empty() {
@@ -686,14 +635,7 @@ fn paint_button(
         }
     }
 
-    MemoryRenderBuffer::from_slice(
-        &canvas.into_argb(),
-        Fourcc::Argb8888,
-        (width, height),
-        scale,
-        Transform::Normal,
-        None,
-    )
+    canvas.into_buffer(scale)
 }
 
 #[cfg(test)]

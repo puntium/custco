@@ -42,7 +42,6 @@ use smithay::{
         },
     },
     reexports::wayland_server::{
-        backend::ClientId,
         protocol::{wl_region::WlRegion, wl_surface::WlSurface},
         Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, Weak,
     },
@@ -62,6 +61,8 @@ use wayland_protocols_plasma::blur::server::{
 
 use crate::{
     backend::{Element, BACKGROUND},
+    geometry::grown,
+    globals::plain_global,
     state::State,
 };
 
@@ -303,11 +304,7 @@ impl BlurPainter {
         let Some(bounds) = rects.iter().copied().reduce(|a, b| a.merge(b)) else {
             return Ok(Vec::new());
         };
-        let around = Rectangle::new(
-            bounds.loc - Point::from((MARGIN, MARGIN)),
-            bounds.size + Size::from((2 * MARGIN, 2 * MARGIN)),
-        );
-        let Some(around) = around.intersection(output) else {
+        let Some(around) = grown(bounds, MARGIN).intersection(output) else {
             return Ok(Vec::new());
         };
 
@@ -508,10 +505,7 @@ struct HasEffect(AtomicBool);
 
 fn has_effect(surface: &WlSurface, has: bool) -> bool {
     with_states(surface, |states| {
-        states
-            .data_map
-            .insert_if_missing_threadsafe(HasEffect::default);
-        let had = states.data_map.get::<HasEffect>().expect("just put there");
+        let had = states.data_map.get_or_insert_threadsafe(HasEffect::default);
         had.0.swap(has, Ordering::Relaxed)
     })
 }
@@ -598,18 +592,7 @@ pub struct KdeBlur {
     region: Mutex<Option<Vec<Rectangle<i32, Logical>>>>,
 }
 
-impl GlobalDispatch<OrgKdeKwinBlurManager, ()> for State {
-    fn bind(
-        _state: &mut Self,
-        _handle: &DisplayHandle,
-        _client: &Client,
-        resource: New<OrgKdeKwinBlurManager>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        data_init.init(resource, ());
-    }
-}
+plain_global!(OrgKdeKwinBlurManager);
 
 impl Dispatch<OrgKdeKwinBlurManager, ()> for State {
     fn request(
@@ -669,8 +652,6 @@ impl Dispatch<OrgKdeKwinBlur, KdeBlur> for State {
             _ => unreachable!("a blur has no other requests"),
         }
     }
-
-    fn destroyed(_state: &mut Self, _client: ClientId, _blur: &OrgKdeKwinBlur, _data: &KdeBlur) {}
 }
 
 #[cfg(test)]

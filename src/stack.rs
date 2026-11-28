@@ -31,11 +31,7 @@ use crate::{dialogs, state::State};
 struct AlwaysOnTop(Cell<bool>);
 
 fn always_on_top_of(window: &Window) -> &AlwaysOnTop {
-    window.user_data().insert_if_missing(AlwaysOnTop::default);
-    window
-        .user_data()
-        .get::<AlwaysOnTop>()
-        .expect("just inserted")
+    window.user_data().get_or_insert(AlwaysOnTop::default)
 }
 
 /// Whether `window` stays above the windows that aren't always on top.
@@ -92,7 +88,7 @@ impl State {
 
     /// Brings `window` to the top of its tier, and its parent, and that one's parent, up under
     /// it.
-    pub fn raise_window(&mut self, window: &Window, activate: bool) {
+    pub fn raise_window(&mut self, window: &Window) {
         let mut lineage = vec![window.clone()];
         while let Some(parent) = self.parent_on_screen(&lineage[lineage.len() - 1]) {
             // A client can't name parents in a ring, but this would never end if one did.
@@ -104,7 +100,7 @@ impl State {
         for ancestor in lineage[1..].iter().rev() {
             self.space.raise_element(ancestor, false);
         }
-        self.space.raise_element(window, activate);
+        self.space.raise_element(window, true);
         self.settle_stack();
     }
 

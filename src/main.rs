@@ -17,6 +17,7 @@ mod finder;
 mod fit;
 mod frame_log;
 mod fullscreen;
+mod geometry;
 mod globals;
 mod grabs;
 mod handlers;

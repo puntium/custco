@@ -14,9 +14,8 @@ use smithay::{
         allocator::Fourcc,
         renderer::{
             element::{
-                surface::WaylandSurfaceRenderElement,
                 texture::{TextureBuffer, TextureRenderElement},
-                AsRenderElements, Kind,
+                Kind,
             },
             gles::{GlesError, GlesRenderer, GlesTexture},
             utils::draw_render_elements,
@@ -27,7 +26,8 @@ use smithay::{
     utils::{Buffer, Logical, Physical, Point, Rectangle, Serial, Size, Transform},
 };
 
-use crate::{resize::has_committed, state::State};
+use crate::backend::window_surfaces;
+use crate::{fade::smoothstep, resize::has_committed, state::State};
 
 pub(crate) const DURATION: Duration = Duration::from_millis(250);
 /// How long past the end to keep stretching the window over its new place, for a client that's
@@ -134,20 +134,10 @@ fn fading_alpha(arrived: Instant, end: Instant, now: Instant) -> f32 {
     1.0 - smoothstep(t.clamp(0.0, 1.0))
 }
 
-fn smoothstep(t: f32) -> f32 {
-    t * t * (3.0 - 2.0 * t)
-}
-
 type WindowTransition = RefCell<Option<Transition>>;
 
 fn transition_of(window: &Window) -> &WindowTransition {
-    window
-        .user_data()
-        .insert_if_missing(WindowTransition::default);
-    window
-        .user_data()
-        .get::<WindowTransition>()
-        .expect("just inserted")
+    window.user_data().get_or_insert(WindowTransition::default)
 }
 
 /// Whether `window` is in a transition, which lasts until it's been seen over before drawing.
@@ -208,15 +198,8 @@ fn snapshot(
         .to_physical(scale)
         .to_i32_ceil::<i32>();
     let origin = Point::<i32, Logical>::default() - geometry.loc;
-    let elements = AsRenderElements::<GlesRenderer>::render_elements::<
-        WaylandSurfaceRenderElement<GlesRenderer>,
-    >(
-        window,
-        renderer,
-        origin.to_physical_precise_round(scale),
-        scale.into(),
-        1.0,
-    );
+    let origin = origin.to_physical_precise_round(scale);
+    let elements = window_surfaces(renderer, window, origin, scale, 1.0);
 
     let mut texture: GlesTexture =
         renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?;
@@ -238,10 +221,8 @@ fn snapshot(
 impl State {
     /// Where `window`'s geometry is drawn right now.
     pub fn current_rect(&self, window: &Window) -> Option<Rectangle<f64, Logical>> {
-        shown_rect(window, Instant::now()).or_else(|| {
-            let location = self.space.element_location(window)?;
-            Some(Rectangle::new(location, window.geometry().size).to_f64())
-        })
+        shown_rect(window, Instant::now())
+            .or_else(|| Some(self.space.element_geometry(window)?.to_f64()))
     }
 
     /// Moves `window` with `place`, and glides it there from where it's drawn now. `place`

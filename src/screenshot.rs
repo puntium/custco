@@ -33,12 +33,7 @@ use smithay::{
         input::ButtonState,
         renderer::{
             damage::OutputDamageTracker,
-            element::{
-                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                solid::SolidColorRenderElement,
-                surface::WaylandSurfaceRenderElement,
-                AsRenderElements, Id, Kind,
-            },
+            element::{memory::MemoryRenderBuffer, solid::SolidColorRenderElement, Id, Kind},
             gles::{GlesRenderer, GlesTexture},
             Bind, Color32F, ExportMem, Offscreen,
         },
@@ -50,13 +45,15 @@ use smithay::{
 };
 
 use crate::{
+    backend::window_surfaces,
     backend::{is_activated, scene_elements, Element, BACKGROUND},
-    capture::border_rects,
+    capture::output_size,
+    geometry::{border_rects, grown},
     grabs::BTN_LEFT,
     layers::{is_above_windows, Under},
     notify,
     state::State,
-    titlebar::{self, rgb, Canvas, Look, Rgb, TitlebarPainter, CAP_HEIGHT, INK, OUTLINE},
+    titlebar::{self, Canvas, Look, TitlebarPainter, INK, OUTLINE, PAPER},
 };
 
 /// What the screens are dimmed with, outside the region being dragged out.
@@ -72,7 +69,6 @@ const LABEL_PADDING: i32 = 8;
 const LABEL_TEXT_SIZE: f32 = 12.0;
 /// How far the label's nearest corner is from the pointer, along each axis.
 const LABEL_OFFSET: i32 = 14;
-const LABEL_COLOR: Rgb = rgb(0xf4f1ea);
 
 /// What a screenshot is in the clipboard as.
 const CLIPBOARD_TYPE: &str = "image/png";
@@ -111,7 +107,7 @@ impl Drag {
     /// has gone.
     fn region(&self, space: &Space<Window>) -> Option<Rectangle<i32, Physical>> {
         let origin = space.output_geometry(&self.output)?.loc.to_f64();
-        let size = output_pixels(&self.output)?;
+        let size = output_size(&self.output)?;
         let scale = self.output.current_scale().fractional_scale();
         Some(pixels_between(
             self.anchor - origin,
@@ -137,12 +133,6 @@ impl ScreenshotView {
         let (on, region) = self.region.as_ref()?;
         (on == output).then_some(*region)
     }
-}
-
-/// The size of `output` in pixels, the way round the screen is.
-fn output_pixels(output: &Output) -> Option<Size<i32, Physical>> {
-    let mode = output.current_mode()?;
-    Some(output.current_transform().transform_size(mode.size))
 }
 
 /// The pixels between two points on an output `size` big at `scale`, whichever way round the
@@ -316,7 +306,7 @@ impl State {
 
     /// Whether Win is down, with or without anything else.
     fn super_held(&self) -> bool {
-        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        let keyboard = self.keyboard();
         keyboard.modifier_state().logo
     }
 
@@ -356,7 +346,7 @@ impl State {
 
     /// Saves a screenshot of `region` of `output`, which is in the output's pixels.
     fn shoot_region(&mut self, output: &Output, region: Rectangle<i32, Physical>) {
-        let Some(size) = output_pixels(output) else {
+        let Some(size) = output_size(output) else {
             return;
         };
         let scale = output.current_scale().fractional_scale();
@@ -402,15 +392,7 @@ impl State {
         let corner: Point<i32, Physical> =
             Point::<i32, Logical>::from((edge, edge + bar)).to_physical_precise_round(scale);
         let contents_corner: Point<i32, Physical> = contents.loc.to_physical_precise_round(scale);
-        let surfaces = AsRenderElements::<GlesRenderer>::render_elements::<
-            WaylandSurfaceRenderElement<GlesRenderer>,
-        >(
-            window,
-            renderer,
-            corner - contents_corner,
-            scale.into(),
-            1.0,
-        );
+        let surfaces = window_surfaces(renderer, window, corner - contents_corner, scale, 1.0);
         let mut elements: Vec<Element> = surfaces.into_iter().map(Element::from).collect();
         if bar > 0 {
             let look = if is_activated(window) {
@@ -710,15 +692,7 @@ impl ScreenshotPainter {
         };
         let pointer = (view.pointer - geometry.loc.to_f64()).to_i32_round();
         let location = label_location(pointer, label.size, geometry.size);
-        match MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            location.to_physical_precise_round::<_, i32>(scale).to_f64(),
-            &label.buffer,
-            None,
-            None,
-            None,
-            Kind::Unspecified,
-        ) {
+        match titlebar::buffer_element(renderer, &label.buffer, location, scale, None) {
             Ok(element) => elements.push(element.into()),
             Err(error) => tracing::error!(?error, "failed to draw the screenshot's size"),
         }
@@ -726,11 +700,8 @@ impl ScreenshotPainter {
         // The line goes just outside the region, so what's inside it is all in the screenshot.
         if !region.is_empty() {
             let width = (BOX_WIDTH * scale).round().max(1.0) as i32;
-            let outside = Rectangle::new(
-                region.loc - Point::from((width, width)),
-                region.size + Size::from((2 * width, 2 * width)),
-            );
-            let sides = border_rects(outside, width).into_iter().zip(&self.outline);
+            let sides = border_rects(grown(region, width), width);
+            let sides = sides.into_iter().zip(&self.outline);
             elements.extend(sides.map(|(side, id)| solid(id, side, BOX_COLOR)));
         }
         elements
@@ -738,7 +709,7 @@ impl ScreenshotPainter {
 
     /// What dims `output`, all of it but the region being dragged out.
     pub fn dim_elements(&self, view: &ScreenshotView, output: &Output) -> Vec<Element> {
-        let Some(size) = output_pixels(output) else {
+        let Some(size) = output_size(output) else {
             return Vec::new();
         };
         let hole = view.region_on(output).unwrap_or_default();
@@ -771,28 +742,21 @@ fn paint_label(painter: &mut TitlebarPainter, text: String, buffer_scale: i32) -
     let logical_width = ((shaped.width() + 2.0 * padding) / s).ceil() as i32;
     let (width, height) = (logical_width * buffer_scale, LABEL_HEIGHT * buffer_scale);
 
-    let mut canvas = Canvas::new(width, height, LABEL_COLOR);
+    let mut canvas = Canvas::new(width, height, PAPER);
     let line = OUTLINE * buffer_scale;
     canvas.fill(0, 0, width, line, INK);
     canvas.fill(0, height - line, width, height, INK);
     canvas.fill(0, 0, line, height, INK);
     canvas.fill(width - line, 0, width, height, INK);
     let left = (width as f32 - shaped.width()) / 2.0;
-    let baseline = (height as f32 + CAP_HEIGHT * LABEL_TEXT_SIZE * s) / 2.0;
+    let baseline = titlebar::baseline(0, height, LABEL_TEXT_SIZE, s);
     painter.draw_text(&mut canvas, &shaped, left, baseline, 1.0);
 
     Label {
         text,
         buffer_scale,
         size: (logical_width, LABEL_HEIGHT).into(),
-        buffer: MemoryRenderBuffer::from_slice(
-            &canvas.into_argb(),
-            Fourcc::Argb8888,
-            (width, height),
-            buffer_scale,
-            Transform::Normal,
-            None,
-        ),
+        buffer: canvas.into_buffer(buffer_scale),
     }
 }
 

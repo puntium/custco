@@ -31,7 +31,7 @@ use smithay::{
         },
         wayland_server::{protocol::wl_surface::WlSurface, Client, DisplayHandle, Resource, Weak},
     },
-    utils::{Clock, Monotonic, Time},
+    utils::{Monotonic, Time},
     wayland::{
         commit_timing::{
             CommitTimerBarrierStateUserData, CommitTimerStateUserData, CommitTimingManagerState,
@@ -47,6 +47,7 @@ use smithay::{
     },
 };
 
+use crate::backend::monotonic_now;
 use crate::state::{ClientState, State};
 
 /// How often the timer looks for commits that frames haven't let through. A commit waiting for
@@ -290,10 +291,6 @@ fn pending_acquire_point(data: &SurfaceData) -> Option<DrmSyncPoint> {
         BufferAssignment::NewBuffer(buffer) if get_dmabuf(buffer).is_ok() => Some(point),
         _ => None,
     }
-}
-
-fn monotonic_now() -> Duration {
-    Clock::<Monotonic>::new().now().into()
 }
 
 impl State {

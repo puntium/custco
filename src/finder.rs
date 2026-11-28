@@ -20,22 +20,15 @@
 use std::time::Instant;
 
 use smithay::{
-    backend::{
-        allocator::Fourcc,
-        renderer::{
-            element::{
-                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                solid::SolidColorRenderElement,
-                Id, Kind,
-            },
-            gles::GlesRenderer,
-            Color32F,
-        },
+    backend::renderer::{
+        element::{memory::MemoryRenderBuffer, solid::SolidColorRenderElement, Id, Kind},
+        gles::GlesRenderer,
+        Color32F,
     },
     desktop::Window,
     input::keyboard::{keysyms, Keysym, ModifiersState},
     output::Output,
-    utils::{IsAlive, Logical, Physical, Point, Rectangle, Size, Transform},
+    utils::{IsAlive, Logical, Physical, Point, Rectangle, Size},
 };
 
 use cosmic_text::Weight;
@@ -43,14 +36,15 @@ use cosmic_text::Weight;
 use crate::{
     backend::Element,
     badges,
-    bar::{baseline, slab},
-    layout_switcher::{
-        border, card_size, paint_card, solid, window_elements, CardLook, Mini, CARD_PAD, PAPER,
-    },
+    bar::slab,
+    geometry::{border_rects, grown},
+    layout_switcher::{card_size, paint_card, solid, window_elements, CardLook, Mini, CARD_PAD},
     layouts::LayoutId,
     state::State,
-    switcher::{self, forget_icons_past, Icons, WindowIcon, ICONS_KEPT},
-    titlebar::{self, app_color, Canvas, TitlebarPainter, INK, OUTLINE, TITLE_TRACKING},
+    switcher::{self, forget_spare_icons, Icons, WindowIcon},
+    titlebar::{
+        self, app_color, baseline, Canvas, TitlebarPainter, INK, OUTLINE, PAPER, TITLE_TRACKING,
+    },
     toplevel_icon,
 };
 
@@ -759,7 +753,7 @@ impl FinderPainter {
 
         self.cards
             .retain(|(id, ..)| view.cards.iter().any(|card| card.id == *id));
-        forget_icons_past(&mut self.icons, ICONS_KEPT);
+        forget_spare_icons(&mut self.icons);
         for card in &view.cards {
             let window = &card.window;
             let (_, app_id) = titlebar::toplevel_names(window);
@@ -804,11 +798,8 @@ impl FinderPainter {
             let corner: Point<i32, Physical> = card.at.to_physical_precise_round(scale);
             if card.chosen {
                 let out = FRAME_GAP + FRAME;
-                let around = Rectangle::new(
-                    card.at.to_i32_round() - Point::from((out, out)),
-                    grid.card + Size::from((2 * out, 2 * out)),
-                );
-                let sides = border(around, FRAME).into_iter().zip(&self.frame);
+                let around = grown(Rectangle::new(card.at.to_i32_round(), grid.card), out);
+                let sides = border_rects(around, FRAME).into_iter().zip(&self.frame);
                 // In front of every card, so that one gliding by doesn't cut through it.
                 let sides: Vec<Element> = sides
                     .map(|(side, id)| solid(id, physical(side), PAPER))
@@ -832,15 +823,7 @@ fn push_buffer(
     corner: Point<f64, Physical>,
     alpha: f32,
 ) {
-    match MemoryRenderBufferRenderElement::from_buffer(
-        renderer,
-        corner,
-        buffer,
-        Some(alpha),
-        None,
-        None,
-        Kind::Unspecified,
-    ) {
+    match titlebar::buffer_element_at(renderer, buffer, corner, Some(alpha)) {
         Ok(element) => elements.push(element.into()),
         Err(error) => tracing::error!(?error, "failed to draw part of the window finder"),
     }
@@ -855,7 +838,7 @@ fn paint_query(text: &mut TitlebarPainter, look: &QueryLook) -> MemoryRenderBuff
     let line = OUTLINE * scale;
     let pad = (QUERY_PAD * scale) as f32;
     let mut canvas = Canvas::new(width, height, INK);
-    slab(&mut canvas, 0, 0, width, height, line, INK, PAPER);
+    slab(&mut canvas, 0, 0, width, height, line, PAPER);
     let y = baseline(0, height, QUERY_SIZE, s);
     let mut shape =
         |words: &str| text.shape(words, Weight::EXTRA_BOLD, QUERY_SIZE * s, TITLE_TRACKING);
@@ -869,9 +852,8 @@ fn paint_query(text: &mut TitlebarPainter, look: &QueryLook) -> MemoryRenderBuff
     let count_left = width as f32 - pad - count.width();
     let room = count_left - 2.0 * pad;
 
-    let ellipsis = shape("…");
     if look.query.is_empty() {
-        let hint = shape("TYPE TO FIND A WINDOW").fit(room, &ellipsis);
+        let hint = text.shape_to_fit("TYPE TO FIND A WINDOW", QUERY_SIZE * s, room);
         text.draw_text(&mut canvas, &hint, pad, y, HINT_TEXT);
     } else {
         // A space at the end is typed like any letter, so the block has to move for it.
@@ -901,14 +883,7 @@ fn paint_query(text: &mut TitlebarPainter, look: &QueryLook) -> MemoryRenderBuff
     }
     text.draw_text(&mut canvas, &count, count_left, y, HINT_TEXT);
 
-    MemoryRenderBuffer::from_slice(
-        &canvas.into_argb(),
-        Fourcc::Argb8888,
-        (width, height),
-        scale,
-        Transform::Normal,
-        None,
-    )
+    canvas.into_buffer(scale)
 }
 
 #[cfg(test)]

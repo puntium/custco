@@ -7,6 +7,7 @@ use smithay::{
     wayland::shell::xdg::ToplevelSurface,
 };
 
+use crate::handlers::send_pending;
 use crate::{fullscreen, state::State, titlebar};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,28 +157,24 @@ impl Kept {
 }
 
 fn snap_of(window: &Window) -> &WindowSnap {
-    window.user_data().insert_if_missing(WindowSnap::default);
-    window
-        .user_data()
-        .get::<WindowSnap>()
-        .expect("just inserted")
+    window.user_data().get_or_insert(WindowSnap::default)
 }
 
 impl State {
     /// Steps the focused window through the snap slots.
     pub fn snap_focused_window(&mut self, direction: Direction) {
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         if pointer.is_grabbed() {
             return;
         }
-        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        let keyboard = self.keyboard();
         let Some(window) = keyboard
             .current_focus()
             .and_then(|surface| self.window_for_surface(&surface))
         else {
             return;
         };
-        let Some(location) = self.space.element_location(&window) else {
+        let Some(here) = self.space.element_geometry(&window) else {
             return;
         };
         if fullscreen::is_fullscreen(&window) {
@@ -196,14 +193,13 @@ impl State {
         if next == place {
             return;
         }
-        let here = Rectangle::new(location, window.geometry().size);
         self.glide(&window, |state| state.move_to_place(&window, here, next));
     }
 
     /// Maximizes `window`, or puts it back where it was if it already is, gliding it there.
     /// A window that hasn't been shown yet, asking to start out maximized, just starts out so.
     pub fn toggle_maximize(&mut self, window: &Window) {
-        let Some(location) = self.space.element_location(window) else {
+        let Some(here) = self.space.element_geometry(window) else {
             return;
         };
         let next = if is_maximized(window) {
@@ -211,7 +207,6 @@ impl State {
         } else {
             Some(Place::Maximized)
         };
-        let here = Rectangle::new(location, window.geometry().size);
         // Going back to a size the client never had, because it started out maximized, leaves
         // the size to the client, which doesn't glide.
         self.glide(window, |state| state.move_to_place(window, here, next));
@@ -259,8 +254,10 @@ impl State {
         let titlebar = titlebar::height(window);
         let margin = self.config.window_margin;
         match place {
-            Some(Place::Slot(slot)) => surface_area(slot.frame(area, margin), titlebar),
-            Some(Place::Maximized) => surface_area(maximized_frame(area, margin), titlebar),
+            Some(Place::Slot(slot)) => titlebar::contents_of(slot.frame(area, margin), titlebar),
+            Some(Place::Maximized) => {
+                titlebar::contents_of(maximized_frame(area, margin), titlebar)
+            }
             // The screen may have less room now than when the window was last there.
             None => self.fitted_geometry(window, unsnapped, area),
         }
@@ -341,10 +338,9 @@ impl State {
             let Some(place) = snap_of(window).borrow().map(|snapped| snapped.place) else {
                 continue;
             };
-            let Some(location) = self.space.element_location(window) else {
+            let Some(here) = self.space.element_geometry(window) else {
                 continue;
             };
-            let here = Rectangle::new(location, window.geometry().size);
             self.move_to_place(window, here, Some(place));
         }
         // Placing a window raises it, so this puts the stack back the way it was.
@@ -412,12 +408,7 @@ fn ask_for(
             state.states.unset(xdg_toplevel::State::Maximized);
         }
     });
-    // Before its first configure, a client gets all this in that.
-    if toplevel.is_initial_configure_sent() {
-        toplevel.send_pending_configure()
-    } else {
-        None
-    }
+    send_pending(toplevel)
 }
 
 /// Whether `window` is snapped anywhere, maximized included.
@@ -445,14 +436,6 @@ fn maximized_frame(area: Rectangle<i32, Logical>, margin: i32) -> Rectangle<i32,
     Rectangle::new(
         (area.loc.x + margin, area.loc.y + margin).into(),
         (area.size.w - 2 * margin, area.size.h - 2 * margin).into(),
-    )
-}
-
-/// The part of `frame` below a title bar `titlebar` high, which is what a client sizes.
-fn surface_area(frame: Rectangle<i32, Logical>, titlebar: i32) -> Rectangle<i32, Logical> {
-    Rectangle::new(
-        (frame.loc.x, frame.loc.y + titlebar).into(),
-        (frame.size.w.max(1), (frame.size.h - titlebar).max(1)).into(),
     )
 }
 
@@ -601,7 +584,7 @@ mod tests {
     #[test]
     fn the_title_bar_comes_out_of_the_frame() {
         let frame = Rectangle::new((10, 50).into(), (485, 640).into());
-        let surface = surface_area(frame, TITLEBAR_HEIGHT);
+        let surface = titlebar::contents_of(frame, TITLEBAR_HEIGHT);
         assert_eq!(surface.loc, (10, 50 + TITLEBAR_HEIGHT).into());
         assert_eq!(surface.size, (485, 640 - TITLEBAR_HEIGHT).into());
     }

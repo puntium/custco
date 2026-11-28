@@ -43,13 +43,7 @@ struct Placement {
 type WindowPlacement = RefCell<Option<Placement>>;
 
 fn placement_of(window: &Window) -> &WindowPlacement {
-    window
-        .user_data()
-        .insert_if_missing(WindowPlacement::default);
-    window
-        .user_data()
-        .get::<WindowPlacement>()
-        .expect("just inserted")
+    window.user_data().get_or_insert(WindowPlacement::default)
 }
 
 /// Whether `window` is still being laid out against where a move put it.

@@ -12,8 +12,7 @@
 use smithay::{
     desktop::Window,
     reexports::wayland_server::{
-        protocol::wl_data_source::WlDataSource, Client, DataInit, Dispatch, DisplayHandle,
-        GlobalDispatch, New, Resource,
+        protocol::wl_data_source::WlDataSource, Client, DataInit, Dispatch, DisplayHandle, Resource,
     },
     utils::{Logical, Point, SERIAL_COUNTER},
 };
@@ -25,7 +24,7 @@ use wayland_protocols::xdg::{
     },
 };
 
-use crate::state::State;
+use crate::{globals::plain_global, state::State};
 
 pub fn init(dh: &DisplayHandle) {
     dh.create_global::<State, XdgToplevelDragManagerV1, ()>(1, ());
@@ -51,7 +50,7 @@ impl State {
     pub fn toplevel_drag_started(&mut self, source: Option<WlDataSource>) {
         self.toplevel_drags.source = source;
         if let Some((window, _)) = self.dragged_window() {
-            self.raise_window(&window, true);
+            self.raise_window(&window);
         }
         self.follow_toplevel_drag(self.pointer_location());
     }
@@ -114,18 +113,7 @@ impl State {
     }
 }
 
-impl GlobalDispatch<XdgToplevelDragManagerV1, ()> for State {
-    fn bind(
-        _state: &mut Self,
-        _handle: &DisplayHandle,
-        _client: &Client,
-        resource: New<XdgToplevelDragManagerV1>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        data_init.init(resource, ());
-    }
-}
+plain_global!(XdgToplevelDragManagerV1);
 
 impl Dispatch<XdgToplevelDragManagerV1, ()> for State {
     fn request(
@@ -181,7 +169,7 @@ impl Dispatch<XdgToplevelDragV1, ()> for State {
                     drag.attached = Some((toplevel, (x_offset, y_offset).into()));
                 }
                 if let Some((window, _)) = state.dragged_window() {
-                    state.raise_window(&window, true);
+                    state.raise_window(&window);
                 }
                 state.follow_toplevel_drag(state.pointer_location());
             }

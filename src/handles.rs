@@ -13,6 +13,7 @@ use smithay::{
 
 use crate::{
     fullscreen,
+    geometry::grown,
     layers::{is_above_windows, Under},
     resize::{touches_bottom, touches_left, touches_right, touches_top},
     state::{State, WindowPart},
@@ -130,10 +131,7 @@ fn drawn_rects(
     growth: f32,
 ) -> [Rectangle<i32, Logical>; 2] {
     let thickness = (THICKNESS as f32 * growth.clamp(0.0, 1.0)).round() as i32;
-    let reach = Rectangle::new(
-        frame.loc - Point::from((thickness, thickness)),
-        (frame.size.w + 2 * thickness, frame.size.h + 2 * thickness).into(),
-    );
+    let reach = grown(frame, thickness);
     target_rects(frame, edge).map(|rect| rect.intersection(reach).unwrap_or_default())
 }
 
@@ -239,11 +237,7 @@ impl Default for Handle {
 type WindowHandles = RefCell<[Handle; TARGETS.len()]>;
 
 fn handles_of(window: &Window) -> &WindowHandles {
-    window.user_data().insert_if_missing(WindowHandles::default);
-    window
-        .user_data()
-        .get::<WindowHandles>()
-        .expect("just inserted")
+    window.user_data().get_or_insert(WindowHandles::default)
 }
 
 impl State {
@@ -294,7 +288,7 @@ impl State {
         }
 
         // A button held on a client or a window being moved has nothing to do with resizing.
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         if pointer.is_grabbed() {
             return None;
         }

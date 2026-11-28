@@ -15,8 +15,6 @@ use std::{
     time::Duration,
 };
 
-use smithay::utils::{Clock, Monotonic};
-
 use crate::{
     backend::pacing::Landing,
     socket::{self, Request},
@@ -133,11 +131,6 @@ impl FrameLog {
 /// waited for: custco has frames to draw.
 fn deliver(watcher: &mut UnixStream, line: &str) -> bool {
     matches!(watcher.write(line.as_bytes()), Ok(sent) if sent == line.len())
-}
-
-/// The time now, on the clock records use.
-pub fn now() -> Duration {
-    Clock::<Monotonic>::new().now().into()
 }
 
 /// The line a program is sent first, saying what it's watching.

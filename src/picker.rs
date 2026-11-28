@@ -57,14 +57,12 @@ impl<T> Picker<T> {
 
 impl State {
     /// Brings up a list with a line for each of `entries`, in their order, under `prompt`.
-    /// With `sorted`, fuzzel puts the lines that match what's typed best first, and without,
-    /// it leaves the ones that match in the order they were given. What's picked comes back
+    /// fuzzel puts the lines that match what's typed best first. What's picked comes back
     /// through `sender`, for `Picker::take`.
     pub fn open_picker<T>(
         &self,
         picker: &mut Picker<T>,
         prompt: &str,
-        sorted: bool,
         entries: Vec<(T, String)>,
         sender: &Sender<Picked>,
     ) {
@@ -79,9 +77,6 @@ impl State {
         let mut command = Command::new("fuzzel");
         // `--index` has it print where the pick came in the list, rather than its text.
         command.args(["--dmenu", "--index", "--prompt", prompt]);
-        if !sorted {
-            command.arg("--no-sort");
-        }
         self.as_client(&mut command);
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child = match command.spawn() {

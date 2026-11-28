@@ -147,7 +147,7 @@ impl State {
     /// any window with Win held, or else one whose title bar is under the pointer. None while
     /// a drag has the pointer.
     fn holdable_under_pointer(&self) -> Option<(Window, Hold)> {
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         if pointer.is_grabbed() {
             return None;
         }

@@ -13,14 +13,13 @@ use std::sync::Mutex;
 use smithay::{
     desktop::Window,
     reexports::wayland_server::{
-        protocol::wl_surface::WlSurface, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch,
-        New, Resource, Weak,
+        protocol::wl_surface::WlSurface, Client, DataInit, Dispatch, DisplayHandle, Resource, Weak,
     },
     wayland::compositor::with_states,
 };
 
 use self::protocol::custco_layouts_v1::{self, CustcoLayoutsV1};
-use crate::{layouts::LayoutId, state::State};
+use crate::{globals::plain_global, layouts::LayoutId, state::State};
 
 #[allow(
     clippy::all,
@@ -51,18 +50,7 @@ struct Ask {
     sibling: Option<Weak<WlSurface>>,
 }
 
-impl GlobalDispatch<CustcoLayoutsV1, ()> for State {
-    fn bind(
-        _state: &mut Self,
-        _handle: &DisplayHandle,
-        _client: &Client,
-        resource: New<CustcoLayoutsV1>,
-        _global_data: &(),
-        data_init: &mut DataInit<'_, Self>,
-    ) {
-        data_init.init(resource, ());
-    }
-}
+plain_global!(CustcoLayoutsV1);
 
 impl Dispatch<CustcoLayoutsV1, ()> for State {
     fn request(
@@ -80,11 +68,10 @@ impl Dispatch<CustcoLayoutsV1, ()> for State {
                     sibling: sibling.as_ref().map(Resource::downgrade),
                 };
                 with_states(&surface, |states| {
-                    states
+                    let kept = states
                         .data_map
-                        .insert_if_missing_threadsafe(Mutex::<Option<Ask>>::default);
-                    let kept = states.data_map.get::<Mutex<Option<Ask>>>();
-                    *kept.expect("just inserted").lock().unwrap() = Some(ask);
+                        .get_or_insert_threadsafe(Mutex::<Option<Ask>>::default);
+                    *kept.lock().unwrap() = Some(ask);
                 });
             }
             custco_layouts_v1::Request::Destroy => {}

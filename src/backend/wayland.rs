@@ -75,11 +75,11 @@ use wayland_protocols::{
     },
 };
 
-use super::{scene_elements, take_presentation_feedback, Backend, BACKGROUND};
+use super::{monotonic_now, scene_elements, take_presentation_feedback, Backend, BACKGROUND};
 use crate::{
     capture,
     config::Config,
-    frame_log::{self, Draw, Record, Screen},
+    frame_log::{Draw, Record, Screen},
     state::State,
 };
 
@@ -211,10 +211,7 @@ impl Nested {
         self.output.set_preferred(mode);
         layer_map_for_output(&self.output).arrange();
     }
-}
 
-/// The nested backend, out of `state`.
-impl Nested {
     /// The window, as a program that starts watching frames is told about it.
     pub fn watched_screens(&self) -> Vec<Screen> {
         vec![Screen {
@@ -225,6 +222,7 @@ impl Nested {
     }
 }
 
+/// The nested backend, out of `state`.
 fn nested(state: &mut State) -> &mut Nested {
     match &mut state.backend {
         Backend::Nested(nested) => nested,
@@ -497,16 +495,12 @@ fn redraw(state: &mut State) {
     // The host doesn't say when a frame will reach its screen. The one after the last is as
     // good a guess as any.
     let output = nested(state).output.clone();
-    let started = Duration::from(Clock::<Monotonic>::new().now());
+    let started = monotonic_now();
     let shown_at = started + FRAME;
     state.release_commits_timed_for(&output, shown_at);
     state.before_frame();
     let cursor = state.cursor_image();
-    let pointer = state
-        .seat
-        .get_pointer()
-        .expect("seat has a pointer")
-        .current_location();
+    let pointer = state.pointer().current_location();
     // Only captures that show the cursor on a window need to know.
     let pointed_window = state
         .capture
@@ -612,17 +606,18 @@ fn redraw(state: &mut State) {
         Record::Draw(Draw {
             screen: output.name(),
             started,
-            took: frame_log::now().saturating_sub(started),
+            took: monotonic_now().saturating_sub(started),
             queued: true,
             plan: None,
         })
     });
 }
 
-/// Picks up a change of scale.
+/// Picks up a change of size or scale.
 fn rescale(state: &mut State) {
     state.remember_window_places();
     nested(state).update_output();
+    // Windows have a different amount of room now.
     state.arrange_outputs();
     if !nested(state).frame_pending {
         redraw(state);
@@ -687,14 +682,10 @@ impl Dispatch<XdgSurface, ()> for State {
         if let Some(size) = resized {
             nested.size = size;
         }
-        if first || resized.is_some() {
-            state.remember_window_places();
-            self::nested(state).update_output();
-            // Windows have a different amount of room now.
-            state.arrange_outputs();
-        }
         // Once frames are going, the next one picks the new size up.
-        if !self::nested(state).frame_pending {
+        if first || resized.is_some() {
+            rescale(state);
+        } else if !self::nested(state).frame_pending {
             redraw(state);
         }
     }

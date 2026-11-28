@@ -16,6 +16,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Use Nix facilities for dev dependencies and the toolchain.
 - Agents and the user test within a nested Wayland session, because the compositor will need restarting a lot in the early days.
 - There is a QEMU-based test VM the user can play with, for trying custco as the root compositor. It runs Quickshell with a sample configuration on startup, and resizing its window resizes custco's screen to match.
+- In a maintainability pass, dead code goes, and a repeated pattern gets an abstraction pulled out of it when there are 3 or more instances of it.
 - The user wants to be able to iterate on custco without restarting a running session all the time, without sacrificing performance. The point is to run with tweakable behaviour on their main desktop, so whatever makes behaviour swappable has to work in the real daily session, not only nested or in the VM. They've asked for architectural options for this, and haven't picked one.
 
 ### Rendering
@@ -570,3 +571,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - Asked for the pacing changes and the frame profiling mode to be committed and pushed.
 - After the `viber` session froze with a dead mouse and keyboard, which turned out to be custco deadlocking as a popup's grab ended, asked for the fix, and for a watchdog thread to make such a hang easier to debug next time, one that doesn't mess up when the system goes to sleep.
+- Asked for a pass on code maintainability, with a group of subagents looking for cleanups: dead code, and abstractions pulled out for repeated patterns where there are 3 or more instances of a pattern.

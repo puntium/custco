@@ -47,7 +47,6 @@ impl ConfigNotice {
     pub fn text(&self) -> String {
         let more = match self.more {
             0 => String::new(),
-            1 => "  (+1 more in the log)".to_owned(),
             n => format!("  (+{n} more in the log)"),
         };
         format!("CONFIG NOT APPLIED  ·  {}{more}", self.first)

@@ -46,8 +46,7 @@ impl State {
         &self,
         event: &impl TabletToolEvent<I>,
     ) -> Option<Point<f64, Logical>> {
-        let output = self.output_at(self.pointer_location())?;
-        let geometry = self.space.output_geometry(output)?;
+        let geometry = self.output_geometry_at(self.pointer_location())?;
         Some(event.position_transformed(geometry.size) + geometry.loc.to_f64())
     }
 

@@ -30,10 +30,7 @@ use smithay::{
         egl::EGLDevice,
         renderer::{
             damage::OutputDamageTracker,
-            element::{
-                solid::SolidColorRenderElement, surface::WaylandSurfaceRenderElement,
-                AsRenderElements, Element as _, Id, Kind,
-            },
+            element::{solid::SolidColorRenderElement, Element as _, Id, Kind},
             gles::{GlesRenderer, GlesTexture},
             Bind, Color32F, ExportMem, Frame, Offscreen, Renderer,
         },
@@ -46,9 +43,7 @@ use smithay::{
         protocol::{wl_buffer::WlBuffer, wl_shm},
         DisplayHandle, Resource,
     },
-    utils::{
-        Buffer, Clock, IsAlive, Logical, Monotonic, Physical, Point, Rectangle, Size, Transform,
-    },
+    utils::{Buffer, IsAlive, Logical, Physical, Point, Rectangle, Size, Transform},
     wayland::{
         dmabuf::get_dmabuf,
         shm::{with_buffer_contents, with_buffer_contents_mut},
@@ -64,8 +59,11 @@ use wayland_protocols_wlr::screencopy::v1::server::{
 };
 
 use crate::{
+    backend::monotonic_now,
+    backend::window_surfaces,
     backend::{Element, BACKGROUND},
     cursor::Cursor,
+    geometry::{border_rects, grown},
     titlebar, transition,
 };
 
@@ -134,7 +132,7 @@ impl Target {
     fn buffer_size(&self, space: &Space<Window>) -> Option<Size<i32, Physical>> {
         match self {
             Self::Output(output) => output_buffer_size(output),
-            Self::Window(window) => window_buffer_size(space, window).map(|(size, _)| size),
+            Self::Window(window) => window_buffer_size(space, window),
         }
     }
 }
@@ -148,11 +146,10 @@ struct Captured {
 }
 
 fn captured(window: &Window) -> &Captured {
-    window.user_data().insert_if_missing(|| Captured {
+    window.user_data().get_or_insert(|| Captured {
         last_copied: Cell::new(None),
         border: [Id::new(), Id::new(), Id::new(), Id::new()],
-    });
-    window.user_data().get::<Captured>().expect("just inserted")
+    })
 }
 
 /// A copy a client asked for that hasn't happened yet.
@@ -345,15 +342,36 @@ impl Pointer<'_> {
         area: Rectangle<i32, Logical>,
         scale: f64,
     ) -> CursorShot {
-        CursorShot::new(
-            self.cursor,
-            renderer,
-            self.status,
-            self.location,
-            area,
-            scale,
-            self.time,
-        )
+        let (status, time) = (self.status, self.time);
+        let Some(hotspot) = self.cursor.hotspot(status, scale, time) else {
+            return CursorShot::default();
+        };
+        let elements = self.cursor.elements(renderer, status, hotspot, scale, time);
+        let extent = elements
+            .iter()
+            .map(|element| element.geometry(scale.into()))
+            .reduce(|a, b| a.merge(b));
+        let image = extent.map(|extent| CursorImage {
+            elements,
+            size: Size::from((
+                (extent.loc.x + extent.size.w).max(1),
+                (extent.loc.y + extent.size.h).max(1),
+            )),
+            hotspot: hotspot.to_physical(scale).to_i32_round(),
+        });
+
+        let on_target = area.to_f64().contains(self.location);
+        let relative = self.location - area.loc.to_f64();
+        CursorShot {
+            at_pointer: if on_target {
+                self.cursor
+                    .elements(renderer, status, relative, scale, time)
+            } else {
+                Vec::new()
+            },
+            position: on_target.then(|| relative.to_physical(scale).to_i32_round()),
+            image,
+        }
     }
 }
 
@@ -375,47 +393,6 @@ struct CursorImage {
 }
 
 impl CursorShot {
-    /// `pointer` is in global logical coordinates, and `area` is the target's place among
-    /// them.
-    fn new(
-        cursor: &mut Cursor,
-        renderer: &mut GlesRenderer,
-        status: &CursorImageStatus,
-        pointer: Point<f64, Logical>,
-        area: Rectangle<i32, Logical>,
-        scale: f64,
-        time: Duration,
-    ) -> Self {
-        let Some(hotspot) = cursor.hotspot(status, scale, time) else {
-            return Self::default();
-        };
-        let elements = cursor.elements(renderer, status, hotspot, scale, time);
-        let extent = elements
-            .iter()
-            .map(|element| element.geometry(scale.into()))
-            .reduce(|a, b| a.merge(b));
-        let image = extent.map(|extent| CursorImage {
-            elements,
-            size: Size::from((
-                (extent.loc.x + extent.size.w).max(1),
-                (extent.loc.y + extent.size.h).max(1),
-            )),
-            hotspot: hotspot.to_physical(scale).to_i32_round(),
-        });
-
-        let on_target = area.to_f64().contains(pointer);
-        let relative = pointer - area.loc.to_f64();
-        Self {
-            at_pointer: if on_target {
-                cursor.elements(renderer, status, relative, scale, time)
-            } else {
-                Vec::new()
-            },
-            position: on_target.then(|| relative.to_physical(scale).to_i32_round()),
-            image,
-        }
-    }
-
     /// The same cursor, but not on the target.
     fn elsewhere(self) -> Self {
         Self {
@@ -584,7 +561,7 @@ impl Capture {
             if session.target.is_gone(space) {
                 session.session.stopped();
                 stopped.push(session.session.id());
-            } else if session.kind != ext::Kind::Cursor {
+            } else if session.content != Content::Cursor {
                 if let Some(size) = session.target.buffer_size(space) {
                     if size != session.size {
                         session.size = size;
@@ -638,7 +615,7 @@ impl Capture {
             if home_output(space, &window).as_ref() != Some(output) {
                 continue;
             }
-            let Some((area, (size, _))) = space
+            let Some((area, size)) = space
                 .element_geometry(&window)
                 .zip(window_buffer_size(space, &window))
             else {
@@ -647,15 +624,8 @@ impl Capture {
             // The window's surfaces and menus, with the corner of its contents at the buffer's.
             let corner: Point<i32, Physical> =
                 window.geometry().loc.to_physical_precise_round(scale);
-            let surfaces = AsRenderElements::<GlesRenderer>::render_elements::<
-                WaylandSurfaceRenderElement<GlesRenderer>,
-            >(
-                &window,
-                renderer,
-                Point::default() - corner,
-                scale.into(),
-                1.0,
-            );
+            let surfaces =
+                window_surfaces(renderer, &window, Point::default() - corner, scale, 1.0);
             let scene: Vec<Element> = surfaces.into_iter().map(Element::from).collect();
 
             let target = Target::Window(window.clone());
@@ -702,7 +672,7 @@ impl Capture {
 
     /// Serves the captures waiting on the shot's target, and returns whether any was copied.
     fn serve_shot(&mut self, renderer: &mut GlesRenderer, shot: &Shot<'_>) -> bool {
-        let time = Duration::from(Clock::<Monotonic>::new().now());
+        let time = monotonic_now();
         if let Some(image) = &shot.cursor.image {
             self.cursor_size = Some(image.size);
         }
@@ -883,7 +853,7 @@ impl Capture {
         for session in self
             .sessions
             .iter_mut()
-            .filter(|session| session.kind == ext::Kind::Cursor && session.target == *target)
+            .filter(|session| session.content == Content::Cursor && session.target == *target)
         {
             if session.size != image.size {
                 session.size = image.size;
@@ -902,8 +872,8 @@ enum Outcome {
     Failed(FailureReason),
 }
 
-/// The size of `output` the way round the screen is.
-fn output_size(output: &Output) -> Option<Size<i32, Physical>> {
+/// The size of `output` in pixels, the way round the screen is.
+pub(crate) fn output_size(output: &Output) -> Option<Size<i32, Physical>> {
     let mode = output.current_mode()?;
     Some(output.current_transform().transform_size(mode.size))
 }
@@ -972,17 +942,14 @@ fn most_covered<T>(
         .map(|(item, _)| item)
 }
 
-/// The size of a buffer that holds all of `window`'s contents, and the scale they're drawn at
-/// in it, which is the scale of the output the window is on. A window that isn't on any, like
-/// a minimized one, goes by the first output until it's back on one.
-fn window_buffer_size(
-    space: &Space<Window>,
-    window: &Window,
-) -> Option<(Size<i32, Physical>, f64)> {
+/// The size of a buffer that holds all of `window`'s contents, at the scale of the output the
+/// window is on. A window that isn't on any, like a minimized one, goes by the first output
+/// until it's back on one.
+fn window_buffer_size(space: &Space<Window>, window: &Window) -> Option<Size<i32, Physical>> {
     let output = home_output(space, window).or_else(|| space.outputs().next().cloned())?;
     let scale = output.current_scale().fractional_scale();
     let size: Size<i32, Physical> = window.geometry().size.to_physical_precise_round(scale);
-    (size.w > 0 && size.h > 0).then_some((size, scale))
+    (size.w > 0 && size.h > 0).then_some(size)
 }
 
 /// `window`'s area on screen right now, title bar included, in global logical coordinates.
@@ -996,11 +963,7 @@ fn shown_frame(
         Some(passing) => passing.to_i32_round(),
         None => space.element_geometry(window)?,
     };
-    let bar = titlebar::height(window);
-    Some(Rectangle::new(
-        contents.loc - Point::from((0, bar)),
-        (contents.size.w, contents.size.h + bar).into(),
-    ))
+    Some(titlebar::framed(window, contents))
 }
 
 /// The area a window's border goes round the inside of: `width` further out than the window's
@@ -1013,30 +976,9 @@ fn window_border_area(
     screen: Size<i32, Physical>,
 ) -> Option<Rectangle<i32, Physical>> {
     let frame: Rectangle<i32, Physical> = frame.to_physical_precise_round(scale);
-    let around = Rectangle::new(
-        frame.loc - Point::from((width, width)),
-        frame.size + Size::from((2 * width, 2 * width)),
-    );
-    around
+    grown(frame, width)
         .intersection(Rectangle::from_size(screen))
         .filter(|area| !area.is_empty())
-}
-
-/// The four sides of a border `width` thick round the inside of `area`.
-pub(crate) fn border_rects(
-    area: Rectangle<i32, Physical>,
-    width: i32,
-) -> [Rectangle<i32, Physical>; 4] {
-    let Rectangle { loc, size } = area;
-    let side_height = (size.h - 2 * width).max(0);
-    let at =
-        |x: i32, y: i32, w: i32, h: i32| Rectangle::new(loc + Point::from((x, y)), (w, h).into());
-    [
-        at(0, 0, size.w, width),
-        at(0, size.h - width, size.w, width),
-        at(0, width, width, side_height),
-        at(size.w - width, width, width, side_height),
-    ]
 }
 
 /// Copies `region` of `texture` into the client's buffer.
@@ -1156,20 +1098,6 @@ mod tests {
             clip_damage(&damage, region),
             vec![Rectangle::new((150, 50).into(), (50, 20).into())]
         );
-    }
-
-    #[test]
-    fn the_border_covers_each_edge_once() {
-        let around = Rectangle::new((20, 10).into(), (100, 50).into());
-        let rects = border_rects(around, 3);
-        let area: i32 = rects.iter().map(|rect| rect.size.w * rect.size.h).sum();
-        assert_eq!(area, 100 * 50 - 94 * 44);
-        for (i, a) in rects.iter().enumerate() {
-            assert!(around.contains_rect(*a), "{a:?} is outside {around:?}");
-            for b in &rects[i + 1..] {
-                assert!(!a.overlaps(*b), "{a:?} overlaps {b:?}");
-            }
-        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     process::{Command, Stdio},
     sync::{atomic::AtomicBool, Arc, OnceLock},
 };
@@ -11,7 +11,8 @@ use smithay::{
     },
     desktop::{layer_map_for_output, PopupManager, Space, Window, WindowSurfaceType},
     input::{
-        pointer::{CursorIcon, CursorImageStatus, MotionEvent},
+        keyboard::KeyboardHandle,
+        pointer::{CursorIcon, CursorImageStatus, MotionEvent, PointerHandle},
         Seat, SeatState,
     },
     output::Output,
@@ -76,7 +77,10 @@ use crate::{
     config::{Config, Xkb},
     drag_icon::DragIcon,
     fade::FadeProgram,
-    fullscreen, handles,
+    fullscreen,
+    geometry::overlap_area,
+    handlers::send_pending,
+    handles,
     input::TitlebarPress,
     layers::Under,
     layouts::Layouts,
@@ -257,46 +261,14 @@ impl State {
         }
         // Followed even while the config file sets the keymap, in case a new version of the
         // file leaves it to localed again.
-        let (sender, receiver) = channel::channel();
-        event_loop
-            .handle()
-            .insert_source(receiver, |event, _, state: &mut Self| {
-                if let channel::Event::Msg(xkb) = event {
-                    state.xkb_from_locale1 = Some(xkb);
-                    state.refresh_keymap();
-                }
-            })
-            .expect("the event loop takes a channel");
-        locale1::watch(sender);
-        let (sender, receiver) = channel::channel();
-        event_loop
-            .handle()
-            .insert_source(receiver, |event, _, state: &mut Self| {
-                if let channel::Event::Msg(()) = event {
-                    state.queue_redraw();
-                }
-            })
-            .expect("the event loop takes a channel");
-        badges::watch(sender);
-        let (screenshots_taken, receiver) = channel::channel();
-        event_loop
-            .handle()
-            .insert_source(receiver, |event, _, state: &mut Self| {
-                if let channel::Event::Msg(taken) = event {
-                    state.screenshot_taken(taken);
-                }
-            })
-            .expect("the event loop takes a channel");
+        locale1::watch(channel_into(event_loop, |state, xkb| {
+            state.xkb_from_locale1 = Some(xkb);
+            state.refresh_keymap();
+        }));
+        badges::watch(channel_into(event_loop, |state, ()| state.queue_redraw()));
+        let screenshots_taken = channel_into(event_loop, Self::screenshot_taken);
         seat.add_pointer();
-        let (summon_sender, receiver) = channel::channel();
-        event_loop
-            .handle()
-            .insert_source(receiver, |event, _, state: &mut Self| {
-                if let channel::Event::Msg(picked) = event {
-                    state.summon_picked(picked);
-                }
-            })
-            .expect("the event loop takes a channel");
+        let summon_sender = channel_into(event_loop, Self::summon_picked);
 
         let (dmabuf_state, dmabuf_global) = init_dmabuf(&dh, backend.renderer());
         let fade = FadeProgram::compile(backend.renderer()).expect("the fade shader compiles");
@@ -456,7 +428,7 @@ impl State {
         if wanted == self.keymap {
             return;
         }
-        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        let keyboard = self.keyboard();
         match keyboard.set_xkb_config(self, wanted.to_xkb_config()) {
             Ok(()) => {
                 tracing::info!(xkb = ?wanted, "switched the keymap");
@@ -498,12 +470,9 @@ impl State {
 
     /// A window's area on screen, title bar included.
     pub fn window_frame(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
-        let location = self.space.element_location(window)?;
-        let size = window.geometry().size;
-        let titlebar = titlebar::height(window);
-        Some(Rectangle::new(
-            location - Point::from((0, titlebar)),
-            (size.w, size.h + titlebar).into(),
+        Some(titlebar::framed(
+            window,
+            self.space.element_geometry(window)?,
         ))
     }
 
@@ -589,7 +558,7 @@ impl State {
 
     /// The title bar button the pointer is doing something to, if any, and what.
     pub fn title_button_look(&self) -> Option<(Window, TitleButton, ButtonLook)> {
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         let under = match self.under(pointer.current_location()) {
             Some(Under::Window(window, WindowPart::Button(button))) => Some((window, button)),
             _ => None,
@@ -631,16 +600,10 @@ impl State {
         attention::clear(window);
         let window = dialog.as_ref().unwrap_or(window);
         attention::clear(window);
-        self.raise_window(window, true);
+        self.raise_window(window);
         switcher::note_focused(window);
         let surface = window.toplevel().map(|t| t.wl_surface().clone());
         self.set_keyboard_focus(surface, serial);
-    }
-
-    /// Brings `window` to the front and focuses it, by bringing up the desktop or the layout
-    /// it lives in if it isn't on screen.
-    pub fn show_window(&mut self, window: &Window) {
-        self.reveal_window(window);
     }
 
     /// Focuses `surface`, which isn't part of a window, or nothing at all.
@@ -663,16 +626,14 @@ impl State {
 
     fn set_keyboard_focus(&mut self, surface: Option<WlSurface>, serial: Serial) {
         let surface = self.exclusive_layer_surface().or(surface);
-        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        let keyboard = self.keyboard();
         keyboard.set_focus(self, surface, serial);
         self.send_pending_configures();
     }
 
     fn send_pending_configures(&self) {
         for toplevel in self.space.elements().filter_map(Window::toplevel) {
-            if toplevel.is_initial_configure_sent() {
-                toplevel.send_pending_configure();
-            }
+            send_pending(toplevel);
         }
     }
 
@@ -684,9 +645,18 @@ impl State {
         self.usable_area_at(self.pointer_location()).loc + offset
     }
 
+    /// The seat's pointer, which it always has.
+    pub fn pointer(&self) -> PointerHandle<Self> {
+        self.seat.get_pointer().expect("seat has a pointer")
+    }
+
+    /// The seat's keyboard, which it always has.
+    pub fn keyboard(&self) -> KeyboardHandle<Self> {
+        self.seat.get_keyboard().expect("seat has a keyboard")
+    }
+
     pub fn pointer_location(&self) -> Point<f64, Logical> {
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
-        pointer.current_location()
+        self.pointer().current_location()
     }
 
     /// The screen a client means by its `wl_output`, if that screen is lit. A screen that has
@@ -694,6 +664,17 @@ impl State {
     /// nothing can be shown on it or captured from it.
     pub fn lit_output(&self, output: &WlOutput) -> Option<Output> {
         Output::from_resource(output).filter(|output| self.space.output_geometry(output).is_some())
+    }
+
+    /// The process `client` is, as its socket has it.
+    pub fn pid_of(&self, client: &Client) -> Option<i32> {
+        let credentials = client.get_credentials(&self.display_handle).ok()?;
+        Some(credentials.pid)
+    }
+
+    /// Where the output that `output_at` gives for `pos` is, in global logical coordinates.
+    pub fn output_geometry_at(&self, pos: Point<f64, Logical>) -> Option<Rectangle<i32, Logical>> {
+        self.space.output_geometry(self.output_at(pos)?)
     }
 
     /// The output showing `pos`, or failing that the first one.
@@ -809,7 +790,7 @@ impl State {
     pub fn move_pointer(&mut self, location: Point<f64, Logical>, time: u32) {
         self.follow_toplevel_drag(location);
         let under = self.under(location).and_then(Under::into_surface);
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         pointer.motion(
             self,
             under,
@@ -825,7 +806,7 @@ impl State {
     /// Tells whatever is under the pointer now that it is, for when things have changed under
     /// a pointer that hasn't moved. A drag keeps the pointer to itself until it's over.
     pub fn refresh_pointer_focus(&mut self) {
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         if !pointer.is_grabbed() {
             let time = self.start_time.elapsed().as_millis() as u32;
             self.move_pointer(pointer.current_location(), time);
@@ -868,7 +849,7 @@ impl State {
 
     /// Runs a program and its arguments, as the config file lists them, as one of custco's
     /// clients.
-    pub fn spawn_argv(&self, argv: &[String]) {
+    pub fn spawn_argv(&self, argv: &[impl AsRef<OsStr>]) {
         let mut command = Command::new(&argv[0]);
         command.args(&argv[1..]);
         self.spawn(command);
@@ -904,10 +885,8 @@ impl State {
         }
         press.dragging = true;
         let window = press.window.clone();
-        let geometry = self
-            .output_at(location)
-            .and_then(|output| self.space.output_geometry(output));
-        let (Some(geometry), Some(view)) = (geometry, self.bar_view()) else {
+        let (Some(geometry), Some(view)) = (self.output_geometry_at(location), self.bar_view())
+        else {
             return;
         };
         let x = location.x - f64::from(geometry.loc.x);
@@ -978,9 +957,21 @@ pub struct BarPress {
     dragging: bool,
 }
 
-fn overlap_area(a: Rectangle<i32, Logical>, b: Rectangle<i32, Logical>) -> i32 {
-    a.intersection(b)
-        .map_or(0, |overlap| overlap.size.w * overlap.size.h)
+/// A channel whose messages `receive` gets on the event loop, for other threads to send into.
+fn channel_into<T: 'static>(
+    event_loop: &EventLoop<'static, State>,
+    mut receive: impl FnMut(&mut State, T) + 'static,
+) -> channel::Sender<T> {
+    let (sender, receiver) = channel::channel();
+    event_loop
+        .handle()
+        .insert_source(receiver, move |event, _, state| {
+            if let channel::Event::Msg(message) = event {
+                receive(state, message);
+            }
+        })
+        .expect("the event loop takes a channel");
+    sender
 }
 
 fn init_dmabuf(dh: &DisplayHandle, renderer: &mut GlesRenderer) -> (DmabufState, DmabufGlobal) {

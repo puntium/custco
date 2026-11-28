@@ -81,7 +81,6 @@ pub struct Pacer {
     draw_peak: Duration,
     /// When the latest draw started.
     last_draw: Option<Duration>,
-    last_miss: Option<Duration>,
     /// The most time left after a draw that a frame has missed with, and when one last did.
     missed_with: Option<(Duration, Duration)>,
     in_flight: Option<InFlight>,
@@ -96,7 +95,6 @@ impl Pacer {
             spare: refresh.mul_f64(1.0 - INITIAL_START).max(MARGIN),
             draw_peak: Duration::ZERO,
             last_draw: None,
-            last_miss: None,
             missed_with: None,
             in_flight: None,
         }
@@ -194,10 +192,9 @@ impl Pacer {
                     .map_or(self.spare, |level| level.max(self.spare));
                 self.missed_with = Some((level, time));
                 self.spare = (self.spare + MISS_STEP).min(self.refresh);
-                self.last_miss = Some(time);
             } else if self
-                .last_miss
-                .is_none_or(|miss| time.saturating_sub(miss) >= HOLD)
+                .missed_with
+                .is_none_or(|(_, miss)| time.saturating_sub(miss) >= HOLD)
             {
                 self.spare = self
                     .spare

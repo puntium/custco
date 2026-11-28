@@ -51,8 +51,7 @@ impl State {
             let pid = window
                 .toplevel()
                 .and_then(|toplevel| toplevel.wl_surface().client())
-                .and_then(|client| client.get_credentials(&self.display_handle).ok())
-                .map(|credentials| credentials.pid);
+                .and_then(|client| self.pid_of(&client));
             let size = window.geometry().size;
             Listed {
                 layout: self.home_number(window),

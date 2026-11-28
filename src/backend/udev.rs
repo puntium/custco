@@ -46,7 +46,7 @@ use smithay::{
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::{backend::GlobalId, Display},
     },
-    utils::{Clock, DeviceFd, Monotonic},
+    utils::{DeviceFd, Monotonic},
     wayland::{
         drm_syncobj::{supports_syncobj_eventfd, DrmSyncobjState},
         presentation::Refresh,
@@ -56,6 +56,7 @@ use smithay_drm_extras::drm_scanner::DrmScanner;
 
 use super::{
     connectors::{Monitor, Report},
+    monotonic_now,
     pacing::{Pacer, Slot},
     scene_elements,
     settle::Settling,
@@ -64,7 +65,7 @@ use super::{
 use crate::{
     accel, capture,
     config::{Config, DeviceId},
-    frame_log::{self, Draw, Pacing, Plan, Record, Screen, Vblank},
+    frame_log::{Draw, Pacing, Plan, Record, Screen, Vblank},
     globals,
     lid::{self, is_built_in},
     power_key, screen_memory,
@@ -356,7 +357,7 @@ impl State {
                     self.udev().pointers.push(device.clone());
                 }
                 if device.has_capability(DeviceCapability::Keyboard) {
-                    let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+                    let keyboard = self.keyboard();
                     device.led_update(keyboard.led_state().into());
                     self.udev().keyboards.push(device.clone());
                 }
@@ -764,7 +765,7 @@ impl State {
     }
 
     fn on_vblank(&mut self, crtc: crtc::Handle, metadata: Option<DrmEventMetadata>) {
-        let seen = self.frame_log.is_on().then(frame_log::now);
+        let seen = self.frame_log.is_on().then(monotonic_now);
         let Some(surface) = self.udev().surfaces.get_mut(&crtc) else {
             return;
         };
@@ -909,7 +910,7 @@ impl State {
     fn draw(&mut self, crtc: crtc::Handle, output: &Output) -> Result<bool, SwapBuffersError> {
         let scale = output.current_scale().fractional_scale();
         let time = self.start_time.elapsed();
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         let pointer_location = pointer.current_location();
         let geometry = self.space.output_geometry(output);
         let cursor_image = self.cursor_image();
@@ -1103,10 +1104,6 @@ fn refresh_duration(mode: Mode) -> Duration {
     } else {
         FALLBACK_FRAME
     }
-}
-
-fn monotonic_now() -> Duration {
-    Clock::<Monotonic>::new().now().into()
 }
 
 #[cfg(test)]

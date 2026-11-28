@@ -32,11 +32,13 @@ use std::cell::{Cell, RefCell};
 use smithay::{
     desktop::Window,
     output::Output,
-    utils::{Logical, Point, Rectangle, Serial},
+    utils::{Logical, Rectangle, Serial},
 };
 
 use crate::{
-    fullscreen, layouts,
+    fullscreen,
+    geometry::overlap_area,
+    layouts,
     resize::{self, has_committed},
     snap::Kept,
     squeeze,
@@ -165,20 +167,6 @@ fn is_remembered(window: &Window) -> bool {
     layouts::is_desktop_window(window) && !fullscreen::is_fullscreen(window)
 }
 
-fn frame_of(window: &Window, kept: &Kept) -> Rectangle<i32, Logical> {
-    let rect = kept.rect();
-    let titlebar = titlebar::height(window);
-    Rectangle::new(
-        rect.loc - Point::from((0, titlebar)),
-        (rect.size.w, rect.size.h + titlebar).into(),
-    )
-}
-
-fn overlap(a: Rectangle<i32, Logical>, b: Rectangle<i32, Logical>) -> i32 {
-    a.intersection(b)
-        .map_or(0, |shared| shared.size.w * shared.size.h)
-}
-
 impl State {
     /// The screens that are lit, each with the output it is and where that is.
     fn lit_screens(&self) -> Vec<(Screen, Output, Rectangle<i32, Logical>)> {
@@ -224,10 +212,10 @@ impl State {
             let Some(kept) = self.kept_anywhere(window) else {
                 continue;
             };
-            let frame = frame_of(window, &kept);
+            let frame = titlebar::framed(window, kept.rect());
             let showing = screens
                 .iter()
-                .map(|(screen, _, geometry)| (screen, geometry, overlap(frame, *geometry)))
+                .map(|(screen, _, geometry)| (screen, geometry, overlap_area(frame, *geometry)))
                 .filter(|(.., shown)| *shown > 0)
                 .max_by_key(|(.., shown)| *shown);
             let Some((screen, geometry, _)) = showing else {
@@ -263,11 +251,11 @@ impl State {
             let Some(here) = self.kept_anywhere(window) else {
                 continue;
             };
-            let frame = frame_of(window, &here);
+            let frame = titlebar::framed(window, here.rect());
             let lands_on = || {
                 screens
                     .iter()
-                    .map(|(screen, _, geometry)| (screen, overlap(frame, *geometry)))
+                    .map(|(screen, _, geometry)| (screen, overlap_area(frame, *geometry)))
                     .filter(|(_, shown)| *shown > 0)
                     .max_by_key(|(_, shown)| *shown)
                     .map(|(screen, _)| screen.clone())

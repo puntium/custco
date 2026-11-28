@@ -20,6 +20,30 @@ use smithay::reexports::{
     wayland_server::{backend::GlobalId, DisplayHandle},
 };
 
+/// Lets clients attach to each of these globals, for ones with nothing to set up or send when
+/// a client does.
+macro_rules! plain_global {
+    ($($interface:ty),+ $(,)?) => {
+        $(
+            impl smithay::reexports::wayland_server::GlobalDispatch<$interface, ()>
+                for $crate::state::State
+            {
+                fn bind(
+                    _state: &mut Self,
+                    _handle: &smithay::reexports::wayland_server::DisplayHandle,
+                    _client: &smithay::reexports::wayland_server::Client,
+                    resource: smithay::reexports::wayland_server::New<$interface>,
+                    _global_data: &(),
+                    data_init: &mut smithay::reexports::wayland_server::DataInit<'_, Self>,
+                ) {
+                    data_init.init(resource, ());
+                }
+            }
+        )+
+    };
+}
+pub(crate) use plain_global;
+
 /// How long a retired global can still be attached to. Clients only need long enough to read
 /// the event saying it's gone, and this leaves plenty for one that's busy or swapped out.
 pub const LINGER: Duration = Duration::from_secs(10);

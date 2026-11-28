@@ -19,18 +19,12 @@
 use std::{cell::Cell, cmp::Reverse, collections::HashMap, time::Instant};
 
 use smithay::{
-    backend::{
-        allocator::Fourcc,
-        renderer::{
-            element::{
-                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                Kind,
-            },
-            gles::{GlesError, GlesRenderer},
-        },
+    backend::renderer::{
+        element::memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
+        gles::{GlesError, GlesRenderer},
     },
     desktop::Window,
-    utils::{Logical, Point, Rectangle, Size, Transform},
+    utils::{Logical, Point, Rectangle, Size},
 };
 
 use smithay::utils::SERIAL_COUNTER;
@@ -40,9 +34,7 @@ use crate::{
     icons::{self, Icon},
     layouts::Workspace,
     state::State,
-    titlebar::{
-        self, app_color, rgb, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE, TITLE_TRACKING,
-    },
+    titlebar::{self, app_color, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE, PAPER},
     toplevel_icon::{self, OwnIcon},
 };
 use cosmic_text::Weight;
@@ -65,7 +57,6 @@ const CAPTION_SIZE: f32 = 12.0;
 /// The letter on a tile standing in for an icon that couldn't be found.
 const INITIAL_SIZE: f32 = 24.0;
 /// The slab's colour.
-const PAPER: Rgb = rgb(0xf4f1ea);
 /// How far the pointer has to get from where it was resting before it chooses windows, so
 /// that a nudge too small to be meant doesn't.
 const POINTER_SLOP: f64 = 6.0;
@@ -311,7 +302,7 @@ impl State {
     /// that's just sitting where the strip is leaves the choice alone.
     pub fn switcher_pointer_moved(&mut self, location: Point<f64, Logical>) {
         // A drag that's still going isn't aimed at the strip.
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         if pointer.is_grabbed() {
             return;
         }
@@ -350,7 +341,7 @@ impl State {
     pub fn switcher_under(&self, pos: Point<f64, Logical>) -> Option<StripPart> {
         let switcher = self.switcher.as_ref()?;
         // Every output shows the strip.
-        let geometry = self.space.output_geometry(self.output_at(pos)?)?;
+        let geometry = self.output_geometry_at(pos)?;
         Layout::new(switcher.windows.len(), geometry.size.w)
             .part_at(geometry.size, pos - geometry.loc.to_f64())
     }
@@ -395,7 +386,7 @@ impl State {
         self.prune_switcher();
         if let Some(switcher) = self.switcher.take() {
             let window = switcher.windows[switcher.cursor].clone();
-            self.show_window(&window);
+            self.reveal_window(&window);
             // What was only being shown is what's in use now.
             self.settle_on_workspace();
             // The strip has gone from over the pointer, and the windows under it have moved.
@@ -539,15 +530,7 @@ impl SwitcherPainter {
         let (_, buffer) = self.painted.as_ref().expect("just painted");
 
         let location = layout.location(size);
-        MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            location.to_physical_precise_round::<_, i32>(scale).to_f64(),
-            buffer,
-            None,
-            None,
-            None,
-            Kind::Unspecified,
-        )
+        titlebar::buffer_element(renderer, buffer, location, scale, None)
     }
 
     /// A paper slab outlined in black, with a cell per window in rows across it and the chosen
@@ -563,7 +546,7 @@ impl SwitcherPainter {
         let s = scale as f32;
 
         let icon_pixels = ICON * scale;
-        forget_icons_past(&mut self.icons, ICONS_KEPT);
+        forget_spare_icons(&mut self.icons);
         for (_, app_id, process, icon, _) in &appearance.entries {
             let app_id = app_id.as_deref();
             self.icons
@@ -660,43 +643,29 @@ impl SwitcherPainter {
         // The chosen window's title, or its process when it has no title yet.
         let (title, _, process, ..) = &appearance.entries[appearance.cursor];
         let caption = if title.is_empty() { process } else { title };
-        let ellipsis = text.shape("…", Weight::EXTRA_BOLD, CAPTION_SIZE * s, TITLE_TRACKING);
-        let caption = text
-            .shape(
-                &caption.to_uppercase(),
-                Weight::EXTRA_BOLD,
-                CAPTION_SIZE * s,
-                TITLE_TRACKING,
-            )
-            .fit((width - 2 * PADDING * scale) as f32, &ellipsis);
+        let room = (width - 2 * PADDING * scale) as f32;
+        let caption = text.shape_to_fit(&caption.to_uppercase(), CAPTION_SIZE * s, room);
         let caption_top = (layout.caption_top() * scale) as f32;
         let baseline = caption_top
             + (CAPTION_HEIGHT as f32 * s + titlebar::CAP_HEIGHT * CAPTION_SIZE * s) / 2.0;
         let left = (width as f32 - caption.width()) / 2.0;
         text.draw_text(&mut canvas, &caption, left, baseline, 1.0);
 
-        MemoryRenderBuffer::from_slice(
-            &canvas.into_argb(),
-            Fourcc::Argb8888,
-            (width, height),
-            scale,
-            Transform::Normal,
-            None,
-        )
+        canvas.into_buffer(scale)
     }
 }
 
 /// How many icons a painter keeps before it forgets them all and looks them up again, so
 /// that an app that keeps redrawing its icon doesn't fill memory with old ones.
-pub(crate) const ICONS_KEPT: usize = 256;
+const ICONS_KEPT: usize = 256;
 
 /// By what `icon_key` gives and the size in pixels.
 pub(crate) type Icons = HashMap<(String, i32), Option<Icon>>;
 
 /// Empties `icons` if it holds more than `most`. For the start of a painting pass, before
 /// the icons it needs are looked up.
-pub(crate) fn forget_icons_past(icons: &mut Icons, most: usize) {
-    if icons.len() > most {
+pub(crate) fn forget_spare_icons(icons: &mut Icons) {
+    if icons.len() > ICONS_KEPT {
         icons.clear();
     }
 }

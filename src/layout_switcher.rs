@@ -16,32 +16,28 @@ use std::collections::HashMap;
 
 use cosmic_text::Weight;
 use smithay::{
-    backend::{
-        allocator::Fourcc,
-        renderer::{
-            element::{
-                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                solid::SolidColorRenderElement,
-                surface::WaylandSurfaceRenderElement,
-                utils::RescaleRenderElement,
-                AsRenderElements, Id, Kind,
-            },
-            gles::GlesRenderer,
-            Color32F,
+    backend::renderer::{
+        element::{
+            memory::MemoryRenderBuffer, solid::SolidColorRenderElement,
+            utils::RescaleRenderElement, Id, Kind,
         },
+        gles::GlesRenderer,
+        Color32F,
     },
     desktop::Window,
-    utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Scale, Size},
 };
 
 use crate::{
+    backend::window_surfaces,
     backend::Element,
     badges,
-    bar::{baseline, slab},
+    bar::slab,
+    geometry::{border_rects, grown},
     layouts::Workspace,
-    switcher::{draw_icon, find_icon, forget_icons_past, icon_key, Icons, WindowIcon, ICONS_KEPT},
+    switcher::{draw_icon, find_icon, forget_spare_icons, icon_key, Icons, WindowIcon},
     titlebar::{
-        self, app_color, rgb, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE, TITLE_TRACKING,
+        self, app_color, baseline, rgb, wash_out, Canvas, Rgb, TitlebarPainter, INK, OUTLINE, PAPER,
     },
     toplevel_icon,
 };
@@ -69,7 +65,6 @@ const FRAME: i32 = 4;
 /// How thick the line round a window in a card's picture is.
 const WINDOW_LINE: f32 = 1.0;
 
-pub(crate) const PAPER: Rgb = rgb(0xf4f1ea);
 /// What's behind the windows in a card's picture.
 const DESK: Rgb = rgb(0x2a2a30);
 /// How faint the words are on the cards that aren't chosen.
@@ -328,18 +323,15 @@ impl LayoutSwitcherPainter {
 
         let slot = strip.slot();
         let out = FRAME_GAP + FRAME;
-        let around = Rectangle::new(
-            slot.loc - Point::from((out, out)),
-            slot.size + Size::from((2 * out, 2 * out)),
-        );
-        let sides = border(around, FRAME).into_iter().zip(&self.frame);
+        let sides = border_rects(grown(slot, out), FRAME);
+        let sides = sides.into_iter().zip(&self.frame);
         elements.extend(sides.map(|(side, id)| solid(id, physical(side), INK)));
 
         // Cards of layouts that have gone, or that were painted for another screen that has
         // gone, aren't kept.
         self.cards
             .retain(|(id, ..)| view.cards.iter().any(|card| card.workspace == *id));
-        forget_icons_past(&mut self.icons, ICONS_KEPT);
+        forget_spare_icons(&mut self.icons);
         for (index, card) in view.cards.iter().enumerate() {
             let left = strip.card_left(index, view.position);
             if left + f64::from(strip.card.w) <= 0.0 || left >= f64::from(size.w) {
@@ -417,15 +409,7 @@ impl LayoutSwitcherPainter {
                     1.0,
                 ));
             }
-            match MemoryRenderBufferRenderElement::from_buffer(
-                renderer,
-                corner.to_f64(),
-                buffer,
-                None,
-                None,
-                None,
-                Kind::Unspecified,
-            ) {
+            match titlebar::buffer_element_at(renderer, buffer, corner.to_f64(), None) {
                 Ok(element) => elements.push(element.into()),
                 Err(error) => tracing::error!(?error, "failed to draw a layout's card"),
             }
@@ -464,27 +448,10 @@ pub(crate) fn window_elements(
         f64::from(body.size.h) / f64::from(geometry.size.h),
     ));
     let origin = at - geometry.loc.to_physical_precise_round(scale);
-    let surfaces = AsRenderElements::<GlesRenderer>::render_elements::<
-        WaylandSurfaceRenderElement<GlesRenderer>,
-    >(window, renderer, origin, scale.into(), alpha);
-    surfaces
+    window_surfaces(renderer, window, origin, scale, alpha)
         .into_iter()
         .map(|surface| Element::from(RescaleRenderElement::from_element(surface, at, shrink)))
         .collect()
-}
-
-/// The four sides of a line `width` thick just inside `area`.
-pub(crate) fn border(area: Rectangle<i32, Logical>, width: i32) -> [Rectangle<i32, Logical>; 4] {
-    let (x, y, w, h) = (area.loc.x, area.loc.y, area.size.w, area.size.h);
-    [
-        Rectangle::new((x, y).into(), (w, width).into()),
-        Rectangle::new((x, y + h - width).into(), (w, width).into()),
-        Rectangle::new((x, y + width).into(), (width, h - 2 * width).into()),
-        Rectangle::new(
-            (x + w - width, y + width).into(),
-            (width, h - 2 * width).into(),
-        ),
-    ]
 }
 
 pub(crate) fn solid(id: &Id, area: Rectangle<i32, Physical>, [r, g, b]: Rgb) -> Element {
@@ -526,7 +493,6 @@ pub(crate) fn paint_card(
         pad + preview_w + thin,
         pad + preview_h + thin,
         thin,
-        INK,
         DESK,
     );
     for mini in &look.minis {
@@ -562,16 +528,7 @@ pub(crate) fn paint_card(
             // A tile with the app's initial stands in for an icon that wasn't found.
             let tile = tint.map_or(color, |wash| wash(color));
             let (right, bottom) = (icon_left + icon_pixels, icon_top + icon_pixels);
-            slab(
-                &mut canvas,
-                icon_left,
-                icon_top,
-                right,
-                bottom,
-                scale,
-                INK,
-                tile,
-            );
+            slab(&mut canvas, icon_left, icon_top, right, bottom, scale, tile);
             let initial: String = app.chars().next().map_or_else(
                 || "?".to_string(),
                 |initial| initial.to_uppercase().to_string(),
@@ -599,15 +556,7 @@ pub(crate) fn paint_card(
     let text_left = (icon_left + icon_pixels + CAPTION_GAP * scale) as f32;
     let room = (width - pad) as f32 - text_left;
     let mut line_of = |canvas: &mut Canvas, words: &str, size: f32, y: f32, opacity: f32| {
-        let ellipsis = text.shape("…", Weight::EXTRA_BOLD, size * s, TITLE_TRACKING);
-        let words = text
-            .shape(
-                &words.to_uppercase(),
-                Weight::EXTRA_BOLD,
-                size * s,
-                TITLE_TRACKING,
-            )
-            .fit(room, &ellipsis);
+        let words = text.shape_to_fit(&words.to_uppercase(), size * s, room);
         text.draw_text(canvas, &words, text_left, y, opacity);
     };
     let name = match &look.name {
@@ -632,14 +581,7 @@ pub(crate) fn paint_card(
         opacity * TITLE_TEXT,
     );
 
-    MemoryRenderBuffer::from_slice(
-        &canvas.into_argb(),
-        Fourcc::Argb8888,
-        (width, height),
-        scale,
-        Transform::Normal,
-        None,
-    )
+    canvas.into_buffer(scale)
 }
 
 #[cfg(test)]

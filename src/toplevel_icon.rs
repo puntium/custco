@@ -368,8 +368,8 @@ impl State {
         };
         let process = toplevel
             .client()
-            .and_then(|client| client.get_credentials(&self.display_handle).ok())
-            .map(|credentials| titlebar::process_name_of_pid(credentials.pid))
+            .and_then(|client| self.pid_of(&client))
+            .map(titlebar::process_name_of_pid)
             .unwrap_or_default();
 
         with_states(surface.wl_surface(), |states| {
@@ -379,11 +379,10 @@ impl State {
                 .and_then(|data| data.lock().ok()?.app_id.clone())
                 .unwrap_or_default();
 
-            states
+            let history = states
                 .data_map
-                .insert_if_missing_threadsafe(Mutex::<History>::default);
-            let history = states.data_map.get::<Mutex<History>>();
-            let mut history = history.expect("just inserted").lock().unwrap();
+                .get_or_insert_threadsafe(Mutex::<History>::default);
+            let mut history = history.lock().unwrap();
             history.times += 1;
             let times = history.times;
             let change = if times == 1 {

@@ -30,10 +30,11 @@ use smithay::{
         wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{Logical, Point, Rectangle, Size, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Size, Transform},
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 
+use crate::geometry::{border_rects, grown};
 use crate::{fullscreen, layouts, reload::ConfigNotice};
 
 /// Height of a title bar, in logical pixels, including the rule along its bottom.
@@ -67,6 +68,8 @@ pub(crate) const fn rgb(hex: u32) -> Rgb {
 }
 
 pub(crate) const INK: Rgb = rgb(0x0d0d0d);
+/// The off-white that custco's own panels and labels are drawn on.
+pub(crate) const PAPER: Rgb = rgb(0xf4f1ea);
 /// A window that scrolling would move right now.
 const SCROLL_MOVABLE: Rgb = rgb(0xff7a1a);
 /// The least room the size of a window being resized is given, however narrow the window.
@@ -171,6 +174,23 @@ pub fn height(window: &Window) -> i32 {
     }
 }
 
+/// `window`'s frame, which is its title bar and `contents`, the place of what it draws itself.
+pub fn framed(window: &Window, contents: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    let bar = height(window);
+    Rectangle::new(
+        contents.loc - Point::from((0, bar)),
+        (contents.size.w, contents.size.h + bar).into(),
+    )
+}
+
+/// The part of `frame` below a title bar `titlebar` high, which is what a client sizes.
+pub fn contents_of(frame: Rectangle<i32, Logical>, titlebar: i32) -> Rectangle<i32, Logical> {
+    Rectangle::new(
+        (frame.loc.x, frame.loc.y + titlebar).into(),
+        (frame.size.w.max(1), (frame.size.h - titlebar).max(1)).into(),
+    )
+}
+
 /// Whether a surface last settled on server-side decorations through the KDE protocol, kept in
 /// the surface's data.
 struct KdeServerSide(Cell<bool>);
@@ -178,12 +198,10 @@ struct KdeServerSide(Cell<bool>);
 /// Records the decoration mode a surface settled on through the KDE protocol.
 pub fn set_kde_server_side(surface: &WlSurface, server_side: bool) {
     with_states(surface, |states| {
-        states
+        let mode = states
             .data_map
-            .insert_if_missing(|| KdeServerSide(Cell::new(false)));
-        if let Some(mode) = states.data_map.get::<KdeServerSide>() {
-            mode.0.set(server_side);
-        }
+            .get_or_insert(|| KdeServerSide(Cell::new(false)));
+        mode.0.set(server_side);
     });
 }
 
@@ -299,7 +317,7 @@ struct Slab {
 #[derive(Clone, PartialEq)]
 struct SlabLook {
     text: String,
-    color: [u32; 3],
+    color: Rgb,
     buffer_scale: i32,
     /// The widest it can be, in logical pixels. Text that doesn't fit is cut short.
     max_width: i32,
@@ -359,13 +377,9 @@ impl TitlebarPainter {
             buffer_scale: scale.ceil() as i32,
         };
 
-        window
-            .user_data()
-            .insert_if_missing(|| RefCell::new(None::<Cached>));
         let mut cached = window
             .user_data()
-            .get::<RefCell<Option<Cached>>>()
-            .expect("just inserted")
+            .get_or_insert(|| RefCell::new(None::<Cached>))
             .borrow_mut();
 
         if cached.as_ref().map(|c| &c.appearance) != Some(&appearance) {
@@ -374,15 +388,7 @@ impl TitlebarPainter {
         }
         let buffer = &cached.as_ref().expect("just painted").buffer;
 
-        MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            bar.loc.to_physical_precise_round::<_, i32>(scale).to_f64(),
-            buffer,
-            Some(alpha),
-            None,
-            None,
-            Kind::Unspecified,
-        )
+        buffer_element(renderer, buffer, bar.loc, scale, Some(alpha))
     }
 
     /// The prompt to confirm quitting, in the middle of an output `size` big.
@@ -394,7 +400,7 @@ impl TitlebarPainter {
     ) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
         let look = SlabLook {
             text: QUIT_PROMPT.to_owned(),
-            color: SCROLL_MOVABLE.map(f32::to_bits),
+            color: SCROLL_MOVABLE,
             buffer_scale: scale.ceil() as i32,
             max_width: size.w,
         };
@@ -403,7 +409,7 @@ impl TitlebarPainter {
             (size.w - prompt_size.w) / 2,
             (size.h - prompt_size.h) / 2,
         ));
-        slab_element(renderer, location, &buffer, scale)
+        buffer_element(renderer, &buffer, location, scale, None)
     }
 
     /// The notice that the config file was turned down, at the top middle of `area`, which is
@@ -417,14 +423,14 @@ impl TitlebarPainter {
     ) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
         let look = SlabLook {
             text: notice.text(),
-            color: CONFIG_PROBLEMS.map(f32::to_bits),
+            color: CONFIG_PROBLEMS,
             buffer_scale: scale.ceil() as i32,
             max_width: area.size.w - 2 * NOTICE_MARGIN,
         };
         let (notice_size, buffer) = self.slab(SlabSlot::ConfigNotice, look);
         let location = area.loc
             + Point::<i32, Logical>::from(((area.size.w - notice_size.w) / 2, NOTICE_MARGIN));
-        slab_element(renderer, location, &buffer, scale)
+        buffer_element(renderer, &buffer, location, scale, None)
     }
 
     /// How big a window is, for while it's being resized or Win is held over it. It's the size
@@ -440,7 +446,7 @@ impl TitlebarPainter {
     ) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
         let look = SlabLook {
             text: format!("{} × {}", frame.size.w, frame.size.h),
-            color: SCROLL_MOVABLE.map(f32::to_bits),
+            color: SCROLL_MOVABLE,
             buffer_scale: scale.ceil() as i32,
             max_width: frame.size.w.max(RESIZE_SIZE_MIN_WIDTH),
         };
@@ -455,7 +461,7 @@ impl TitlebarPainter {
                     ))
             }
         };
-        slab_element(renderer, location, &buffer, scale)
+        buffer_element(renderer, &buffer, location, scale, None)
     }
 
     /// The slab in `slot`, painted again only if it has to look different.
@@ -487,55 +493,27 @@ impl TitlebarPainter {
         let scale = look.buffer_scale;
         let s = scale as f32;
         let padding = SLAB_PADDING * s;
-        let ellipsis = self.shape("…", Weight::EXTRA_BOLD, SLAB_TEXT_SIZE * s, TITLE_TRACKING);
-        let text = self
-            .shape(
-                &look.text,
-                Weight::EXTRA_BOLD,
-                SLAB_TEXT_SIZE * s,
-                TITLE_TRACKING,
-            )
-            .fit(look.max_width as f32 * s - 2.0 * padding, &ellipsis);
+        let room = look.max_width as f32 * s - 2.0 * padding;
+        let text = self.shape_to_fit(&look.text, SLAB_TEXT_SIZE * s, room);
         // Whole logical pixels wide, so the buffer's scale divides it.
         let logical_width = ((text.width() + 2.0 * padding) / s).ceil() as i32;
         let (width, height) = (logical_width * scale, SLAB_HEIGHT * scale);
 
-        let mut canvas = Canvas::new(width, height, look.color.map(f32::from_bits));
+        let mut canvas = Canvas::new(width, height, look.color);
         let line = OUTLINE * scale;
         canvas.fill(0, 0, width, line, INK);
         canvas.fill(0, height - line, width, height, INK);
         canvas.fill(0, 0, line, height, INK);
         canvas.fill(width - line, 0, width, height, INK);
         let left = (width as f32 - text.width()) / 2.0;
-        let baseline = (height as f32 + CAP_HEIGHT * SLAB_TEXT_SIZE * s) / 2.0;
-        self.draw_text(&mut canvas, &text, left, baseline, 1.0);
+        let y = baseline(0, height, SLAB_TEXT_SIZE, s);
+        self.draw_text(&mut canvas, &text, left, y, 1.0);
 
-        let buffer = MemoryRenderBuffer::from_slice(
-            &canvas.into_argb(),
-            Fourcc::Argb8888,
-            (width, height),
-            scale,
-            Transform::Normal,
-            None,
-        );
+        let buffer = canvas.into_buffer(scale);
         ((logical_width, SLAB_HEIGHT).into(), buffer)
     }
 
     fn paint(&mut self, appearance: &Appearance) -> MemoryRenderBuffer {
-        let scale = appearance.buffer_scale;
-        let (width, height) = (appearance.width * scale, TITLEBAR_HEIGHT * scale);
-        MemoryRenderBuffer::from_slice(
-            &self.paint_pixels(appearance),
-            Fourcc::Argb8888,
-            (width, height),
-            scale,
-            Transform::Normal,
-            None,
-        )
-    }
-
-    /// A title bar's pixels, as Argb8888.
-    fn paint_pixels(&mut self, appearance: &Appearance) -> Vec<u8> {
         let scale = appearance.buffer_scale;
         let s = scale as f32;
         let (width, height) = (appearance.width * scale, TITLEBAR_HEIGHT * scale);
@@ -591,18 +569,14 @@ impl TitlebarPainter {
             process_left - gap
         };
 
-        let ellipsis = self.shape("…", Weight::EXTRA_BOLD, TITLE_SIZE * s, TITLE_TRACKING);
-        let title = self
-            .shape(
-                &appearance.title.to_uppercase(),
-                Weight::EXTRA_BOLD,
-                TITLE_SIZE * s,
-                TITLE_TRACKING,
-            )
-            .fit(slashes_right - gap - padding, &ellipsis);
+        let title = self.shape_to_fit(
+            &appearance.title.to_uppercase(),
+            TITLE_SIZE * s,
+            slashes_right - gap - padding,
+        );
         let slashes_left = padding + title.width() + gap;
 
-        let baseline = |size: f32| (bar_height as f32 + CAP_HEIGHT * size * s) / 2.0;
+        let baseline = |size: f32| baseline(0, bar_height, size, s);
         self.draw_text(&mut canvas, &title, padding, baseline(TITLE_SIZE), 1.0);
         let process_opacity = match appearance.look {
             Look::Unfocused => UNFOCUSED_PROCESS_OPACITY,
@@ -645,7 +619,7 @@ impl TitlebarPainter {
             canvas.map(wash_out);
         }
 
-        canvas.into_argb()
+        canvas.into_buffer(scale)
     }
 
     /// Lays `text` out on one line, `size` pixels high, with `tracking` (a fraction of the size)
@@ -657,6 +631,23 @@ impl TitlebarPainter {
     /// The same in the narrow font, which only comes extra bold.
     pub(crate) fn shape_narrow(&mut self, text: &str, size: f32, tracking: f32) -> Text {
         self.shape_in(true, text, Weight::EXTRA_BOLD, size, tracking)
+    }
+
+    /// `text` the way titles are set, extra bold with their tracking, and cut short with an
+    /// ellipsis if it's wider than `room`.
+    pub(crate) fn shape_to_fit(&mut self, text: &str, size: f32, room: f32) -> Text {
+        self.shape_in_to_fit(false, text, size, room)
+    }
+
+    /// The same in the narrow font.
+    pub(crate) fn shape_narrow_to_fit(&mut self, text: &str, size: f32, room: f32) -> Text {
+        self.shape_in_to_fit(true, text, size, room)
+    }
+
+    fn shape_in_to_fit(&mut self, narrow: bool, text: &str, size: f32, room: f32) -> Text {
+        let ellipsis = self.shape_in(narrow, "…", Weight::EXTRA_BOLD, size, TITLE_TRACKING);
+        self.shape_in(narrow, text, Weight::EXTRA_BOLD, size, TITLE_TRACKING)
+            .fit(room, &ellipsis)
     }
 
     fn shape_in(
@@ -749,21 +740,41 @@ impl TitlebarPainter {
     }
 }
 
-fn slab_element(
+/// `buffer` as something to draw with its top left corner at `location`, on an output at
+/// `scale`.
+pub(crate) fn buffer_element(
     renderer: &mut GlesRenderer,
-    location: Point<i32, Logical>,
     buffer: &MemoryRenderBuffer,
+    location: Point<i32, Logical>,
     scale: f64,
+    alpha: Option<f32>,
+) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
+    let corner = location.to_physical_precise_round::<_, i32>(scale).to_f64();
+    buffer_element_at(renderer, buffer, corner, alpha)
+}
+
+/// The same, for a corner that's already in the output's pixels.
+pub(crate) fn buffer_element_at(
+    renderer: &mut GlesRenderer,
+    buffer: &MemoryRenderBuffer,
+    corner: Point<f64, Physical>,
+    alpha: Option<f32>,
 ) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>, GlesError> {
     MemoryRenderBufferRenderElement::from_buffer(
         renderer,
-        location.to_physical_precise_round::<_, i32>(scale).to_f64(),
+        corner,
         buffer,
-        None,
+        alpha,
         None,
         None,
         Kind::Unspecified,
     )
+}
+
+/// Where the baseline of text `size` high goes for its capitals to sit in the middle between
+/// `top` and `bottom`. `s` is the canvas's scale.
+pub(crate) fn baseline(top: i32, bottom: i32, size: f32, s: f32) -> f32 {
+    (top + bottom) as f32 / 2.0 + CAP_HEIGHT * size * s / 2.0
 }
 
 /// A line of laid out glyphs, spread apart by `tracking` pixels.
@@ -787,7 +798,7 @@ impl Text {
     }
 
     /// Cuts the text down to `max` pixels wide, ending it with `ellipsis` if anything had to go.
-    pub(crate) fn fit(mut self, max: f32, ellipsis: &Text) -> Text {
+    fn fit(mut self, max: f32, ellipsis: &Text) -> Text {
         if self.width() <= max {
             return self;
         }
@@ -1029,13 +1040,23 @@ impl Canvas {
         self.pixels.iter_mut().for_each(|pixel| *pixel = f(*pixel));
     }
 
-    /// The pixels as Argb8888, which is stored as little-endian B, G, R, A.
-    pub(crate) fn into_argb(self) -> Vec<u8> {
+    /// The pixels as a buffer to draw at `scale`. It's Argb8888, which is stored as
+    /// little-endian B, G, R, A.
+    pub(crate) fn into_buffer(self, scale: i32) -> MemoryRenderBuffer {
         let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
-        self.pixels
+        let pixels: Vec<u8> = self
+            .pixels
             .into_iter()
             .flat_map(|[r, g, b]| [byte(b), byte(g), byte(r), 0xff])
-            .collect()
+            .collect();
+        MemoryRenderBuffer::from_slice(
+            &pixels,
+            Fourcc::Argb8888,
+            (self.width, self.height),
+            scale,
+            Transform::Normal,
+            None,
+        )
     }
 }
 
@@ -1114,25 +1135,16 @@ pub fn outline_elements(
     alpha: f32,
 ) -> Vec<SolidColorRenderElement> {
     let [r, g, b] = INK;
-    window.user_data().insert_if_missing(|| -> Outline {
-        RefCell::new(std::array::from_fn(|_| {
-            SolidColorBuffer::new((0, 0), [r, g, b, 1.0])
-        }))
-    });
     let mut buffers = window
         .user_data()
-        .get::<Outline>()
-        .expect("just inserted")
+        .get_or_insert(|| -> Outline {
+            RefCell::new(std::array::from_fn(|_| {
+                SolidColorBuffer::new((0, 0), [r, g, b, 1.0])
+            }))
+        })
         .borrow_mut();
 
-    let (x, y, w, h) = (frame.loc.x, frame.loc.y, frame.size.w, frame.size.h);
-    let o = OUTLINE;
-    let sides: [Rectangle<i32, Logical>; 4] = [
-        Rectangle::new((x - o, y - o).into(), (w + 2 * o, o).into()),
-        Rectangle::new((x - o, y + h).into(), (w + 2 * o, o).into()),
-        Rectangle::new((x - o, y).into(), (o, h).into()),
-        Rectangle::new((x + w, y).into(), (o, h).into()),
-    ];
+    let sides = border_rects(grown(frame, OUTLINE), OUTLINE);
     buffers
         .iter_mut()
         .zip(sides)

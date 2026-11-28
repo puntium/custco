@@ -5,20 +5,13 @@
 
 use std::cell::RefCell;
 
-use cosmic_text::Weight;
 use smithay::{
-    backend::{
-        allocator::Fourcc,
-        renderer::{
-            element::{
-                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                Kind,
-            },
-            gles::{GlesError, GlesRenderer},
-        },
+    backend::renderer::{
+        element::memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
+        gles::{GlesError, GlesRenderer},
     },
     desktop::Window,
-    utils::{Logical, Point, Rectangle, Transform},
+    utils::{Logical, Point, Rectangle},
 };
 
 use crate::{
@@ -26,7 +19,7 @@ use crate::{
     layers::Under,
     stack,
     state::{State, WindowPart},
-    titlebar::{self, rgb, Canvas, Rgb, TitlebarPainter, INK, OUTLINE, TITLE_TRACKING},
+    titlebar::{self, rgb, Canvas, Rgb, TitlebarPainter, INK, OUTLINE},
 };
 
 /// Each button's size, on a window with room for them.
@@ -122,7 +115,7 @@ impl State {
         if !self.win_held() || self.scroll_has_window() {
             return None;
         }
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         if pointer.is_grabbed() {
             return None;
         }
@@ -139,14 +132,9 @@ impl State {
         if !on_window || fullscreen::is_fullscreen(&window) {
             return None;
         }
-        let area = self.zones_area(&window)?;
+        // The buttons are laid out over all of the window but its title bar.
+        let area = self.space.element_geometry(&window)?;
         Some((window, zone_at(area, pos)))
-    }
-
-    /// The part of `window` its zones are laid out over, which is all of it but its title bar.
-    pub fn zones_area(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
-        let location = self.space.element_location(window)?;
-        Some(Rectangle::new(location, window.geometry().size))
     }
 }
 
@@ -184,13 +172,9 @@ pub fn button_element(
         buffer_scale: scale.ceil() as i32,
     };
 
-    window
-        .user_data()
-        .insert_if_missing(PaintedButtons::default);
     let mut all = window
         .user_data()
-        .get::<PaintedButtons>()
-        .expect("just inserted")
+        .get_or_insert(PaintedButtons::default)
         .borrow_mut();
     let index = HoverButton::ALL
         .iter()
@@ -203,15 +187,7 @@ pub fn button_element(
     }
     let (_, buffer) = painted.as_ref().expect("just painted");
 
-    MemoryRenderBufferRenderElement::from_buffer(
-        renderer,
-        rect.loc.to_physical_precise_round::<_, i32>(scale).to_f64(),
-        buffer,
-        None,
-        None,
-        None,
-        Kind::Unspecified,
-    )
+    titlebar::buffer_element(renderer, buffer, rect.loc, scale, None)
 }
 
 /// A slab outlined in black, with what the button is for and a mark beside it: a box that's
@@ -233,21 +209,8 @@ fn paint_button(text: &mut TitlebarPainter, look: &ButtonLook) -> MemoryRenderBu
 
     let box_size = (BOX_SIZE * s) as i32;
     let padding = BUTTON_PADDING * s;
-    let ellipsis = text.shape(
-        "…",
-        Weight::EXTRA_BOLD,
-        BUTTON_TEXT_SIZE * s,
-        TITLE_TRACKING,
-    );
     let room = width as f32 - 2.0 * padding - box_size as f32 - BOX_GAP * s;
-    let label = text
-        .shape(
-            look.button.text(),
-            Weight::EXTRA_BOLD,
-            BUTTON_TEXT_SIZE * s,
-            TITLE_TRACKING,
-        )
-        .fit(room, &ellipsis);
+    let label = text.shape_to_fit(look.button.text(), BUTTON_TEXT_SIZE * s, room);
 
     // The box and the label, centred together.
     let content = box_size as f32 + BOX_GAP * s + label.width();
@@ -272,18 +235,11 @@ fn paint_button(text: &mut TitlebarPainter, look: &ButtonLook) -> MemoryRenderBu
             canvas.fill(left, above, left + box_size, above + line, INK);
         }
     }
-    let baseline = (height as f32 + titlebar::CAP_HEIGHT * BUTTON_TEXT_SIZE * s) / 2.0;
+    let baseline = titlebar::baseline(0, height, BUTTON_TEXT_SIZE, s);
     let x = left as f32 + box_size as f32 + BOX_GAP * s;
     text.draw_text(&mut canvas, &label, x, baseline, 1.0);
 
-    MemoryRenderBuffer::from_slice(
-        &canvas.into_argb(),
-        Fourcc::Argb8888,
-        (width, height),
-        scale,
-        Transform::Normal,
-        None,
-    )
+    canvas.into_buffer(scale)
 }
 
 #[cfg(test)]

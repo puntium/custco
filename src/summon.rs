@@ -36,13 +36,7 @@ impl State {
             return;
         }
         let mut summoning = std::mem::take(&mut self.summoning);
-        self.open_picker(
-            &mut summoning,
-            "summon ",
-            true,
-            entries,
-            &self.summon_sender,
-        );
+        self.open_picker(&mut summoning, "summon ", entries, &self.summon_sender);
         self.summoning = summoning;
     }
 

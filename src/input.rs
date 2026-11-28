@@ -117,14 +117,9 @@ fn win_shift(modifiers: &ModifiersState) -> bool {
     modifiers.logo && modifiers.shift && !modifiers.ctrl && !modifiers.alt
 }
 
-/// Whether `modifiers` are the ones that move windows.
-fn moves_windows(modifiers: &ModifiersState) -> bool {
-    win_alone(modifiers)
-}
-
 /// Whether this is Win+Escape, which turns the focused client's shortcuts inhibitor off and on.
 fn toggles_shortcuts_inhibitor(modifiers: &ModifiersState, keysym: u32) -> bool {
-    moves_windows(modifiers) && keysym == keysyms::KEY_Escape
+    win_alone(modifiers) && keysym == keysyms::KEY_Escape
 }
 
 /// What a key press does to the window switcher: Alt+Tab brings it up or moves it along, and
@@ -407,23 +402,23 @@ impl State {
         &mut self,
         send: impl FnOnce(&smithay::input::pointer::PointerHandle<Self>, &mut Self),
     ) {
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         send(&pointer, self);
     }
 
     /// Whether Win is held on its own, and custco's shortcuts aren't inhibited, so Win and the
     /// pointer together are for custco rather than the client.
     pub fn win_held(&self) -> bool {
-        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        let keyboard = self.keyboard();
         let inhibited = keyboard
             .current_focus()
             .and_then(|surface| self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface))
             .is_some_and(|inhibitor| inhibitor.is_active());
-        !inhibited && moves_windows(&keyboard.modifier_state())
+        !inhibited && win_alone(&keyboard.modifier_state())
     }
 
     fn on_key<I: InputBackend>(&mut self, event: I::KeyboardKeyEvent) {
-        let keyboard = self.seat.get_keyboard().expect("seat has a keyboard");
+        let keyboard = self.keyboard();
         let key_state = event.state();
         // A client that inhibits shortcuts gets them while it has focus, except Win+Escape, the
         // switchers, and Win and a number that has something else to bring up.
@@ -526,7 +521,7 @@ impl State {
                         backwards: modifiers.shift,
                     });
                 }
-                match arrow_direction(sym).filter(|_| moves_windows(modifiers)) {
+                match arrow_direction(sym).filter(|_| win_alone(modifiers)) {
                     Some(direction) => FilterResult::Intercept(Action::Snap(direction)),
                     None => FilterResult::Forward,
                 }
@@ -562,11 +557,7 @@ impl State {
             Some(Action::CancelLayoutCycle) => self.cancel_layout_cycle(),
             Some(Action::SwitchVt(vt)) => self.backend.change_vt(vt),
             Some(Action::Quit) => self.request_quit(),
-            Some(Action::Run(argv)) => {
-                let mut command = std::process::Command::new(argv[0]);
-                command.args(&argv[1..]);
-                self.spawn(command);
-            }
+            Some(Action::Run(argv)) => self.spawn_argv(argv),
             Some(Action::Brightness(change)) => self.change_brightness(change),
             None => {}
         }
@@ -585,7 +576,7 @@ impl State {
     fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
         self.end_scroll();
         let current = self.pointer_location();
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
 
         // With Win held the pointer is custco's, whatever a client has done to it.
         if self.win_held() {
@@ -628,10 +619,7 @@ impl State {
         current: Point<f64, Logical>,
         target: Point<f64, Logical>,
     ) -> Option<Point<f64, Logical>> {
-        let geometry = |pos| {
-            let output = self.output_at(pos)?;
-            self.space.output_geometry(output)
-        };
+        let geometry = |pos| self.output_geometry_at(pos);
         match geometry(target) {
             Some(area) if area.to_f64().contains(target) => Some(target),
             Some(_) => Some(geometry(current).map_or(target, |area| clamp_to(target, area))),
@@ -664,7 +652,7 @@ impl State {
 
     fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
         self.end_scroll();
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         let serial = SERIAL_COUNTER.next_serial();
         let button = event.button_code();
         let state = event.state();
@@ -829,7 +817,7 @@ impl State {
             }
         }
 
-        let pointer = self.seat.get_pointer().expect("seat has a pointer");
+        let pointer = self.pointer();
         // A device can have a factor of its own. Nested, every event comes from the host's
         // seat as a whole, so there's no telling the host's devices apart.
         let device_factor = if self.backend.is_session() {
@@ -938,12 +926,12 @@ mod tests {
     }
 
     #[test]
-    fn windows_move_with_win_alone() {
-        assert!(moves_windows(&modifiers(true, false, false, false)));
-        assert!(!moves_windows(&modifiers(true, true, false, true)));
-        assert!(!moves_windows(&modifiers(true, true, false, false)));
-        assert!(!moves_windows(&modifiers(true, false, true, false)));
-        assert!(!moves_windows(&modifiers(false, false, false, false)));
+    fn win_alone_is_win_and_nothing_else() {
+        assert!(win_alone(&modifiers(true, false, false, false)));
+        assert!(!win_alone(&modifiers(true, true, false, true)));
+        assert!(!win_alone(&modifiers(true, true, false, false)));
+        assert!(!win_alone(&modifiers(true, false, true, false)));
+        assert!(!win_alone(&modifiers(false, false, false, false)));
     }
 
     #[test]
