@@ -247,10 +247,10 @@ impl State {
         let now = Instant::now();
         // Nothing is drawn while nothing changes, so the last update can be long ago. Steps
         // are kept to about a frame's worth, so that targets still fade in after a pause.
-        let elapsed = (now - self.handles_updated)
+        let elapsed = (now - self.resizing.handles_updated)
             .as_secs_f32()
             .min(LONGEST_STEP_SECONDS);
-        self.handles_updated = now;
+        self.resizing.handles_updated = now;
         let mut moving = false;
         let mut step = |value: &mut f32, goal: f32| {
             *value += (goal - *value).clamp(-elapsed / FADE_OUT_SECONDS, elapsed / FADE_IN_SECONDS);
@@ -269,15 +269,15 @@ impl State {
             }
         }
 
-        self.resize_edge_in_reach = aim.filter(|aim| aim.in_reach).map(|aim| aim.edge);
-        self.handles_moving = moving;
+        self.resizing.edge_in_reach = aim.filter(|aim| aim.in_reach).map(|aim| aim.edge);
+        self.resizing.handles_moving = moving;
     }
 
     /// Only one target is ever aimed at, so there's never a question of which one a drag will
     /// take; its neighbors only ever show as much as a target that's not in reach. It's found
     /// from scratch each frame because windows also move under a still pointer.
     fn resize_aim(&self) -> Option<Aim> {
-        if let Some((window, edge)) = &self.active_resize {
+        if let Some((window, edge)) = &self.resizing.active {
             return Some(Aim {
                 window: window.clone(),
                 edge: *edge,

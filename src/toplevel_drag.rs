@@ -76,7 +76,7 @@ impl State {
             .iter()
             .find(|drag| drag.source == *source)?;
         let (toplevel, offset) = drag.attached.as_ref()?;
-        let toplevel = self.xdg_shell_state.get_toplevel(toplevel)?;
+        let toplevel = self.protocols.xdg_shell_state.get_toplevel(toplevel)?;
         let window = self.window_for_surface(toplevel.wl_surface())?;
         Some((window, *offset))
     }

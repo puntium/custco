@@ -249,7 +249,8 @@ impl State {
     /// those of a client that crashed are dropped here.
     pub fn refresh_idle_inhibitors(&mut self) {
         self.idle_inhibitors.retain(Resource::is_alive);
-        self.idle_notifier_state
+        self.protocols
+            .idle_notifier_state
             .set_is_inhibited(!self.idle_inhibitors.is_empty());
     }
 }
@@ -277,6 +278,7 @@ pub fn allow_commits_after_layer_destroyed(surface: &WlSurface) {
 fn is_destroyed_layer(state: &State, surface: &WlSurface) -> bool {
     get_role(surface) == Some(LAYER_SURFACE_ROLE)
         && !state
+            .protocols
             .layer_shell_state
             .layer_surfaces()
             .any(|layer| layer.wl_surface() == surface)

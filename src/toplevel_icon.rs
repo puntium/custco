@@ -363,7 +363,7 @@ impl State {
     fn icon_set(&mut self, toplevel: &XdgToplevel, sent: Option<OwnIcon>) {
         // The window may not have opened yet, so it's looked up among all the toplevels, and
         // its process is asked for by its connection.
-        let Some(surface) = self.xdg_shell_state.get_toplevel(toplevel) else {
+        let Some(surface) = self.protocols.xdg_shell_state.get_toplevel(toplevel) else {
             return;
         };
         let process = toplevel

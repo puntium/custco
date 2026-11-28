@@ -266,7 +266,7 @@ impl State {
             return;
         };
         // The clients never saw these go down, so they don't see them come up either.
-        self.swallowed_buttons.extend(shot.pressed);
+        self.presses.swallowed.extend(shot.pressed);
         self.refresh_pointer_focus();
     }
 

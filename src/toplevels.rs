@@ -15,7 +15,7 @@ use crate::{identity, state::State};
 
 impl ForeignToplevelListHandler for State {
     fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
-        &mut self.foreign_toplevel_list_state
+        &mut self.protocols.foreign_toplevel_list_state
     }
 }
 
@@ -31,6 +31,7 @@ impl State {
     pub fn list_window(&mut self, window: &Window) {
         let (title, app_id) = identity::toplevel_names(window);
         let handle = self
+            .protocols
             .foreign_toplevel_list_state
             .new_toplevel::<Self>(title, app_id.unwrap_or_default());
         window.user_data().insert_if_missing(|| handle);
@@ -54,7 +55,9 @@ impl State {
     /// Takes a window that has closed off the list.
     pub fn unlist_window(&mut self, window: &Window) {
         if let Some(handle) = handle_of(window) {
-            self.foreign_toplevel_list_state.remove_toplevel(handle);
+            self.protocols
+                .foreign_toplevel_list_state
+                .remove_toplevel(handle);
         }
     }
 

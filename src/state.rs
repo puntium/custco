@@ -5,10 +5,6 @@ use std::{
 };
 
 use smithay::{
-    backend::{
-        egl::EGLDevice,
-        renderer::{gles::GlesRenderer, ImportDma},
-    },
     desktop::{layer_map_for_output, PopupManager, Space, Window},
     input::{
         keyboard::KeyboardHandle,
@@ -18,81 +14,44 @@ use smithay::{
     output::Output,
     reexports::{
         calloop::{channel, generic::Generic, EventLoop, Interest, LoopSignal, Mode, PostAction},
-        wayland_protocols::xdg::shell::server::xdg_toplevel::{self, ResizeEdge},
-        wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration_manager::Mode as KdeDecorationMode,
+        wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::{wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface},
             Client, Display, DisplayHandle,
         },
     },
-    utils::{ClockSource, Logical, Monotonic, Point, Rectangle, Serial, SERIAL_COUNTER},
+    utils::{Logical, Point, Rectangle, Serial, SERIAL_COUNTER},
     wayland::{
-        compositor::{CompositorClientState, CompositorState},
-        content_type::ContentTypeState,
-        cursor_shape::CursorShapeManagerState,
-        dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufState},
-        foreign_toplevel_list::ForeignToplevelListState,
-        fractional_scale::FractionalScaleManagerState,
-        idle_inhibit::IdleInhibitManagerState,
-        idle_notify::IdleNotifierState,
-        input_method::InputMethodManagerState,
-        keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
-        output::OutputManagerState,
-        pointer_constraints::PointerConstraintsState,
-        pointer_gestures::PointerGesturesState,
-        presentation::PresentationState,
-        relative_pointer::RelativePointerManagerState,
-        selection::{
-            data_device::DataDeviceState, ext_data_control,
-            primary_selection::PrimarySelectionState, wlr_data_control,
-        },
-        shell::{
-            kde::decoration::KdeDecorationState,
-            wlr_layer::WlrLayerShellState,
-            xdg::{
-                decoration::XdgDecorationState, dialog::XdgDialogState, PopupSurface, XdgShellState,
-            },
-        },
-        shm::ShmState,
-        single_pixel_buffer::SinglePixelBufferState,
-        socket::ListeningSocketSource,
-        tablet_manager::TabletManagerState,
-        text_input::TextInputManagerState,
-        viewporter::ViewporterState,
-        virtual_keyboard::VirtualKeyboardManagerState,
-        xdg_activation::XdgActivationState,
-        xdg_foreign::XdgForeignState,
-        xdg_system_bell::XdgSystemBellState,
-        xdg_toplevel_tag::XdgToplevelTagManager,
+        compositor::CompositorClientState, selection::primary_selection::PrimarySelectionState,
+        shell::xdg::PopupSurface, socket::ListeningSocketSource,
     },
 };
 
 use crate::{
     attention,
     backend::{Backend, Painters},
-    badges,
-    bar::{self, BarPainter},
+    badges, bar,
     brightness::{self, Backlight},
     config::{Config, Xkb},
     drag_icon::DragIcon,
-    fade::FadeProgram,
     geometry::overlap_area,
     handlers::send_pending,
     handles, identity,
-    input::TitlebarPress,
+    input::Presses,
     layers::Under,
     layouts::Layouts,
     locale1,
-    overlay::{OverlayPainters, Overlays},
-    paint::TextPainter,
+    overlay::Overlays,
     picker::{Picked, Picker},
+    protocols::{self, Protocols},
+    resize::Resizing,
     screenshot::Taken,
     scroll_move::Scroll,
     shell_click::ShellClick,
     super_hover::Zone,
     switcher,
-    titlebar::{self, ButtonLook, TitleButton, TitlebarPainter, TITLEBAR_HEIGHT},
+    titlebar::{self, ButtonLook, TitleButton, TITLEBAR_HEIGHT},
 };
 
 /// Offset between successive new windows, so they don't stack exactly.
@@ -144,34 +103,20 @@ pub struct State {
     pub layouts: Layouts,
     /// The picture of what's being dragged, while a drag and drop that has one is going.
     pub drag_icon: Option<DragIcon>,
-    /// The press on a window's button in the task bar that's still down.
-    pub bar_press: Option<BarPress>,
     /// The list of windows to summon, while Win+S has it up.
     pub summoning: Picker<Window>,
     /// Where a list of windows to summon sends what was picked from it.
     pub summon_sender: channel::Sender<Picked>,
-    pub active_resize: Option<(Window, ResizeEdge)>,
-    /// The window whose resize last ended, and when, for its size to stay up a moment.
-    pub resize_ended: Option<(Window, std::time::Instant)>,
-    /// The edge a click would start resizing, or that's being resized.
-    pub resize_edge_in_reach: Option<ResizeEdge>,
-    pub handles_updated: std::time::Instant,
-    /// Whether any resize target is still fading or growing towards where it's going.
-    pub handles_moving: bool,
+    /// The resize that's going on or just ended, and the targets for starting one.
+    pub resizing: Resizing,
     pub idle_inhibitors: Vec<WlSurface>,
     pub pending_popup_grab: Option<(PopupSurface, WlSeat, Serial)>,
     /// The keyboard has gone to another surface, and the pointer hasn't yet been freed from
     /// what the one that had it did to it. See [`State::settle_pointer_constraint`].
     pub pointer_release_owed: bool,
     pub scroll: Option<Scroll>,
-    /// The title bar button the left button went down on, and its window, until it comes back
-    /// up.
-    pub button_pressed: Option<(Window, TitleButton)>,
-    /// The last press on a title bar, which a second one soon after makes a double click.
-    pub titlebar_press: Option<TitlebarPress>,
-    /// The buttons whose presses custco kept from the clients, and whose releases it has to
-    /// keep from them too.
-    pub swallowed_buttons: Vec<u32>,
+    /// The presses of the pointer's buttons that custco is in the middle of.
+    pub presses: Presses,
     /// The last click on a panel, a notification or the like, which lets an app that it sets
     /// off bring its window to the front.
     pub shell_click: ShellClick,
@@ -195,45 +140,11 @@ pub struct State {
     pub rules_version: u64,
     windows_opened: i32,
 
-    pub compositor_state: CompositorState,
-    pub xdg_shell_state: XdgShellState,
-    pub shm_state: ShmState,
-    pub seat_state: SeatState<Self>,
-    pub data_device_state: DataDeviceState,
-    pub primary_selection_state: PrimarySelectionState,
-    pub ext_data_control_state: ext_data_control::DataControlState,
-    pub wlr_data_control_state: wlr_data_control::DataControlState,
-    pub dmabuf_state: DmabufState,
-    pub foreign_toplevel_list_state: ForeignToplevelListState,
+    /// Smithay's state for each of the protocols it speaks for custco.
+    pub protocols: Protocols,
     pub toplevel_management: crate::toplevel_management::ToplevelManagement,
-    pub kde_decoration_state: KdeDecorationState,
-    pub layer_shell_state: WlrLayerShellState,
-    pub idle_notifier_state: IdleNotifierState<Self>,
-    pub keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
-    pub activation_state: XdgActivationState,
-    pub xdg_foreign_state: XdgForeignState,
     /// The windows being dragged along with drags and drops, as in `crate::toplevel_drag`.
     pub toplevel_drags: crate::toplevel_drag::ToplevelDrags,
-    _content_type_state: ContentTypeState,
-    _pointer_constraints_state: PointerConstraintsState,
-    _relative_pointer_state: RelativePointerManagerState,
-    _single_pixel_buffer_state: SinglePixelBufferState,
-    _tablet_manager_state: TabletManagerState,
-    _xdg_system_bell_state: XdgSystemBellState,
-    _xdg_toplevel_tag_state: XdgToplevelTagManager,
-    _cursor_shape_state: CursorShapeManagerState,
-    _dmabuf_global: DmabufGlobal,
-    _fractional_scale_state: FractionalScaleManagerState,
-    _idle_inhibit_manager_state: IdleInhibitManagerState,
-    _output_manager_state: OutputManagerState,
-    _pointer_gestures_state: PointerGesturesState,
-    _presentation_state: PresentationState,
-    _viewporter_state: ViewporterState,
-    _xdg_decoration_state: XdgDecorationState,
-    _xdg_dialog_state: XdgDialogState,
-    _text_input_state: TextInputManagerState,
-    _input_method_state: InputMethodManagerState,
-    _virtual_keyboard_state: VirtualKeyboardManagerState,
 }
 
 impl State {
@@ -250,7 +161,6 @@ impl State {
         // The config was validated, so its keymap compiles. Until localed has been heard from,
         // a config that leaves the keymap to it gets xkb's default.
         let mut keymap = config.keyboard.xkb.clone();
-        let cursor_look = crate::cursor::Look::new(&config.cursor);
         if seat.add_keyboard(keymap.to_xkb_config(), 200, 25).is_err() {
             tracing::warn!(
                 ?keymap,
@@ -271,10 +181,13 @@ impl State {
         seat.add_pointer();
         let summon_sender = channel_into(event_loop, Self::summon_picked);
 
-        let (dmabuf_state, dmabuf_global) = init_dmabuf(&dh, backend.renderer());
-        let fade = FadeProgram::compile(backend.renderer()).expect("the fade shader compiles");
-        let blur = crate::blur::BlurPainter::compile(backend.renderer())
-            .expect("the blur shaders compile");
+        // Clients are told of the protocols in the order they're put on offer here, and none
+        // of the apps in daily use has been tried with any other. So the order stays what it
+        // has always been, which has two of Smithay's made here, among custco's own, rather
+        // than in `Protocols::new` with the rest: linux-dmabuf second, after the seat, and
+        // primary selection after blur.
+        let dmabuf = protocols::init_dmabuf(&dh, backend.renderer());
+        let painters = Painters::new(backend.renderer(), &config.cursor);
         let capture = crate::capture::Capture::new(&dh, backend.renderer());
         crate::toplevel_icon::init(&dh);
         crate::toplevel_management::init(&dh);
@@ -283,14 +196,22 @@ impl State {
         crate::blur::init(&dh);
         // What's selected, which a middle click pastes. The clients that can read and set the
         // clipboard from the background can do the same with this.
-        let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
+        let primary_selection = PrimarySelectionState::new::<Self>(&dh);
+        let held = crate::held_commits::HeldCommits::new(&dh, event_loop.handle());
+        let protocols = Protocols::new(
+            &dh,
+            event_loop.handle(),
+            seat_state,
+            dmabuf,
+            primary_selection,
+        );
 
         Self {
             socket_name: init_wayland_listener(display, event_loop),
             display_handle: dh.clone(),
             loop_signal: event_loop.get_signal(),
             start_time: std::time::Instant::now(),
-            held: crate::held_commits::HeldCommits::new(&dh, event_loop.handle()),
+            held,
             frame_log: crate::frame_log::FrameLog::default(),
 
             backend,
@@ -299,35 +220,19 @@ impl State {
             config,
             seat,
             cursor_status: CursorImageStatus::default_named(),
-            painters: Painters {
-                text: TextPainter::new(),
-                titlebar: TitlebarPainter::default(),
-                notices: crate::notices::NoticePainter::default(),
-                overlays: OverlayPainters::new(),
-                bar: BarPainter::new(),
-                fade,
-                blur,
-                cursor: crate::cursor::Cursor::new(cursor_look),
-            },
+            painters,
             overlays: Overlays::default(),
             screenshots_taken,
             layouts: Layouts::new(),
             drag_icon: None,
-            bar_press: None,
             summoning: Picker::default(),
             summon_sender,
-            active_resize: None,
-            resize_ended: None,
-            resize_edge_in_reach: None,
-            handles_updated: std::time::Instant::now(),
-            handles_moving: false,
+            resizing: Resizing::new(),
             idle_inhibitors: Vec::new(),
             pending_popup_grab: None,
             pointer_release_owed: false,
             scroll: None,
-            button_pressed: None,
-            titlebar_press: None,
-            swallowed_buttons: Vec::new(),
+            presses: Presses::default(),
             shell_click: ShellClick::default(),
             quit_requested: None,
             backlight: Backlight::default(),
@@ -338,76 +243,9 @@ impl State {
             rules_version: 0,
             windows_opened: 0,
 
-            // Version 6 has custco tell each surface what scale to draw at (`send_scale` in
-            // `crate::backend`), rather than leave the client to work it out from the screens.
-            compositor_state: CompositorState::new_v6::<Self>(&dh),
-            // No window menu, which Smithay's default would offer.
-            xdg_shell_state: XdgShellState::new_with_capabilities::<Self>(
-                &dh,
-                [
-                    xdg_toplevel::WmCapabilities::Fullscreen,
-                    xdg_toplevel::WmCapabilities::Maximize,
-                    xdg_toplevel::WmCapabilities::Minimize,
-                ],
-            ),
-            shm_state: ShmState::new::<Self>(&dh, vec![]),
-            seat_state,
-            data_device_state: DataDeviceState::new::<Self>(&dh),
-            // Open to every client.
-            ext_data_control_state: ext_data_control::DataControlState::new::<Self, _>(
-                &dh,
-                Some(&primary_selection_state),
-                |_| true,
-            ),
-            wlr_data_control_state: wlr_data_control::DataControlState::new::<Self, _>(
-                &dh,
-                Some(&primary_selection_state),
-                |_| true,
-            ),
-            primary_selection_state,
-            dmabuf_state,
-            foreign_toplevel_list_state: ForeignToplevelListState::new::<Self>(&dh),
+            protocols,
             toplevel_management: Default::default(),
-            kde_decoration_state: KdeDecorationState::new::<Self>(&dh, KdeDecorationMode::Server),
-            layer_shell_state: WlrLayerShellState::new::<Self>(&dh),
-            idle_notifier_state: IdleNotifierState::new(&dh, event_loop.handle()),
-            keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState::new::<Self>(&dh),
-            activation_state: XdgActivationState::new::<Self>(&dh),
-            // How a portal's file dialog names the window of another client as its parent.
-            xdg_foreign_state: XdgForeignState::new::<Self>(&dh),
             toplevel_drags: Default::default(),
-            // What a surface shows: video, a game, a photo. Nothing goes by it yet.
-            _content_type_state: ContentTypeState::new::<Self>(&dh),
-            // Locking the pointer in place or keeping it inside a window, and the motion that
-            // goes on being reported meanwhile, as in `crate::pointer_lock`.
-            _pointer_constraints_state: PointerConstraintsState::new::<Self>(&dh),
-            _relative_pointer_state: RelativePointerManagerState::new::<Self>(&dh),
-            // Buffers of one colour, which save a client making a real one for a plain fill.
-            _single_pixel_buffer_state: SinglePixelBufferState::new::<Self>(&dh),
-            // Pens and the tablets they draw on, as in `crate::tablet`.
-            _tablet_manager_state: TabletManagerState::new::<Self>(&dh),
-            _xdg_system_bell_state: XdgSystemBellState::new::<Self>(&dh),
-            _xdg_toplevel_tag_state: XdgToplevelTagManager::new::<Self>(&dh),
-            // Clients that name the cursor they want, rather than drawing it themselves, all get
-            // custco's, from one theme at one size, at each screen's scale.
-            _cursor_shape_state: CursorShapeManagerState::new::<Self>(&dh),
-            _dmabuf_global: dmabuf_global,
-            _idle_inhibit_manager_state: IdleInhibitManagerState::new::<Self>(&dh),
-            _output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(&dh),
-            _pointer_gestures_state: PointerGesturesState::new::<Self>(&dh),
-            // Frames are timed on the monotonic clock, which is what DRM's vblank timestamps
-            // use.
-            _presentation_state: PresentationState::new::<Self>(&dh, Monotonic::ID as u32),
-            // How Chrome is told its scale, which `preferred_buffer_scale` doesn't reach.
-            _fractional_scale_state: FractionalScaleManagerState::new::<Self>(&dh),
-            _viewporter_state: ViewporterState::new::<Self>(&dh),
-            _xdg_decoration_state: XdgDecorationState::new::<Self>(&dh),
-            // How a window says it's modal, which is one of the things it's placed by.
-            _xdg_dialog_state: XdgDialogState::new::<Self>(&dh),
-            // Input methods, as in `crate::ime`. Open to every client, like the clipboard.
-            _text_input_state: TextInputManagerState::new::<Self>(&dh),
-            _input_method_state: InputMethodManagerState::new::<Self, _>(&dh, |_| true),
-            _virtual_keyboard_state: VirtualKeyboardManagerState::new::<Self, _>(&dh, |_| true),
         }
     }
 
@@ -449,7 +287,7 @@ impl State {
         if self.is_screenshotting() {
             return CursorImageStatus::Named(CursorIcon::Crosshair);
         }
-        if let Some(edge) = self.resize_edge_in_reach {
+        if let Some(edge) = self.resizing.edge_in_reach {
             return CursorImageStatus::Named(handles::cursor_icon(edge));
         }
         // With Win held, being over one of a window's buttons says so too.
@@ -482,7 +320,7 @@ impl State {
             Some(Under::Window(window, WindowPart::Button(button))) => Some((window, button)),
             _ => None,
         };
-        match &self.button_pressed {
+        match &self.presses.title_button {
             // Letting go anywhere else won't do anything, so it only looks pressed while it
             // would.
             Some(pressed) => (under.as_ref() == Some(pressed))
@@ -495,7 +333,7 @@ impl State {
     /// Does what the title bar button that was pressed is for, if the mouse button was let go
     /// over it.
     pub fn release_title_button(&mut self) {
-        let Some(pressed) = self.button_pressed.take() else {
+        let Some(pressed) = self.presses.title_button.take() else {
             return;
         };
         let under = match self.under(self.pointer_location()) {
@@ -785,7 +623,7 @@ impl State {
     pub fn press_bar_entry(&mut self, index: usize) {
         let entries = self.bar_view().map(|view| view.entries);
         let entry = entries.and_then(|entries| entries.into_iter().nth(index));
-        self.bar_press = entry.map(|entry| BarPress {
+        self.presses.bar = entry.map(|entry| BarPress {
             window: entry.window,
             start_x: self.pointer_location().x,
             dragging: false,
@@ -796,7 +634,7 @@ impl State {
     /// bar, going far enough along the bar drags the button to where the pointer is in the
     /// order.
     pub fn bar_pointer_moved(&mut self, location: Point<f64, Logical>) {
-        let Some(press) = &mut self.bar_press else {
+        let Some(press) = &mut self.presses.bar else {
             return;
         };
         if !press.dragging && (location.x - press.start_x).abs() < bar::DRAG_FROM {
@@ -816,7 +654,7 @@ impl State {
     /// Call when the button comes back up after a press on the task bar. A press that didn't
     /// drag the button anywhere was a click on it.
     pub fn release_bar_press(&mut self) {
-        if let Some(press) = self.bar_press.take().filter(|press| !press.dragging) {
+        if let Some(press) = self.presses.bar.take().filter(|press| !press.dragging) {
             self.click_task(&press.window);
         }
     }
@@ -891,29 +729,6 @@ fn channel_into<T: 'static>(
         })
         .expect("the event loop takes a channel");
     sender
-}
-
-fn init_dmabuf(dh: &DisplayHandle, renderer: &mut GlesRenderer) -> (DmabufState, DmabufGlobal) {
-    let formats = renderer.dmabuf_formats();
-    let render_node = EGLDevice::device_for_display(renderer.egl_context().display())
-        .and_then(|device| device.try_get_render_node());
-
-    let mut state = DmabufState::new();
-    // Mesa's EGL needs dmabuf v4 feedback (or wl_drm) to run in clients, so v3 is only a fallback.
-    let feedback = match render_node {
-        Ok(Some(node)) => DmabufFeedbackBuilder::new(node.dev_id(), formats.clone())
-            .build()
-            .ok(),
-        Ok(None) | Err(_) => None,
-    };
-    let global = match feedback {
-        Some(feedback) => state.create_global_with_default_feedback::<State>(dh, &feedback),
-        None => {
-            tracing::warn!("no render node found, GPU-rendered clients may not work");
-            state.create_global::<State>(dh, formats)
-        }
-    };
-    (state, global)
 }
 
 fn init_wayland_listener(display: Display<State>, event_loop: &mut EventLoop<State>) -> OsString {

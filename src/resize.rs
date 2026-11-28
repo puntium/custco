@@ -21,6 +21,33 @@ const MIN_SIZE: (i32, i32) = (96, 48);
 /// How long a window's size stays up after it's been resized, to be read.
 const SIZE_LINGERS: Duration = Duration::from_secs(3);
 
+/// The resize that's going on or just ended, and how the targets for starting one stand
+/// (`crate::handles`).
+pub struct Resizing {
+    /// The window being resized, and the edge or corner it's being resized by.
+    pub active: Option<(Window, ResizeEdge)>,
+    /// The window whose resize last ended, and when, for its size to stay up a moment.
+    pub ended: Option<(Window, Instant)>,
+    /// The edge a click would start resizing, or that's being resized.
+    pub edge_in_reach: Option<ResizeEdge>,
+    /// When the targets were last moved towards where they're going.
+    pub handles_updated: Instant,
+    /// Whether any target is still fading or growing towards where it's going.
+    pub handles_moving: bool,
+}
+
+impl Resizing {
+    pub fn new() -> Self {
+        Self {
+            active: None,
+            ended: None,
+            edge_in_reach: None,
+            handles_updated: Instant::now(),
+            handles_moving: false,
+        }
+    }
+}
+
 pub fn touches_left(edge: ResizeEdge) -> bool {
     matches!(
         edge,
@@ -151,7 +178,7 @@ impl State {
             max_size.h = max_size.h.min(room.max(initial_size.h).max(min_size.h));
         }
 
-        self.active_resize = Some((window.clone(), edge));
+        self.resizing.active = Some((window.clone(), edge));
 
         Some(Resize {
             edge,
@@ -163,22 +190,24 @@ impl State {
 
     /// The window to show the size of: the one being resized, or the one that just was.
     pub fn window_showing_size(&mut self) -> Option<Window> {
-        if let Some((window, _)) = &self.active_resize {
+        if let Some((window, _)) = &self.resizing.active {
             return Some(window.clone());
         }
         let lingering = self
-            .resize_ended
+            .resizing
+            .ended
             .take_if(|(window, ended)| ended.elapsed() >= SIZE_LINGERS || !window.alive())
             .is_none();
-        self.resize_ended
+        self.resizing
+            .ended
             .as_ref()
             .filter(|_| lingering)
             .map(|(window, _)| window.clone())
     }
 
     pub fn finish_resize(&mut self, window: &Window) {
-        self.active_resize = None;
-        self.resize_ended = Some((window.clone(), Instant::now()));
+        self.resizing.active = None;
+        self.resizing.ended = Some((window.clone(), Instant::now()));
 
         let final_serial = window
             .toplevel()

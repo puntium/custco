@@ -31,8 +31,9 @@ use crate::{
     pointer_lock::Hold,
     scroll_move,
     snap::Direction,
-    state::{State, WindowPart},
+    state::{BarPress, State, WindowPart},
     super_hover::{HoverButton, Zone},
+    titlebar::TitleButton,
 };
 
 /// What a key press that custco keeps from the client does.
@@ -253,6 +254,22 @@ const DOUBLE_CLICK_TIME_MS: u32 = 400;
 /// How far the pointer can stray between the presses of a double click.
 const DOUBLE_CLICK_DISTANCE: f64 = 6.0;
 
+/// The presses of the pointer's buttons that custco is in the middle of, each until its
+/// button comes back up or something else is pressed.
+#[derive(Default)]
+pub struct Presses {
+    /// The title bar button the left button went down on, and its window, until it comes back
+    /// up.
+    pub title_button: Option<(Window, TitleButton)>,
+    /// The last press on a title bar, which a second one soon after makes a double click.
+    pub titlebar: Option<TitlebarPress>,
+    /// The buttons whose presses custco kept from the clients, and whose releases it has to
+    /// keep from them too.
+    pub swallowed: Vec<u32>,
+    /// The press on a window's button in the task bar that's still down.
+    pub bar: Option<BarPress>,
+}
+
 /// A press on a window's title bar.
 pub struct TitlebarPress {
     window: Window,
@@ -301,12 +318,12 @@ impl State {
     /// double click.
     fn titlebar_double_clicked(&mut self, window: &Window, time: u32) -> bool {
         let location = self.pointer_location();
-        let double = self.titlebar_press.take().is_some_and(|first| {
+        let double = self.presses.titlebar.take().is_some_and(|first| {
             first.window == *window && is_double_click(first.time, first.location, time, location)
         });
         // A third press starts over, rather than making another double click with the second.
         if !double {
-            self.titlebar_press = Some(TitlebarPress {
+            self.presses.titlebar = Some(TitlebarPress {
                 window: window.clone(),
                 time,
                 location,
@@ -407,7 +424,9 @@ impl State {
             InputEvent::DeviceRemoved { device } => return self.tablet_device_removed(&device),
             _ => return,
         }
-        self.idle_notifier_state.notify_activity(&self.seat);
+        self.protocols
+            .idle_notifier_state
+            .notify_activity(&self.seat);
     }
 
     /// Passes touchpad gestures on to the client under the pointer, through the pointer-gestures
@@ -586,8 +605,8 @@ impl State {
 
         // The client never saw this button go down, so it doesn't see it come up either.
         if state == ButtonState::Released {
-            if let Some(index) = self.swallowed_buttons.iter().position(|b| *b == button) {
-                self.swallowed_buttons.swap_remove(index);
+            if let Some(index) = self.presses.swallowed.iter().position(|b| *b == button) {
+                self.presses.swallowed.swap_remove(index);
                 if button == BTN_LEFT {
                     self.release_bar_press();
                 }
@@ -609,7 +628,7 @@ impl State {
                     if button == BTN_LEFT {
                         hit.overlay.click(self, hit.item);
                     }
-                    self.swallowed_buttons.push(button);
+                    self.presses.swallowed.push(button);
                     return;
                 }
                 // So is a press on the task bar. What it does waits for the button to come
@@ -618,7 +637,7 @@ impl State {
                     if let (BTN_LEFT, BarPart::Entry(index)) = (button, part) {
                         self.press_bar_entry(index);
                     }
-                    self.swallowed_buttons.push(button);
+                    self.presses.swallowed.push(button);
                     return;
                 }
                 Some(Under::Window(window, part)) => {
@@ -634,7 +653,7 @@ impl State {
                                 HoverButton::OnTop => self.toggle_always_on_top(&window),
                                 HoverButton::Remove => self.minimize_or_dismiss(&window),
                             }
-                            self.swallowed_buttons.push(button);
+                            self.presses.swallowed.push(button);
                             return;
                         }
                         // A drag starts before the press goes on, so the client under the
@@ -645,7 +664,7 @@ impl State {
                         (None, WindowPart::Surface(_)) => {}
                         _ if button != BTN_LEFT => {}
                         (None, WindowPart::Button(pressed)) => {
-                            self.button_pressed = Some((window, pressed))
+                            self.presses.title_button = Some((window, pressed))
                         }
                         (None, part) => frame_press = Some((window, part)),
                     }

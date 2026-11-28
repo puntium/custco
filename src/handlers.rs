@@ -100,7 +100,7 @@ use crate::{
 
 impl CompositorHandler for State {
     fn compositor_state(&mut self) -> &mut CompositorState {
-        &mut self.compositor_state
+        &mut self.protocols.compositor_state
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
@@ -174,13 +174,13 @@ impl BufferHandler for State {
 
 impl ShmHandler for State {
     fn shm_state(&self) -> &ShmState {
-        &self.shm_state
+        &self.protocols.shm_state
     }
 }
 
 impl DmabufHandler for State {
     fn dmabuf_state(&mut self) -> &mut DmabufState {
-        &mut self.dmabuf_state
+        &mut self.protocols.dmabuf_state
     }
 
     fn dmabuf_imported(
@@ -203,7 +203,7 @@ impl SeatHandler for State {
     type TouchFocus = WlSurface;
 
     fn seat_state(&mut self) -> &mut SeatState<Self> {
-        &mut self.seat_state
+        &mut self.protocols.seat_state
     }
 
     // The host draws the cursor while nested, so clients' cursors only get used in a session.
@@ -251,7 +251,7 @@ impl SelectionHandler for State {
 
 impl DataDeviceHandler for State {
     fn data_device_state(&self) -> &DataDeviceState {
-        &self.data_device_state
+        &self.protocols.data_device_state
     }
 }
 
@@ -259,7 +259,7 @@ impl DataDeviceHandler for State {
 // the clipboard.
 impl PrimarySelectionHandler for State {
     fn primary_selection_state(&self) -> &PrimarySelectionState {
-        &self.primary_selection_state
+        &self.protocols.primary_selection_state
     }
 }
 
@@ -269,13 +269,13 @@ impl PrimarySelectionHandler for State {
 // they speak.
 impl ext_data_control::DataControlHandler for State {
     fn data_control_state(&self) -> &ext_data_control::DataControlState {
-        &self.ext_data_control_state
+        &self.protocols.ext_data_control_state
     }
 }
 
 impl wlr_data_control::DataControlHandler for State {
     fn data_control_state(&self) -> &wlr_data_control::DataControlState {
-        &self.wlr_data_control_state
+        &self.protocols.wlr_data_control_state
     }
 }
 
@@ -305,7 +305,7 @@ impl OutputHandler for State {
 
 impl XdgShellHandler for State {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
-        &mut self.xdg_shell_state
+        &mut self.protocols.xdg_shell_state
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
@@ -562,7 +562,7 @@ pub(crate) fn send_pending(toplevel: &ToplevelSurface) -> Option<Serial> {
 /// server drawing them.
 impl KdeDecorationHandler for State {
     fn kde_decoration_state(&self) -> &KdeDecorationState {
-        &self.kde_decoration_state
+        &self.protocols.kde_decoration_state
     }
 
     fn new_decoration(&mut self, surface: &WlSurface, _decoration: &OrgKdeKwinServerDecoration) {
@@ -591,7 +591,7 @@ impl KdeDecorationHandler for State {
 
 impl WlrLayerShellHandler for State {
     fn shell_state(&mut self) -> &mut WlrLayerShellState {
-        &mut self.layer_shell_state
+        &mut self.protocols.layer_shell_state
     }
 
     fn new_layer_surface(
@@ -646,7 +646,7 @@ impl WlrLayerShellHandler for State {
 /// it's a dialog like any other: it opens over its parent and stays above it.
 impl XdgForeignHandler for State {
     fn xdg_foreign_state(&mut self) -> &mut XdgForeignState {
-        &mut self.xdg_foreign_state
+        &mut self.protocols.xdg_foreign_state
     }
 }
 
@@ -685,7 +685,7 @@ impl XdgToplevelTagHandler for State {
 
 impl IdleNotifierHandler for State {
     fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<Self> {
-        &mut self.idle_notifier_state
+        &mut self.protocols.idle_notifier_state
     }
 }
 
@@ -704,7 +704,7 @@ impl IdleInhibitHandler for State {
 
 impl KeyboardShortcutsInhibitHandler for State {
     fn keyboard_shortcuts_inhibit_state(&mut self) -> &mut KeyboardShortcutsInhibitState {
-        &mut self.keyboard_shortcuts_inhibit_state
+        &mut self.protocols.keyboard_shortcuts_inhibit_state
     }
 
     fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
@@ -723,7 +723,7 @@ const ACTIVATION_TOKEN_LIFETIME: Duration = Duration::from_secs(10);
 /// token to, as when a link clicked in one app opens in a browser that's already running.
 impl XdgActivationHandler for State {
     fn activation_state(&mut self) -> &mut XdgActivationState {
-        &mut self.activation_state
+        &mut self.protocols.activation_state
     }
 
     /// A token only works when it's made with a serial from input that's no older than the
@@ -739,7 +739,8 @@ impl XdgActivationHandler for State {
     /// through, whatever is wrong with it.
     fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
         // Tokens that were never used would pile up otherwise.
-        self.activation_state
+        self.protocols
+            .activation_state
             .retain_tokens(|_, data| data.timestamp.elapsed() < ACTIVATION_TOKEN_LIFETIME);
 
         let app_id = self.token_requester(&data);
@@ -776,7 +777,7 @@ impl XdgActivationHandler for State {
         surface: WlSurface,
     ) {
         // A token is good for one activation.
-        self.activation_state.remove_token(&token);
+        self.protocols.activation_state.remove_token(&token);
         if token_data.timestamp.elapsed() >= ACTIVATION_TOKEN_LIFETIME {
             tracing::info!(
                 app_id = self
@@ -832,6 +833,7 @@ impl State {
     /// Logs the tag or the description a window was given.
     fn log_toplevel_tag(&self, toplevel: &XdgToplevel, what: &str, value: &str) {
         let window = self
+            .protocols
             .xdg_shell_state
             .get_toplevel(toplevel)
             .and_then(|toplevel| self.window_for_surface(toplevel.wl_surface()));

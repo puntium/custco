@@ -45,7 +45,7 @@ use smithay::{
 pub use crate::scene::elements as scene_elements;
 use crate::{
     bar::BarPainter,
-    config::Config,
+    config::{Config, CursorConfig},
     cursor::Cursor,
     fade::{self, FadeProgram, Faded},
     frame_log,
@@ -84,6 +84,22 @@ pub struct Painters {
     pub fade: FadeProgram,
     pub blur: crate::blur::BlurPainter,
     pub cursor: Cursor,
+}
+
+impl Painters {
+    /// Loads the fonts and the cursors the config file asks for, and compiles the shaders.
+    pub fn new(renderer: &mut GlesRenderer, cursor: &CursorConfig) -> Self {
+        Self {
+            text: TextPainter::new(),
+            titlebar: TitlebarPainter::default(),
+            notices: NoticePainter::default(),
+            overlays: OverlayPainters::new(),
+            bar: BarPainter::new(),
+            fade: FadeProgram::compile(renderer).expect("the fade shader compiles"),
+            blur: crate::blur::BlurPainter::compile(renderer).expect("the blur shaders compile"),
+            cursor: Cursor::new(crate::cursor::Look::new(cursor)),
+        }
+    }
 }
 
 /// What custco draws on and takes input from.
@@ -175,9 +191,9 @@ impl State {
         let scale = output.current_scale().fractional_scale();
         self.config_notice.is_some()
             || self.quit_requested.is_some()
-            || self.resize_ended.is_some()
+            || self.resizing.ended.is_some()
             || self.overlays_moving()
-            || self.handles_moving
+            || self.resizing.handles_moving
             || self
                 .scroll
                 .as_ref()

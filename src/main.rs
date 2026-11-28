@@ -43,6 +43,7 @@ mod picker;
 mod placement;
 mod pointer_lock;
 mod power_key;
+mod protocols;
 mod reload;
 mod resize;
 mod rules;
