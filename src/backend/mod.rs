@@ -196,12 +196,14 @@ impl Marks {
 }
 
 impl State {
-    /// Asks for every screen to be drawn again, because something on it may have changed. As
-    /// the root compositor, screens are drawn only when asked; nested, every frame the host
-    /// asks for is drawn anyway.
+    /// Asks for every screen to be drawn again, because something on it may have changed.
+    /// Screens are drawn only when asked, nested as well as as the root compositor, so
+    /// whatever changes what's on screen has to call this, or be something `animating` knows
+    /// of.
     pub fn queue_redraw(&mut self) {
-        if self.backend.is_session() {
-            self.queue_session_redraw();
+        match self.backend {
+            Backend::Session(_) => self.queue_session_redraw(),
+            Backend::Nested(_) => wayland::schedule_redraw(self),
         }
     }
 

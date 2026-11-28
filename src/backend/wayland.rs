@@ -29,7 +29,10 @@ use smithay::{
     desktop::{layer_map_for_output, utils::OutputPresentationFeedback},
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
-        calloop::EventLoop,
+        calloop::{
+            timer::{TimeoutAction, Timer},
+            EventLoop, LoopHandle, RegistrationToken,
+        },
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::Display,
     },
@@ -120,6 +123,13 @@ pub struct Nested {
     frame_pending: bool,
     /// The presentation feedback for that frame, answered when the host says it's done.
     presentation: Option<OutputPresentationFeedback>,
+    /// The next draw, while one is set up.
+    redraw_timer: Option<RegistrationToken>,
+    /// The earliest the next draw can start, on the monotonic clock. A draw that sent the host
+    /// nothing has no frame of the host's to wait for, so the one after it waits out a frame
+    /// of custco's own instead, rather than follow straight on.
+    next_draw: Duration,
+    handle: LoopHandle<'static, State>,
 
     seat: input::Seat,
     qh: QueueHandle<State>,
@@ -324,6 +334,9 @@ pub fn start(
         configured: false,
         frame_pending: false,
         presentation: None,
+        redraw_timer: None,
+        next_draw: Duration::ZERO,
+        handle: event_loop.handle(),
         seat,
         qh,
         connection: connection.clone(),
@@ -338,7 +351,7 @@ pub fn start(
     output.create_global::<State>(&state.display_handle);
     state.space.map_output(&output, (0, 0));
 
-    // Wait for the first configure, which draws the first frame.
+    // Wait for the first configure, which sets up the first draw.
     queue.roundtrip(&mut state)?;
     WaylandSource::new(connection, queue)
         .insert(event_loop.handle())
@@ -487,24 +500,78 @@ fn inhibit_shortcuts(
     Some(manager.inhibit_shortcuts(surface, seat, qh, ()))
 }
 
-/// Draws a frame and sends it to the host.
+/// Sets up the next draw, unless one is already set up or a frame is still with the host,
+/// which sets one up when it says it's done with it. This is what `schedule_repaint` is to the
+/// root compositor, with the host's frame callbacks standing where the vblanks do.
+pub(super) fn schedule_redraw(state: &mut State) {
+    let nested = nested(state);
+    if !nested.configured || nested.redraw_timer.is_some() || nested.frame_pending {
+        return;
+    }
+    let delay = nested.next_draw.saturating_sub(monotonic_now());
+    let timer = nested
+        .handle
+        .insert_source(Timer::from_duration(delay), |_, _, state| {
+            self::nested(state).redraw_timer = None;
+            redraw(state);
+            TimeoutAction::Drop
+        });
+    match timer {
+        Ok(timer) => nested.redraw_timer = Some(timer),
+        Err(error) => tracing::error!(%error, "failed to schedule a redraw"),
+    }
+}
+
+/// Draws a frame, and sends it to the host if there's anything new in it.
 fn redraw(state: &mut State) {
-    if !nested(state).configured {
+    let nested = nested(state);
+    if !nested.configured || nested.frame_pending {
         return;
     }
     // The host doesn't say when a frame will reach its screen. The one after the last is as
     // good a guess as any.
-    let output = nested(state).output.clone();
+    let output = nested.output.clone();
     let started = monotonic_now();
     let shown_at = started + FRAME;
     state.release_commits_timed_for(&output, shown_at);
     state.before_frame();
+    let sent = draw(state, &output);
+    state.after_frame(&output);
+
+    let queued = sent == Some(true);
+    let nested = self::nested(state);
+    nested.frame_pending = queued;
+    nested.next_draw = if queued { started } else { started + FRAME };
+    // The commits this frame let through go into the next one, which has to be drawn even if
+    // this one had nothing new in it, as does one for a commit whose time is coming.
+    let released = state.apply_released_commits();
+    state.frame_log.record(|| {
+        Record::Draw(Draw {
+            screen: output.name(),
+            started,
+            took: monotonic_now().saturating_sub(started),
+            queued,
+            plan: None,
+        })
+    });
+    let more = sent.is_none() || released || state.held.due_soon(Some(&output));
+    // With no frame gone to the host, it won't be saying it's done with one, which is what
+    // sets up the next draw. Until something asks for one, nothing needs drawing, unless
+    // something is moving by itself or this draw went wrong and has to be tried again.
+    if !queued && (more || state.animating(&output)) {
+        schedule_redraw(state);
+    }
+}
+
+/// Renders a frame, and sends it to the host unless it came out the same as the last one.
+/// Returns whether it was sent, or `None` when drawing went wrong.
+fn draw(state: &mut State, output: &Output) -> Option<bool> {
     let cursor = state.cursor_image();
     let pointer = state.pointer().current_location();
     // Only captures that show the cursor on a window need to know.
     let pointed_window = state
         .capture
-        .has_work(&state.space, &output)
+        .has_work(&state.space, output)
         .then(|| state.window_contents_under(pointer))
         .flatten();
     let marks = state.marks();
@@ -526,6 +593,7 @@ fn redraw(state: &mut State) {
         nested.egl_surface.resize(size.w, size.h, 0, 0);
         nested.egl_size = Some(size);
     }
+    let age = buffer_age(nested);
     // The capture border goes over everything, and the scene comes last, so that captures can
     // take it on its own.
     let mut elements =
@@ -533,12 +601,12 @@ fn redraw(state: &mut State) {
             .capture
             .border_elements(&state.space, &nested.output, scale, Instant::now());
     let scene_start = elements.len();
-    {
+    let has_damage = {
         let mut framebuffer = match nested.renderer.bind(&mut nested.egl_surface) {
             Ok(framebuffer) => framebuffer,
             Err(error) => {
                 tracing::error!(?error, "failed to bind the framebuffer");
-                return;
+                return None;
             }
         };
         elements.extend(scene_elements(
@@ -552,37 +620,51 @@ fn redraw(state: &mut State) {
         match nested.damage_tracker.render_output(
             &mut nested.renderer,
             &mut framebuffer,
-            0,
+            age,
             &elements,
             BACKGROUND,
         ) {
             Ok(result) => {
-                nested.presentation = Some(take_presentation_feedback(
-                    &state.space,
-                    &nested.output,
-                    &result.states,
-                ));
+                let has_damage = result.damage.is_some();
+                // Surfaces whose changes didn't make it into a frame keep their feedback for
+                // the next.
+                if has_damage {
+                    nested.presentation = Some(take_presentation_feedback(
+                        &state.space,
+                        &nested.output,
+                        &result.states,
+                    ));
+                }
+                // After the feedback is taken, which is what settles the screen each surface
+                // goes by.
                 state.held.frame_drawn(&nested.output, &result.states);
+                has_damage
             }
-            Err(error) => tracing::error!(?error, "failed to render the output"),
+            Err(error) => {
+                tracing::error!(?error, "failed to render the output");
+                return None;
+            }
+        }
+    };
+
+    let mut sent = Some(has_damage);
+    if has_damage {
+        // The swap commits the surface, so everything else for this frame goes before it.
+        match &nested.fractional {
+            Some((_, viewport)) => viewport.set_destination(nested.size.w, nested.size.h),
+            None if nested.surface.version() >= 3 => {
+                nested.surface.set_buffer_scale(nested.scale.integer());
+            }
+            None => {}
+        }
+        nested.surface.frame(&nested.qh, ());
+        if let Err(error) = nested.egl_surface.swap_buffers(None) {
+            tracing::error!(%error, "failed to submit the frame");
+            sent = None;
         }
     }
 
-    // The swap commits the surface, so everything else for this frame goes before it.
-    match &nested.fractional {
-        Some((_, viewport)) => viewport.set_destination(nested.size.w, nested.size.h),
-        None if nested.surface.version() >= 3 => {
-            nested.surface.set_buffer_scale(nested.scale.integer());
-        }
-        None => {}
-    }
-    nested.surface.frame(&nested.qh, ());
-    nested.frame_pending = true;
-    if let Err(error) = nested.egl_surface.swap_buffers(None) {
-        tracing::error!(%error, "failed to submit the frame");
-    }
-
-    if state.capture.has_work(&state.space, &output) {
+    if state.capture.has_work(&state.space, output) {
         // The host draws the cursor on screen, but captures that want it get custco's.
         let mut pointer = capture::Pointer {
             cursor: &mut state.painters.cursor,
@@ -594,23 +676,29 @@ fn redraw(state: &mut State) {
         state.capture.serve(
             &mut nested.renderer,
             &state.space,
-            &output,
+            output,
             &elements[scene_start..],
             &mut pointer,
         );
     }
-    state.after_frame(&output);
-    // What this frame let through shows in the next, which the host asks for.
-    state.apply_released_commits();
-    state.frame_log.record(|| {
-        Record::Draw(Draw {
-            screen: output.name(),
-            started,
-            took: monotonic_now().saturating_sub(started),
-            queued: true,
-            plan: None,
-        })
-    });
+    sent
+}
+
+/// How many frames ago the buffer about to be drawn into was last drawn, which says how much
+/// of it is stale, or 0 when there's no telling, and all of it has to be drawn. The damage
+/// tracker only finds a frame to have nothing new in it when it's told an age, so this is also
+/// what lets a custco with nothing going on stop drawing.
+fn buffer_age(nested: &Nested) -> usize {
+    // EGL only tells the age of the surface that's being drawn to.
+    // SAFETY: the context is only ever current on this thread.
+    let current = unsafe {
+        nested
+            .renderer
+            .egl_context()
+            .make_current_with_surface(&nested.egl_surface)
+    };
+    let age = current.ok().and_then(|()| nested.egl_surface.buffer_age());
+    age.map_or(0, |age| age.max(0) as usize)
 }
 
 /// Picks up a change of size or scale.
@@ -619,9 +707,7 @@ fn rescale(state: &mut State) {
     nested(state).update_output();
     // Windows have a different amount of room now.
     state.arrange_outputs();
-    if !nested(state).frame_pending {
-        redraw(state);
-    }
+    schedule_redraw(state);
 }
 
 impl Dispatch<XdgWmBase, ()> for State {
@@ -682,11 +768,14 @@ impl Dispatch<XdgSurface, ()> for State {
         if let Some(size) = resized {
             nested.size = size;
         }
-        // Once frames are going, the next one picks the new size up.
         if first || resized.is_some() {
             rescale(state);
-        } else if !self::nested(state).frame_pending {
-            redraw(state);
+        } else if nested.egl_size.is_some() {
+            // Nothing to draw differently, but the host only takes the configure as
+            // acknowledged with a commit, and there may be no frame coming to bring one.
+            // Before the first frame there is, and it has to be what the window's first buffer
+            // comes with.
+            nested.surface.commit();
         }
     }
 }
@@ -731,7 +820,9 @@ impl Dispatch<WlCallback, ()> for State {
                     wp_presentation_feedback::Kind::empty(),
                 );
             }
-            redraw(state);
+            // Whatever changed for that frame may well still be changing, so another follows
+            // it. Things stop once a frame comes out with nothing new in it.
+            schedule_redraw(state);
         }
     }
 }

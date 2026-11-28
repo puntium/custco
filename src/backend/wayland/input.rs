@@ -549,6 +549,12 @@ impl input::GestureSwipeEndEvent<HostInput> for GestureEnd {}
 impl input::GesturePinchEndEvent<HostInput> for GestureEnd {}
 impl input::GestureHoldEndEvent<HostInput> for GestureEnd {}
 
+/// Passes on something the host's seat did, and has a frame drawn in case it shows.
+fn deliver(state: &mut State, event: InputEvent<HostInput>) {
+    state.process_input_event(event);
+    state.queue_redraw();
+}
+
 impl Dispatch<WlSeat, ()> for State {
     fn event(
         state: &mut Self,
@@ -787,7 +793,7 @@ impl Dispatch<WlPointer, ()> for State {
             }
             _ => return,
         };
-        state.process_input_event(event);
+        deliver(state, event);
     }
 }
 
@@ -876,14 +882,13 @@ impl Dispatch<WlKeyboard, ()> for State {
                     _ => return,
                 };
                 let count = input.pressed.len() as u32;
-                state.process_input_event(InputEvent::<HostInput>::Keyboard {
-                    event: KeyEvent {
-                        time,
-                        key,
-                        state: key_state,
-                        count,
-                    },
-                });
+                let event = KeyEvent {
+                    time,
+                    key,
+                    state: key_state,
+                    count,
+                };
+                deliver(state, InputEvent::Keyboard { event });
             }
             // Keys held when the keyboard leaves are let go of, rather than left stuck down
             // until they're pressed again.
@@ -899,14 +904,13 @@ fn release_keys(state: &mut State) {
     let time = input.key_time;
     let keys = std::mem::take(&mut input.pressed);
     for (index, key) in keys.iter().enumerate().rev() {
-        state.process_input_event(InputEvent::<HostInput>::Keyboard {
-            event: KeyEvent {
-                time,
-                key: *key,
-                state: KeyState::Released,
-                count: index as u32,
-            },
-        });
+        let event = KeyEvent {
+            time,
+            key: *key,
+            state: KeyState::Released,
+            count: index as u32,
+        };
+        deliver(state, InputEvent::Keyboard { event });
     }
 }
 
@@ -943,7 +947,7 @@ impl Dispatch<ZwpPointerGestureSwipeV1, ()> for State {
             },
             _ => return,
         };
-        state.process_input_event(event);
+        deliver(state, event);
     }
 }
 
@@ -986,7 +990,7 @@ impl Dispatch<ZwpPointerGesturePinchV1, ()> for State {
             },
             _ => return,
         };
-        state.process_input_event(event);
+        deliver(state, event);
     }
 }
 
@@ -1014,7 +1018,7 @@ impl Dispatch<ZwpPointerGestureHoldV1, ()> for State {
             },
             _ => return,
         };
-        state.process_input_event(event);
+        deliver(state, event);
     }
 }
 
