@@ -20,7 +20,7 @@ use wayland_protocols_wlr::foreign_toplevel::v1::server::{
     zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
 };
 
-use crate::{backend::is_activated, fullscreen, layouts, snap, state::State, titlebar};
+use crate::{backend::is_activated, fullscreen, snap, state::State, titlebar};
 
 const VERSION: u32 = 3;
 
@@ -275,7 +275,7 @@ impl State {
             app_id: app_id.unwrap_or_default(),
             activated: is_activated(window),
             maximized: snap::is_maximized(window),
-            minimized: layouts::is_minimized(window),
+            minimized: self.layouts.is_minimized(window),
             fullscreen: fullscreen::is_fullscreen(window),
             output: output.map(|output| output.downgrade()),
             parent: self.parent_of(window),
@@ -374,7 +374,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ZwlrForeignToplevelManagerV1> for Sta
             // As the window's own minimize request is taken.
             Request::SetMinimized => state.minimize_or_dismiss(&window),
             Request::UnsetMinimized => {
-                if layouts::is_minimized(&window) {
+                if state.layouts.is_minimized(&window) {
                     state.reveal_window(&window);
                 }
             }

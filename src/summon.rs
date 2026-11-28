@@ -28,7 +28,6 @@ impl State {
         let entries: Vec<(Window, String)> = self
             .layouts
             .windows()
-            .iter()
             .filter(|window| self.can_summon(window))
             .map(|window| (window.clone(), self.summon_line(window)))
             .collect();

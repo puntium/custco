@@ -63,7 +63,6 @@ impl State {
         let identifier = handle.identifier();
         self.layouts
             .windows()
-            .iter()
             .find(|window| handle_of(window).is_some_and(|own| own.identifier() == identifier))
             .cloned()
     }

@@ -532,7 +532,7 @@ impl State {
         let Some(finder) = &mut self.overlays.finder else {
             return;
         };
-        let open: Vec<&Window> = self.layouts.windows().iter().collect();
+        let open: Vec<&Window> = self.layouts.windows().collect();
         let alive = |entry: &Entry| entry.window.alive() && open.contains(&&entry.window);
         if !finder.entries.iter().all(alive) {
             let chosen = finder.entries.iter().filter(|entry| entry.matches);

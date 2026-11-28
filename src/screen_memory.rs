@@ -35,9 +35,7 @@ use smithay::{
     utils::{Logical, Rectangle},
 };
 
-use crate::{
-    claim, fullscreen, geometry::overlap_area, layouts, snap::Kept, state::State, titlebar,
-};
+use crate::{claim, fullscreen, geometry::overlap_area, snap::Kept, state::State, titlebar};
 
 /// How many screens a window remembers its place on. A real monitor is one, but a nested
 /// custco's screen is another one at every size its window is dragged through.
@@ -136,12 +134,12 @@ fn remembered(window: &Window) -> &Remembered {
     window.user_data().get_or_insert(Remembered::default)
 }
 
-/// Whether the screens-changing code has a say in where `window` is.
-fn is_remembered(window: &Window) -> bool {
-    layouts::is_desktop_window(window) && !fullscreen::is_fullscreen(window)
-}
-
 impl State {
+    /// Whether the screens-changing code has a say in where `window` is.
+    fn is_remembered(&self, window: &Window) -> bool {
+        self.layouts.is_desktop_window(window) && !fullscreen::is_fullscreen(window)
+    }
+
     /// The screens that are lit, each with the output it is and where that is.
     fn lit_screens(&self) -> Vec<(Screen, Output, Rectangle<i32, Logical>)> {
         self.space
@@ -176,7 +174,7 @@ impl State {
     pub fn remember_window_places(&mut self) {
         let screens = self.lit_screens();
         for window in self.layouts.windows() {
-            if !is_remembered(window) {
+            if !self.is_remembered(window) {
                 continue;
             }
             // A window in the middle of a drag isn't anywhere it's meant to stay.
@@ -219,9 +217,11 @@ impl State {
             .map(|(screen, ..)| screen.clone());
 
         let stack: Vec<Window> = self.space.elements().cloned().collect();
-        let windows: Vec<Window> = self.layouts.windows().to_vec();
+        let windows = self.layouts.windows();
+        let windows = windows.filter(|window| self.is_remembered(window));
+        let windows: Vec<Window> = windows.cloned().collect();
         let mut restored = 0;
-        for window in windows.iter().filter(|window| is_remembered(window)) {
+        for window in &windows {
             let Some(here) = self.kept_anywhere(window) else {
                 continue;
             };

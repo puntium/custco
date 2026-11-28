@@ -282,7 +282,7 @@ impl State {
             // Every window, whichever layout shows it. The ones never used keep this order
             // at the end: the ones on screen from the top of the stack down, then the rest.
             let mut windows: Vec<Window> = self.space.elements().rev().cloned().collect();
-            let others = self.layouts.windows().iter();
+            let others = self.layouts.windows();
             let others: Vec<Window> = others
                 .filter(|window| !self.is_on_screen(window))
                 .cloned()
@@ -465,8 +465,8 @@ impl State {
             return;
         };
         let chosen = switcher.windows[switcher.cursor].clone();
-        let open = self.layouts.windows();
-        switcher.windows.retain(|window| open.contains(window));
+        let open: Vec<&Window> = self.layouts.windows().collect();
+        switcher.windows.retain(|window| open.contains(&window));
         if switcher.windows.is_empty() {
             self.overlays.switcher = None;
             self.refresh_pointer_focus();
@@ -499,7 +499,7 @@ impl State {
     /// How faded each window is at `now`, leaving out the ones that aren't at all. The windows
     /// off screen are in it, since one may still be drawn, fading out where it was.
     pub fn window_fades(&self, now: Instant) -> Vec<(Window, f32)> {
-        let off_screen = self.layouts.windows().iter();
+        let off_screen = self.layouts.windows();
         self.space
             .elements()
             .chain(off_screen.filter(|window| !self.is_on_screen(window)))

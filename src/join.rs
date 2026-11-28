@@ -19,7 +19,7 @@ use smithay::{
 };
 
 use self::protocol::custco_layouts_v1::{self, CustcoLayoutsV1};
-use crate::{globals::plain_global, layouts::LayoutId, state::State};
+use crate::{globals::plain_global, layouts::Joining, state::State};
 
 #[allow(
     clippy::all,
@@ -77,14 +77,6 @@ impl Dispatch<CustcoLayoutsV1, ()> for State {
             custco_layouts_v1::Request::Destroy => {}
         }
     }
-}
-
-/// How a new window asked to join a layout.
-pub enum Joining {
-    /// The layout a window it named is in.
-    Beside(LayoutId),
-    /// Whichever layout suits, since it named no window, or one that has no layout.
-    Wherever,
 }
 
 impl State {

@@ -850,7 +850,6 @@ impl State {
     pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
         self.layouts
             .windows()
-            .iter()
             .find(|window| window.toplevel().is_some_and(|t| t.wl_surface() == surface))
             .cloned()
     }

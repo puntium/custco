@@ -61,7 +61,7 @@ impl State {
                 title,
             }
         };
-        self.layouts.windows().iter().map(listed).collect()
+        self.layouts.windows().map(listed).collect()
     }
 }
 
