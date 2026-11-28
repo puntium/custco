@@ -222,10 +222,15 @@ impl State {
         // Moves read the margin as they go.
         let margin_changed = *window_margin != old.window_margin;
         let cursor_changed = *cursor != old.cursor;
-        let arrangement_changed =
-            margin_changed || *window_rules != old.window_rules || *terminal != old.terminal;
+        let rules_changed = *window_rules != old.window_rules;
+        let arrangement_changed = margin_changed || rules_changed || *terminal != old.terminal;
         let look = Look::new(cursor);
 
+        // What the old rules gave each window is out of date, and has to be before anything
+        // below asks what the rules give.
+        if rules_changed {
+            self.rules_version += 1;
+        }
         if keymap_changed {
             self.refresh_keymap();
         }

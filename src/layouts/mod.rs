@@ -69,7 +69,6 @@ use crate::{
     backend::is_activated,
     bar::{BarEntry, BarView},
     claim::{self, Claim},
-    config::WindowNames,
     dialogs, fade, fullscreen,
     handlers::send_pending,
     identity, launch,
@@ -340,18 +339,6 @@ impl State {
             start_hidden(window, location);
         }
         self.queue_redraw();
-    }
-
-    /// What the config file's window rules give `window`, as it is now.
-    pub fn window_properties_of(&self, window: &Window) -> crate::config::WindowProperties {
-        let (title, app_id) = identity::toplevel_names(window);
-        let app_id = app_id.unwrap_or_default();
-        let command = identity::command_of(window);
-        self.config.window_properties(&WindowNames {
-            title: &title,
-            app_id: &app_id,
-            command: &command,
-        })
     }
 
     /// Whether `window` is a terminal of the kind that goes in managed layouts: Ghostty, or

@@ -189,6 +189,10 @@ pub struct State {
     pub config_notice: Option<(crate::reload::ConfigNotice, std::time::Instant)>,
     /// Screen captures in progress.
     pub capture: crate::capture::Capture,
+    /// How many times the config file's window rules have changed since custco started, for
+    /// what was worked out from them (`State::window_properties_of`) to be told from what's
+    /// out of date.
+    pub rules_version: u64,
     windows_opened: i32,
 
     pub compositor_state: CompositorState,
@@ -331,6 +335,7 @@ impl State {
             keymap,
             config_notice: None,
             capture,
+            rules_version: 0,
             windows_opened: 0,
 
             // Version 6 has custco tell each surface what scale to draw at (`send_scale` in
