@@ -3,15 +3,13 @@
 //! The top and bottom of the screen don't squeeze, but windows stop at them. Windows keep the
 //! same margin from every side as snapped ones.
 
-use std::cell::RefCell;
-
 use smithay::{
     desktop::Window,
     utils::{Logical, Point, Rectangle, Serial, Size},
 };
 
 use crate::{
-    fullscreen,
+    claim::{self, Claim},
     resize::{has_committed, window_size_limits},
     state::State,
     titlebar,
@@ -25,8 +23,10 @@ pub struct Squeeze {
     max: Size<i32, Logical>,
 }
 
-/// Where a moved window is, and should be.
-struct Placement {
+/// Where a moved window is, and should be. It's the window's claim (`crate::claim`) from the
+/// first step of the move until something else places the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moved {
     /// Where the frame would be if nothing stopped it. A later move starts from here, so it
     /// can undo a squeeze.
     free: Rectangle<i32, Logical>,
@@ -40,37 +40,48 @@ struct Placement {
     last_serial: Option<Serial>,
 }
 
-type WindowPlacement = RefCell<Option<Placement>>;
+impl Moved {
+    /// Whether the window is still being laid out against where the move put it.
+    pub fn is_laying_out(&self) -> bool {
+        self.laying_out
+    }
 
-fn placement_of(window: &Window) -> &WindowPlacement {
-    window.user_data().get_or_insert(WindowPlacement::default)
+    /// A window that a move left at `frame`, still being laid out against it or not.
+    #[cfg(test)]
+    pub fn resting_at(frame: Rectangle<i32, Logical>, laying_out: bool) -> Self {
+        Self {
+            free: frame,
+            target: frame,
+            area: frame,
+            moving: false,
+            laying_out,
+            last_serial: None,
+        }
+    }
 }
 
-/// Whether `window` is still being laid out against where a move put it.
-pub fn is_laying_out(window: &Window) -> bool {
-    placement_of(window)
-        .borrow()
-        .as_ref()
-        .is_some_and(|placement| placement.laying_out)
+/// How the last move left `window`, if nothing has placed it since.
+fn moved(window: &Window) -> Option<Moved> {
+    match claim::of(window) {
+        Claim::Moved(moved) => Some(moved),
+        _ => None,
+    }
 }
 
 impl State {
     /// Sets up a move of `window`, which can then squeeze it.
     pub fn begin_squeeze(&mut self, window: &Window) -> Option<Squeeze> {
+        let frame = self.window_frame(window)?;
         // A fullscreen window stays put.
-        if fullscreen::is_fullscreen(window) {
+        if !claim::change(window, Claim::begin_move) {
             return None;
         }
-        let frame = self.window_frame(window)?;
-        self.drop_resize_anchor(window);
 
         // A window still squeezed from the last move picks up where that left off, unless
         // something else has moved or resized it since.
-        let free_start = placement_of(window)
-            .borrow()
-            .as_ref()
-            .filter(|placement| placement.laying_out || placement.target == frame)
-            .map_or(frame, |placement| placement.free);
+        let free_start = moved(window)
+            .filter(|moved| moved.laying_out || moved.target == frame)
+            .map_or(frame, |moved| moved.free);
 
         let (min, max) = window
             .toplevel()
@@ -87,8 +98,10 @@ impl State {
     }
 
     /// Moves `window` by `delta` from where the move started, or as near as it fits in
-    /// `area`, squeezing it against the sides it's pushed into. Returns how far it actually
-    /// went, leaving out pushing that changes nothing, and the frame it's getting.
+    /// `area`, squeezing it against the sides it's pushed into. Wherever that leaves it is
+    /// its new unsnapped place. Returns how far it actually went, leaving out pushing that
+    /// changes nothing, and the frame it's getting. A window that went fullscreen since the
+    /// move started stays put, and nothing is returned for it.
     pub fn squeeze_move(
         &mut self,
         window: &Window,
@@ -96,7 +109,11 @@ impl State {
         delta: Point<f64, Logical>,
         area: Rectangle<i32, Logical>,
         activate: bool,
-    ) -> (Point<f64, Logical>, Rectangle<i32, Logical>) {
+    ) -> Option<(Point<f64, Logical>, Rectangle<i32, Logical>)> {
+        if matches!(claim::of(window), Claim::Fullscreen(_)) {
+            return None;
+        }
+        self.forget_snap(window);
         let area = inset_for_moves(area, self.config.window_margin);
         let mut free = squeeze.free_start;
         free.loc = (free.loc.to_f64() + delta).to_i32_round();
@@ -109,70 +126,62 @@ impl State {
             serial = toplevel.send_pending_configure();
         }
 
-        {
-            let mut placement = placement_of(window).borrow_mut();
-            let last_serial = serial.or(placement.as_ref().and_then(|p| p.last_serial));
-            *placement = Some(Placement {
-                free,
-                target,
-                area,
-                moving: true,
-                laying_out: true,
-                last_serial,
-            });
-        }
+        let last_serial = serial.or(moved(window).and_then(|moved| moved.last_serial));
+        let moved = Moved {
+            free,
+            target,
+            area,
+            moving: true,
+            laying_out: true,
+            last_serial,
+        };
+        claim::change(window, |claim| claim.moved(moved));
         self.lay_out_squeezed(window, activate);
 
-        ((free.loc - squeeze.free_start.loc).to_f64(), target)
+        Some(((free.loc - squeeze.free_start.loc).to_f64(), target))
     }
 
     /// Call when a move ends, leaving the window to settle into its last place.
     pub fn end_squeeze(&mut self, window: &Window) {
-        if let Some(placement) = placement_of(window).borrow_mut().as_mut() {
-            placement.moving = false;
-            placement.laying_out = !settled(window, placement);
-        }
+        claim::change(window, |claim| {
+            if let Claim::Moved(moved) = claim {
+                moved.moving = false;
+                moved.laying_out = !settled(window, moved);
+            }
+        });
     }
 
-    /// Forgets how a window was squeezed, for when something else is placing it.
-    pub fn drop_squeeze(&mut self, window: &Window) {
-        *placement_of(window).borrow_mut() = None;
-    }
-
-    /// Call after a window commits, to keep it where a move put it at its new size.
-    pub fn apply_squeeze(&mut self, window: &Window) {
-        if !is_laying_out(window) {
-            return;
-        }
+    /// Call after a window that's being laid out against where a move put it commits, to
+    /// keep it there at its new size.
+    pub fn lay_out_moved(&mut self, window: &Window) {
         self.lay_out_squeezed(window, false);
 
-        if let Some(placement) = placement_of(window).borrow_mut().as_mut() {
-            if !placement.moving && settled(window, placement) {
-                placement.laying_out = false;
+        claim::change(window, |claim| {
+            if let Claim::Moved(moved) = claim {
+                if !moved.moving && settled(window, moved) {
+                    moved.laying_out = false;
+                }
             }
-        }
+        });
     }
 
-    /// Puts the window where its placement says, at whatever size it is right now.
+    /// Puts the window where its move has it, at whatever size it is right now.
     fn lay_out_squeezed(&mut self, window: &Window, activate: bool) {
-        let location = {
-            let placement = placement_of(window).borrow();
-            let Some(placement) = placement.as_ref() else {
-                return;
-            };
-            let size = window.geometry().size;
-            let titlebar = titlebar::height(window);
-            let frame = (size.w, size.h + titlebar).into();
-            align(frame, placement.target, placement.area) + Point::from((0, titlebar))
+        let Some(moved) = moved(window) else {
+            return;
         };
+        let size = window.geometry().size;
+        let titlebar = titlebar::height(window);
+        let frame = (size.w, size.h + titlebar).into();
+        let location = align(frame, moved.target, moved.area) + Point::from((0, titlebar));
         if activate || self.space.element_location(window) != Some(location) {
             self.map_window(window, location, activate);
         }
     }
 }
 
-fn settled(window: &Window, placement: &Placement) -> bool {
-    placement
+fn settled(window: &Window, moved: &Moved) -> bool {
+    moved
         .last_serial
         .is_none_or(|serial| has_committed(window, serial))
 }

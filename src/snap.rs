@@ -1,5 +1,3 @@
-use std::cell::RefCell;
-
 use smithay::{
     desktop::Window,
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
@@ -8,7 +6,11 @@ use smithay::{
 };
 
 use crate::handlers::send_pending;
-use crate::{fullscreen, state::State, titlebar};
+use crate::{
+    claim::{self, Claim},
+    state::State,
+    titlebar,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
@@ -118,17 +120,28 @@ fn next_place(place: Option<Place>, direction: Direction) -> Option<Place> {
     }
 }
 
-/// A snapped or maximized window, and where it goes back to.
+/// A snapped or maximized window, and where it goes back to. It's the window's claim
+/// (`crate::claim`) for as long as the snap lasts.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Snapped {
+pub struct Snapped {
     place: Place,
     unsnapped: Rectangle<i32, Logical>,
 }
 
-type WindowSnap = RefCell<Option<Snapped>>;
+impl Snapped {
+    fn is_maximized(&self) -> bool {
+        self.place == Place::Maximized
+    }
 
-/// A window's snap, set aside while it's fullscreen, to go back to afterwards.
-pub struct SetAside(Option<Snapped>);
+    /// A window maximized from `unsnapped`.
+    #[cfg(test)]
+    pub fn maximized_from(unsnapped: Rectangle<i32, Logical>) -> Self {
+        Self {
+            place: Place::Maximized,
+            unsnapped,
+        }
+    }
+}
 
 /// Where a window is and how it's snapped.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -156,10 +169,6 @@ impl Kept {
     }
 }
 
-fn snap_of(window: &Window) -> &WindowSnap {
-    window.user_data().get_or_insert(WindowSnap::default)
-}
-
 impl State {
     /// Steps the focused window through the snap slots.
     pub fn snap_focused_window(&mut self, direction: Direction) {
@@ -177,7 +186,8 @@ impl State {
         let Some(here) = self.space.element_geometry(&window) else {
             return;
         };
-        if fullscreen::is_fullscreen(&window) {
+        let claim = claim::of(&window);
+        if matches!(claim, Claim::Fullscreen(_)) {
             return;
         }
         // Clients can't be configured until they've had their first configure.
@@ -188,7 +198,7 @@ impl State {
             return;
         }
 
-        let place = snap_of(&window).borrow().map(|snapped| snapped.place);
+        let place = claim.snap().map(|snapped| snapped.place);
         let next = next_place(place, direction);
         if next == place {
             return;
@@ -216,7 +226,8 @@ impl State {
     /// that changed anything. Neither fullscreen windows nor ones off the screen have anywhere
     /// to maximize to, so those stay as they are.
     pub fn set_maximized(&mut self, window: &Window, maximized: bool) -> bool {
-        let stays = fullscreen::is_fullscreen(window) || !self.is_on_screen(window);
+        let fullscreen = matches!(claim::of(window), Claim::Fullscreen(_));
+        let stays = fullscreen || !self.is_on_screen(window);
         if stays || is_maximized(window) == maximized {
             return false;
         }
@@ -232,14 +243,13 @@ impl State {
         here: Rectangle<i32, Logical>,
         place: Option<Place>,
     ) -> (Rectangle<i32, Logical>, Option<Serial>) {
-        let snapped = *snap_of(window).borrow();
+        let snapped = claim::of(window).snap();
         let area = self.usable_area_of(window);
         let unsnapped = snapped.map_or(here, |snapped| snapped.unsnapped);
         let target = self.target_in(window, place, unsnapped, area);
 
-        *snap_of(window).borrow_mut() = place.map(|place| Snapped { place, unsnapped });
-        let maximized = place == Some(Place::Maximized);
-        (target, self.place_window(window, target, maximized))
+        let snapped = place.map(|place| Snapped { place, unsnapped });
+        (target, self.place_window(window, target, snapped))
     }
 
     /// Where `window`'s geometry goes for `place` in `area`, which is what panels leave of a
@@ -266,7 +276,7 @@ impl State {
     /// Where `window` is and how it's snapped. Nothing for a window that's off screen, or
     /// fullscreen, which isn't a place a window is kept in.
     fn kept(&self, window: &Window) -> Option<Kept> {
-        if fullscreen::is_fullscreen(window) {
+        if matches!(claim::of(window), Claim::Fullscreen(_)) {
             return None;
         }
         let location = self.space.element_location(window)?;
@@ -284,7 +294,7 @@ impl State {
             .filter(|size| !size.is_empty());
         Kept {
             rect: Rectangle::new(location, asked.unwrap_or(window.geometry().size)),
-            snapped: *snap_of(window).borrow(),
+            snapped: claim::of(window).snap(),
         }
     }
 
@@ -301,13 +311,12 @@ impl State {
         let place = kept.snapped.map(|snapped| snapped.place);
         let unsnapped = kept.snapped.map_or(kept.rect, |snapped| snapped.unsnapped);
         let target = self.target_in(window, place, unsnapped, area);
-        *snap_of(window).borrow_mut() = kept.snapped;
-        let maximized = place == Some(Place::Maximized);
         if self.is_on_screen(window) {
-            return self.place_window(window, target, maximized);
+            return self.place_window(window, target, kept.snapped);
         }
+        claim::change(window, |claim| claim.place(kept.snapped));
         crate::layouts::set_whereabouts(window, target.loc);
-        ask_for(window.toplevel()?, target, maximized)
+        ask_for(window.toplevel()?, target, kept.snapped)
     }
 
     /// Puts `window` at `target`, title bar left out, as a window that isn't snapped, on
@@ -318,8 +327,7 @@ impl State {
         window: &Window,
         target: Rectangle<i32, Logical>,
     ) -> (Rectangle<i32, Logical>, Option<Serial>) {
-        *snap_of(window).borrow_mut() = None;
-        (target, self.place_window(window, target, false))
+        (target, self.place_window(window, target, None))
     }
 
     /// Whether `window` is at `target`, title bar left out, or on its way to being, and isn't
@@ -335,7 +343,7 @@ impl State {
     pub fn refit_snapped_windows(&mut self) {
         let stack: Vec<Window> = self.space.elements().cloned().collect();
         for window in &stack {
-            let Some(place) = snap_of(window).borrow().map(|snapped| snapped.place) else {
+            let Some(place) = claim::of(window).snap().map(|snapped| snapped.place) else {
                 continue;
             };
             let Some(here) = self.space.element_geometry(window) else {
@@ -347,29 +355,25 @@ impl State {
         self.restore_stack(&stack);
     }
 
-    /// Takes `window`'s snap away, without telling the client, for it to go fullscreen.
-    pub fn set_snap_aside(&mut self, window: &Window) -> SetAside {
-        SetAside(snap_of(window).borrow_mut().take())
-    }
-
-    /// Puts `window` back in the place it had before its snap was set aside, which was `here`
-    /// if it wasn't snapped, and returns where it went and the configure asking for its size.
+    /// Puts `window` back in the place it had before `set_aside`, its snap, was set aside for
+    /// it to go fullscreen. That was `here` if it wasn't snapped. Returns where it went and
+    /// the configure asking for its size.
     pub fn restore_set_aside(
         &mut self,
         window: &Window,
-        set_aside: SetAside,
+        set_aside: Option<Snapped>,
         here: Rectangle<i32, Logical>,
     ) -> (Rectangle<i32, Logical>, Option<Serial>) {
-        let place = set_aside.0.map(|snapped| snapped.place);
-        *snap_of(window).borrow_mut() = set_aside.0;
+        let place = set_aside.map(|snapped| snapped.place);
+        claim::change(window, |claim| claim.place(set_aside));
         self.move_to_place(window, here, place)
     }
 
-    /// Makes a snapped or maximized window's current place its unsnapped one.
+    /// Makes a snapped or maximized window's current place its unsnapped one, for something
+    /// that's moving it out of its snap.
     pub fn forget_snap(&mut self, window: &Window) {
-        let was_maximized = is_maximized(window);
-        *snap_of(window).borrow_mut() = None;
-        if was_maximized {
+        let forgotten = claim::change(window, Claim::forget_snap);
+        if forgotten.is_some_and(|snapped| snapped.is_maximized()) {
             if let Some(toplevel) = window.toplevel().filter(|toplevel| toplevel.alive()) {
                 toplevel.with_pending_state(|state| {
                     state.states.unset(xdg_toplevel::State::Maximized);
@@ -379,27 +383,29 @@ impl State {
         }
     }
 
+    /// Puts `window` at `target`, title bar left out, snapped as `snapped` has it or not at
+    /// all, which ends whatever a drag had of it. Returns the configure asking for its size.
     fn place_window(
         &mut self,
         window: &Window,
         target: Rectangle<i32, Logical>,
-        maximized: bool,
+        snapped: Option<Snapped>,
     ) -> Option<Serial> {
+        claim::change(window, |claim| claim.place(snapped));
         let toplevel = window.toplevel()?;
-        self.drop_resize_anchor(window);
-        self.drop_squeeze(window);
         self.map_window(window, target.loc, false);
-        ask_for(toplevel, target, maximized)
+        ask_for(toplevel, target, snapped)
     }
 }
 
-/// Asks a window's client for the size of `target`, maximized or not, and returns the
-/// configure that asks.
+/// Asks a window's client for the size of `target`, maximized if that's how `snapped` has
+/// it, and returns the configure that asks.
 fn ask_for(
     toplevel: &ToplevelSurface,
     target: Rectangle<i32, Logical>,
-    maximized: bool,
+    snapped: Option<Snapped>,
 ) -> Option<Serial> {
+    let maximized = snapped.is_some_and(|snapped| snapped.is_maximized());
     toplevel.with_pending_state(|state| {
         state.size = Some(target.size);
         if maximized {
@@ -411,11 +417,6 @@ fn ask_for(
     send_pending(toplevel)
 }
 
-/// Whether `window` is snapped anywhere, maximized included.
-pub fn is_snapped(window: &Window) -> bool {
-    snap_of(window).borrow().is_some()
-}
-
 /// Whether `window`'s client has been told it's maximized.
 fn is_shown_maximized(window: &Window) -> bool {
     window.toplevel().is_some_and(|toplevel| {
@@ -425,9 +426,9 @@ fn is_shown_maximized(window: &Window) -> bool {
 
 /// Whether `window` is maximized.
 pub fn is_maximized(window: &Window) -> bool {
-    snap_of(window)
-        .borrow()
-        .is_some_and(|snapped| snapped.place == Place::Maximized)
+    claim::of(window)
+        .snap()
+        .is_some_and(|snapped| snapped.is_maximized())
 }
 
 /// A maximized window's frame, title bar included, in `area`, with `margin` all round, as

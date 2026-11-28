@@ -130,14 +130,7 @@ impl CompositorHandler for State {
         if !is_sync_subsurface(surface) {
             if let Some(window) = self.window_for_surface(&root_surface(surface)) {
                 window.on_commit();
-                self.place_new_window(&window);
-                self.apply_window_rules(&window);
-                self.apply_fit(&window);
-                self.apply_resize_anchor(&window);
-                self.apply_squeeze(&window);
-                self.apply_fullscreen(&window);
-                // A window made to go along with a drag and drop joins it as it appears.
-                self.follow_toplevel_drag(self.pointer_location());
+                self.window_committed(&window);
             }
         }
 

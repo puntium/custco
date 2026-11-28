@@ -14,7 +14,6 @@ use smithay::{
 };
 
 use crate::{
-    fullscreen,
     resize::Resize,
     squeeze::Squeeze,
     state::{State, WindowPart},
@@ -100,20 +99,13 @@ impl PointerGrab<State> for WindowGrab {
         // No client has pointer focus during a drag.
         handle.motion(data, None, event);
 
-        // A window that went fullscreen mid-drag stays put.
-        if fullscreen::is_fullscreen(&self.window) {
-            return;
-        }
-        // Wherever the drag leaves the window is its new unsnapped place.
-        data.forget_snap(&self.window);
-
         let delta = event.location - self.start_data.location;
         match &self.drag {
             Drag::Move(squeeze) => {
                 let area = data.usable_area_at(event.location);
                 data.squeeze_move(&self.window, squeeze, delta, area, true);
             }
-            Drag::Resize(resize) => resize.update(&self.window, delta),
+            Drag::Resize(resize) => data.drag_resize(&self.window, resize, delta),
         }
     }
 

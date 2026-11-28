@@ -58,6 +58,7 @@ use crate::{
     attention,
     backend::is_activated,
     bar::{BarEntry, BarView},
+    claim::{self, Claim},
     config::WindowNames,
     dialogs, fade, fullscreen,
     handlers::send_pending,
@@ -1319,8 +1320,7 @@ impl State {
         let drawn_at = self
             .current_rect(window)
             .map_or(location, |rect| rect.loc.to_i32_round());
-        self.drop_resize_anchor(window);
-        self.drop_squeeze(window);
+        claim::change(window, Claim::drop_drag);
         transition::cancel(window);
         self.space.unmap_elem(window);
         window.set_activated(false);

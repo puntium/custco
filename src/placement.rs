@@ -15,7 +15,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Size},
 };
 
-use crate::{dialogs, fullscreen, snap, state::State, titlebar};
+use crate::{claim, dialogs, state::State, titlebar};
 
 /// Whether a window has appeared, and so been placed, kept in its user data.
 #[derive(Default)]
@@ -36,7 +36,7 @@ impl State {
         placed.0.set(true);
 
         // A window that opens snapped or fullscreen already has its place.
-        if snap::is_snapped(window) || fullscreen::is_fullscreen(window) {
+        if claim::of(window).has_place() {
             return;
         }
         // A parent that isn't on screen, one the layout doesn't show say, gives nothing to go over.

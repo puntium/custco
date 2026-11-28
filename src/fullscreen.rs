@@ -17,35 +17,33 @@ use smithay::{
 };
 
 use crate::handlers::send_pending;
-use crate::{snap::SetAside, state::State};
+use crate::{
+    claim::{self, Claim},
+    snap::Snapped,
+    state::State,
+};
 
 const BACKDROP: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
-/// A fullscreen window's output, and how to put it back afterwards.
-struct Fullscreen {
-    output: Output,
+/// A fullscreen window's output, and how to put it back afterwards. It's the window's claim
+/// (`crate::claim`) for as long as it's fullscreen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fullscreen {
+    pub output: Output,
     /// Where the window was, title bar left out, which it goes back to if it wasn't snapped.
-    before: Rectangle<i32, Logical>,
-    set_aside: SetAside,
-}
-
-type WindowFullscreen = RefCell<Option<Fullscreen>>;
-
-fn fullscreen_of(window: &Window) -> &WindowFullscreen {
-    window.user_data().get_or_insert(WindowFullscreen::default)
+    pub before: Rectangle<i32, Logical>,
+    /// The window's snap, set aside for it to go back to afterwards.
+    pub set_aside: Option<Snapped>,
 }
 
 /// Whether `window` is fullscreen.
 pub fn is_fullscreen(window: &Window) -> bool {
-    fullscreen_of(window).borrow().is_some()
+    matches!(claim::of(window), Claim::Fullscreen(_))
 }
 
 /// The output `window` is fullscreen on, if it is.
 pub fn output_of(window: &Window) -> Option<Output> {
-    fullscreen_of(window)
-        .borrow()
-        .as_ref()
-        .map(|fullscreen| fullscreen.output.clone())
+    claim::of(window).fullscreen_output().cloned()
 }
 
 /// Where the windows drawn over panels on `output` start, among `windows` from bottom to top:
@@ -82,22 +80,8 @@ impl State {
             return;
         };
         self.glide(window, |state| {
-            let already = fullscreen_of(window)
-                .borrow_mut()
-                .as_mut()
-                .map(|fullscreen| {
-                    fullscreen.output = output.clone();
-                });
-            if already.is_none() {
-                let set_aside = state.set_snap_aside(window);
-                *fullscreen_of(window).borrow_mut() = Some(Fullscreen {
-                    output,
-                    before,
-                    set_aside,
-                });
-            }
-            state.drop_resize_anchor(window);
-            state.drop_squeeze(window);
+            // Its snap is set aside without telling the client, which hears it's fullscreen.
+            claim::change(window, |claim| claim.enter_fullscreen(output, before));
 
             toplevel.with_pending_state(|pending| {
                 pending.size = Some(geometry.size);
@@ -112,7 +96,7 @@ impl State {
 
     /// Takes `window` out of fullscreen, back to where it was before, gliding it there.
     pub fn unfullscreen(&mut self, window: &Window) {
-        let Some(fullscreen) = fullscreen_of(window).borrow_mut().take() else {
+        let Some(fullscreen) = claim::change(window, Claim::leave_fullscreen) else {
             return;
         };
         let Some(toplevel) = window.toplevel().cloned() else {
@@ -128,13 +112,10 @@ impl State {
         });
     }
 
-    /// Call after a window commits, to keep a fullscreen window centred on its output at
-    /// whatever size it drew.
-    pub fn apply_fullscreen(&mut self, window: &Window) {
-        let Some(output) = output_of(window) else {
-            return;
-        };
-        let Some(geometry) = self.space.output_geometry(&output) else {
+    /// Call after a window that's fullscreen on `output` commits, to keep it centred there
+    /// at whatever size it drew.
+    pub fn center_fullscreen(&mut self, window: &Window, output: &Output) {
+        let Some(geometry) = self.space.output_geometry(output) else {
             return;
         };
         let Some(location) = self.space.element_location(window) else {
@@ -182,7 +163,7 @@ impl State {
         if resized {
             send_pending(toplevel);
         }
-        self.apply_fullscreen(window);
+        self.center_fullscreen(window, &output);
     }
 }
 

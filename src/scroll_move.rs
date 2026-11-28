@@ -210,15 +210,19 @@ impl State {
             return;
         }
 
-        self.forget_snap(&window);
         let area = self.usable_area_at(self.pointer_location());
-        let (travel, frame) = self.squeeze_move(
+        let moved = self.squeeze_move(
             &window,
             &scroll_move.squeeze,
             scroll_move.travel + delta,
             area,
             false,
         );
+        // A window that went fullscreen mid-scroll stays put, and the pointer with it.
+        let Some((travel, frame)) = moved else {
+            self.scroll = Some(scroll);
+            return;
+        };
         scroll_move.travel = travel;
 
         let grab = scroll_move.grab;

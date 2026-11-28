@@ -12,8 +12,8 @@
 //!
 //! Fullscreen windows cover their screen, and snapped and maximized ones have places worked
 //! out from the same room, as do the windows a layout puts in place (`crate::layouts`), so
-//! none of those are touched here. Nor is a window in the middle
-//! of a drag, which is the user's to place.
+//! none of those are touched here. Nor is a window in the middle of a drag, which is the
+//! user's to place. `crate::claim` has which of these a window is.
 
 use std::cell::Cell;
 
@@ -23,11 +23,10 @@ use smithay::{
 };
 
 use crate::{
-    fullscreen,
+    claim::{self, Claim},
     handlers::send_pending,
-    resize::{self, window_size_limits},
-    screen_memory, snap,
-    squeeze::{self, inset_for_moves},
+    resize::window_size_limits,
+    squeeze::inset_for_moves,
     state::State,
     titlebar,
 };
@@ -37,31 +36,44 @@ use crate::{
 #[derive(Default)]
 struct SeenSize(Cell<Size<i32, Logical>>);
 
-impl State {
-    /// Call after a window commits, before anything that follows a drag catches up with the
-    /// commit, to fit the window if it has just appeared or its client has changed its size.
-    pub fn apply_fit(&mut self, window: &Window) {
-        let size = window.geometry().size;
-        let seen = window.user_data().get_or_insert(SeenSize::default);
-        let before = seen.0.replace(size);
-        if size.is_empty() || size == before {
-            return;
-        }
-        // These sizes come from a drag, which keeps the window where the user has it.
-        if resize::is_anchored(window) || squeeze::is_laying_out(window) {
-            return;
-        }
+/// How a commit changed a window's size.
+pub enum SizeChange {
+    /// It has something drawn for the first time.
+    Appeared,
+    /// Its client has drawn it at another size.
+    Resized,
+}
 
-        if before.is_empty() {
-            // A window so big that most of it is on the next screen along still belongs on
-            // the screen it was opened on.
-            let Some(location) = self.space.element_location(window) else {
-                return;
-            };
-            let area = self.usable_area_at(location.to_f64());
-            self.fit_window_in(window, area);
-        } else {
-            self.fit_window(window);
+/// Call after a window commits, each time, to note the size it has now. Returns how that
+/// differs from the size it had at its last commit, if it does.
+pub fn size_change(window: &Window) -> Option<SizeChange> {
+    let size = window.geometry().size;
+    let seen = window.user_data().get_or_insert(SeenSize::default);
+    let before = seen.0.replace(size);
+    if size.is_empty() || size == before {
+        None
+    } else if before.is_empty() {
+        Some(SizeChange::Appeared)
+    } else {
+        Some(SizeChange::Resized)
+    }
+}
+
+impl State {
+    /// Fits `window` after a commit that changed its size as `change` has it, for a window
+    /// that nothing else is keeping in place.
+    pub fn fit_resized(&mut self, window: &Window, change: SizeChange) {
+        match change {
+            SizeChange::Appeared => {
+                // A window so big that most of it is on the next screen along still belongs
+                // on the screen it was opened on.
+                let Some(location) = self.space.element_location(window) else {
+                    return;
+                };
+                let area = self.usable_area_at(location.to_f64());
+                self.fit_window_in(window, area);
+            }
+            SizeChange::Resized => self.fit_window(window),
         }
     }
 
@@ -137,7 +149,9 @@ impl State {
     }
 
     fn fit_window_in(&mut self, window: &Window, area: Rectangle<i32, Logical>) {
-        if fullscreen::is_fullscreen(window) || snap::is_snapped(window) {
+        // A fullscreen window covers its screen, and a snapped one has a place worked out
+        // from the same room.
+        if claim::of(window).has_place() {
             return;
         }
         // A layout has already found room for the windows it places.
@@ -146,7 +160,7 @@ impl State {
         }
         // The size a window is drawn at says nothing until it has caught up with the size it
         // had on this screen. It's fitted when it draws at that.
-        if screen_memory::is_being_restored(window) {
+        if claim::is_being_restored(window) {
             return;
         }
         // A window that hasn't drawn yet is fitted when it appears.
@@ -164,8 +178,7 @@ impl State {
             return;
         }
 
-        self.drop_resize_anchor(window);
-        self.drop_squeeze(window);
+        claim::change(window, Claim::drop_drag);
         let titlebar = titlebar::height(window);
         self.move_window(window, fitted.loc + Point::from((0, titlebar)));
         if fitted.size != frame.size {

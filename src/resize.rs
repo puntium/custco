@@ -1,7 +1,4 @@
-use std::{
-    cell::RefCell,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use smithay::{
     desktop::Window,
@@ -13,7 +10,11 @@ use smithay::{
     },
 };
 
-use crate::{fullscreen, state::State, titlebar};
+use crate::{
+    claim::{self, Claim},
+    state::State,
+    titlebar,
+};
 
 /// Smallest size for windows that don't ask for one, so a title bar always has room.
 const MIN_SIZE: (i32, i32) = (96, 48);
@@ -58,7 +59,7 @@ pub struct Resize {
 
 impl Resize {
     /// Asks the client for the size that `delta` calls for.
-    pub fn update(&self, window: &Window, delta: Point<f64, Logical>) {
+    fn update(&self, window: &Window, delta: Point<f64, Logical>) {
         let Some(toplevel) = window.toplevel().filter(|toplevel| toplevel.alive()) else {
             return;
         };
@@ -96,8 +97,10 @@ impl Resize {
 
 /// Keeps the sides opposite a drag still. A window's top left has to move when its top or left
 /// side is dragged, but only once the client commits a buffer of the new size, or the far
-/// sides would wobble. Commits can land after the drag ends, so this outlives the grab.
-struct Anchor {
+/// sides would wobble. Commits can land after the drag ends, so this outlives the grab. It's
+/// the window's claim (`crate::claim`) from the press that starts the drag until then.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Anchor {
     edge: ResizeEdge,
     /// The frame's bottom right when the drag started.
     bottom_right: Point<i32, Logical>,
@@ -105,15 +108,22 @@ struct Anchor {
     final_serial: Option<Serial>,
 }
 
-type WindowAnchor = RefCell<Option<Anchor>>;
+impl Anchor {
+    /// Holds still the sides opposite `edge` of a window whose bottom right is at
+    /// `bottom_right`.
+    pub fn new(edge: ResizeEdge, bottom_right: Point<i32, Logical>) -> Self {
+        Self {
+            edge,
+            bottom_right,
+            final_serial: None,
+        }
+    }
 
-fn anchor_of(window: &Window) -> &WindowAnchor {
-    window.user_data().get_or_insert(WindowAnchor::default)
-}
-
-/// Whether a resize of `window` is still holding its far sides still.
-pub fn is_anchored(window: &Window) -> bool {
-    anchor_of(window).borrow().is_some()
+    /// Has the hold last until the client has drawn for `serial`, the configure that ended
+    /// the drag.
+    pub fn wait_for(&mut self, serial: Serial) {
+        self.final_serial = Some(serial);
+    }
 }
 
 impl State {
@@ -121,13 +131,17 @@ impl State {
     pub fn begin_resize(&mut self, window: &Window, edge: ResizeEdge) -> Option<Resize> {
         let toplevel = window.toplevel()?;
         let location = self.space.element_location(window)?;
-        if edge == ResizeEdge::None || fullscreen::is_fullscreen(window) {
+        let initial_size = window.geometry().size;
+        let anchor = Anchor::new(
+            edge,
+            location + Point::from((initial_size.w, initial_size.h)),
+        );
+        // A fullscreen window stays as it is.
+        if edge == ResizeEdge::None || !claim::change(window, |claim| claim.begin_resize(anchor)) {
             return None;
         }
 
-        let initial_size = window.geometry().size;
         let (min_size, mut max_size) = window_size_limits(toplevel);
-        self.drop_squeeze(window);
 
         // The title bar rides on the top side, and has to stay out from under panels. A window
         // that's already further up than that doesn't have to shrink.
@@ -137,11 +151,6 @@ impl State {
             max_size.h = max_size.h.min(room.max(initial_size.h).max(min_size.h));
         }
 
-        *anchor_of(window).borrow_mut() = Some(Anchor {
-            edge,
-            bottom_right: location + Point::from((initial_size.w, initial_size.h)),
-            final_serial: None,
-        });
         self.active_resize = Some((window.clone(), edge));
 
         Some(Resize {
@@ -181,47 +190,45 @@ impl State {
                 toplevel.send_pending_configure()
             });
 
-        let mut anchor = anchor_of(window).borrow_mut();
-        match (anchor.as_mut(), final_serial) {
-            (Some(anchor), Some(serial)) => anchor.final_serial = Some(serial),
-            // The window never changed, so no commit is coming.
-            _ => *anchor = None,
-        }
+        claim::change(window, |claim| claim.end_resize(final_serial));
     }
 
-    /// Stops holding a window's far sides still, for when something else is placing it.
-    pub fn drop_resize_anchor(&mut self, window: &Window) {
-        *anchor_of(window).borrow_mut() = None;
-    }
-
-    /// Call after a window commits, to keep the sides opposite a resize still.
-    pub fn apply_resize_anchor(&mut self, window: &Window) {
-        let mut anchor = anchor_of(window).borrow_mut();
-        let Some(active) = anchor.as_ref() else {
+    /// Carries a resize's drag on by `delta` from where it started. The size it leaves the
+    /// window at is its own from then on, not a snap's. A window that went fullscreen since
+    /// the drag started stays as it is.
+    pub fn drag_resize(&mut self, window: &Window, resize: &Resize, delta: Point<f64, Logical>) {
+        if matches!(claim::of(window), Claim::Fullscreen(_)) {
             return;
-        };
+        }
+        self.forget_snap(window);
+        resize.update(window, delta);
+    }
+
+    /// Call after a window that a resize holds by `anchor` commits, to keep the sides
+    /// opposite the drag still at the size it has drawn.
+    pub fn hold_far_sides(&mut self, window: &Window, anchor: Anchor) {
         let Some(location) = self.space.element_location(window) else {
             return;
         };
 
         let size = window.geometry().size;
         let mut anchored = location;
-        if touches_left(active.edge) {
-            anchored.x = active.bottom_right.x - size.w;
+        if touches_left(anchor.edge) {
+            anchored.x = anchor.bottom_right.x - size.w;
         }
-        if touches_top(active.edge) {
-            anchored.y = active.bottom_right.y - size.h;
+        if touches_top(anchor.edge) {
+            anchored.y = anchor.bottom_right.y - size.h;
         }
         // Mapping a window always raises it.
         if anchored != location {
             self.map_window(window, anchored, false);
         }
 
-        if active
+        if anchor
             .final_serial
             .is_some_and(|serial| has_committed(window, serial))
         {
-            *anchor = None;
+            claim::change(window, Claim::drop_anchor);
         }
     }
 }

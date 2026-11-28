@@ -27,23 +27,16 @@
 //! desktop's windows have one: a layout places its own, and dialogs and windows that are
 //! shown everywhere are left where they are. Fullscreen windows are left alone too.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
 use smithay::{
     desktop::Window,
     output::Output,
-    utils::{Logical, Rectangle, Serial},
+    utils::{Logical, Rectangle},
 };
 
 use crate::{
-    fullscreen,
-    geometry::overlap_area,
-    layouts,
-    resize::{self, has_committed},
-    snap::Kept,
-    squeeze,
-    state::State,
-    titlebar,
+    claim, fullscreen, geometry::overlap_area, layouts, snap::Kept, state::State, titlebar,
 };
 
 /// How many screens a window remembers its place on. A real monitor is one, but a nested
@@ -137,29 +130,10 @@ impl<P: Clone> Memory<P> {
 }
 
 /// A window's memory, kept in its user data.
-#[derive(Default)]
-struct Remembered {
-    memory: RefCell<Memory<Kept>>,
-    /// The configure that asked for the size the window had on the screen it was put back
-    /// on, until the client has drawn at it.
-    restoring: Cell<Option<Serial>>,
-}
+type Remembered = RefCell<Memory<Kept>>;
 
 fn remembered(window: &Window) -> &Remembered {
     window.user_data().get_or_insert(Remembered::default)
-}
-
-/// Whether `window` has been put back where it was on a screen and hasn't drawn at its size
-/// there yet. Until it has, the size it's drawn at says nothing about whether it fits.
-pub fn is_being_restored(window: &Window) -> bool {
-    let restoring = &remembered(window).restoring;
-    let waiting = restoring
-        .get()
-        .is_some_and(|serial| !has_committed(window, serial));
-    if !waiting {
-        restoring.set(None);
-    }
-    waiting
 }
 
 /// Whether the screens-changing code has a say in where `window` is.
@@ -206,7 +180,7 @@ impl State {
                 continue;
             }
             // A window in the middle of a drag isn't anywhere it's meant to stay.
-            if resize::is_anchored(window) || squeeze::is_laying_out(window) {
+            if claim::of(window).is_in_flight() {
                 continue;
             }
             let Some(kept) = self.kept_anywhere(window) else {
@@ -223,7 +197,7 @@ impl State {
             };
             let origin = geometry.loc;
             let place = kept.moved_by((-origin.x, -origin.y).into());
-            let mut memory = remembered(window).memory.borrow_mut();
+            let mut memory = remembered(window).borrow_mut();
             memory.saw(screen.clone(), place);
         }
     }
@@ -261,10 +235,7 @@ impl State {
                     .map(|(screen, _)| screen.clone())
                     .or(under_pointer.clone())
             };
-            let went = remembered(window)
-                .memory
-                .borrow_mut()
-                .goes_to(&lit, lands_on);
+            let went = remembered(window).borrow_mut().goes_to(&lit, lands_on);
             let Some((screen, Some(place))) = went else {
                 continue;
             };
@@ -281,7 +252,9 @@ impl State {
             // some won't be made bigger than the room they last heard of.
             self.set_bounds(window, area);
             let serial = self.put_back(window, kept, area);
-            remembered(window).restoring.set(serial);
+            // Until the client has drawn at that size, the size it's drawn at says nothing
+            // about whether it fits.
+            claim::await_restore(window, serial);
             restored += 1;
         }
         if restored > 0 {

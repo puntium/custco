@@ -7,6 +7,7 @@ mod bar;
 mod blur;
 mod brightness;
 mod capture;
+mod claim;
 mod config;
 mod cursor;
 mod devices;
