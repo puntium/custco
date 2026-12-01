@@ -178,6 +178,11 @@ impl State {
         }));
         badges::watch(channel_into(event_loop, |state, ()| state.queue_redraw()));
         let screenshots_taken = channel_into(event_loop, Self::screenshot_taken);
+        let icons_loaded = channel_into(event_loop, |state, loaded| {
+            if state.painters.icons.finish(loaded) {
+                state.queue_redraw();
+            }
+        });
         seat.add_pointer();
         let summon_sender = channel_into(event_loop, Self::summon_picked);
 
@@ -187,7 +192,7 @@ impl State {
         // than in `Protocols::new` with the rest: linux-dmabuf second, after the seat, and
         // primary selection after blur.
         let dmabuf = protocols::init_dmabuf(&dh, backend.renderer());
-        let painters = Painters::new(backend.renderer(), &config.cursor);
+        let painters = Painters::new(backend.renderer(), &config.cursor, icons_loaded);
         let capture = crate::capture::Capture::new(&dh, backend.renderer());
         crate::toplevel_icon::init(&dh);
         crate::toplevel_management::init(&dh);

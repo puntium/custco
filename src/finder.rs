@@ -38,14 +38,14 @@ use crate::{
     badges,
     bar::slab,
     geometry::{border_rects, grown},
+    icons::{IconCache, WindowIcon},
     identity,
     input::win_alone,
     layout_switcher::{card_size, paint_card, solid, window_elements, CardLook, Mini, CARD_PAD},
     layouts::LayoutId,
     paint::{self, app_color, baseline, Canvas, TextPainter, INK, OUTLINE, PAPER, TITLE_TRACKING},
     state::State,
-    switcher::{self, forget_spare_icons, Icons, WindowIcon},
-    titlebar, toplevel_icon,
+    switcher, titlebar, toplevel_icon,
 };
 
 // Sizes are in logical pixels.
@@ -694,11 +694,9 @@ struct QueryLook {
     buffer_scale: i32,
 }
 
-/// Paints the finder. A card's picture is kept until it'd look different, and icons once
-/// looked up, as the switchers' are.
+/// Paints the finder. A card's picture is kept until it'd look different.
 pub struct FinderPainter {
-    cards: Vec<(usize, CardLook, MemoryRenderBuffer)>,
-    icons: Icons,
+    cards: Vec<(usize, CardLook, Option<u64>, MemoryRenderBuffer)>,
     query: Option<(QueryLook, MemoryRenderBuffer)>,
     /// The frame round the chosen card.
     frame: [Id; 4],
@@ -709,7 +707,6 @@ impl FinderPainter {
     pub fn new() -> Self {
         Self {
             cards: Vec::new(),
-            icons: Icons::new(),
             query: None,
             frame: std::array::from_fn(|_| Id::new()),
             dim: Id::new(),
@@ -735,6 +732,7 @@ impl FinderPainter {
         &mut self,
         renderer: &mut GlesRenderer,
         text: &mut TextPainter,
+        icons: &mut IconCache,
         view: &FinderView,
         scale: f64,
     ) -> Vec<Element> {
@@ -763,7 +761,7 @@ impl FinderPainter {
 
         self.cards
             .retain(|(id, ..)| view.cards.iter().any(|card| card.id == *id));
-        forget_spare_icons(&mut self.icons);
+        let icons_revision = icons.revision();
         for card in &view.cards {
             let window = &card.window;
             let (_, app_id) = identity::toplevel_names(window);
@@ -793,17 +791,23 @@ impl FinderPainter {
                 buffer_scale,
             };
             let kept = match self.cards.iter().position(|(id, ..)| *id == card.id) {
-                Some(kept) if self.cards[kept].1 == look => kept,
+                Some(kept)
+                    if self.cards[kept].1 == look
+                        && self.cards[kept].2.is_none_or(|rev| rev == icons_revision) =>
+                {
+                    kept
+                }
                 kept => {
-                    let buffer = paint_card(text, &mut self.icons, &look);
+                    let (buffer, pending) = paint_card(text, icons, &look);
+                    let pending_at = pending.then_some(icons.revision());
                     if let Some(kept) = kept {
                         self.cards.swap_remove(kept);
                     }
-                    self.cards.push((card.id, look, buffer));
+                    self.cards.push((card.id, look, pending_at, buffer));
                     self.cards.len() - 1
                 }
             };
-            let (_, look, buffer) = &self.cards[kept];
+            let (_, look, _, buffer) = &self.cards[kept];
 
             let corner: Point<i32, Physical> = card.at.to_physical_precise_round(scale);
             if card.chosen {

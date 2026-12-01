@@ -36,9 +36,9 @@ use crate::{
     backend::Element,
     badges,
     config::{Color, LayoutBar},
+    icons::{draw_icon, IconCache, Lookup, WindowIcon},
     identity,
     paint::{self, app_color, baseline, rgb, wash_out, Canvas, Rgb, TextPainter, INK, OUTLINE},
-    switcher::{draw_icon, find_icon, forget_spare_icons, icon_key, Icons, WindowIcon},
     toplevel_icon, transition,
 };
 
@@ -341,7 +341,9 @@ struct ButtonLook {
 struct Button {
     window: Window,
     slide: Slide,
-    painted: Option<(ButtonLook, MemoryRenderBuffer)>,
+    /// The look painted into the buffer, and the icon cache's revision if its icon was still
+    /// loading when painted (so it repaints once the icon arrives).
+    painted: Option<(ButtonLook, Option<u64>, MemoryRenderBuffer)>,
 }
 
 /// The bar as it's drawn on outputs of one size and scale.
@@ -352,19 +354,16 @@ struct Strip {
     buttons: Vec<Button>,
 }
 
-/// Paints the bar, and keeps where its buttons have got to. Icons are kept once looked up,
-/// as the switcher's are.
+/// Paints the bar, and keeps where its buttons have got to.
 pub struct BarPainter {
     /// By output width, bar height and buffer scale.
     strips: HashMap<(i32, i32, i32), Strip>,
-    icons: Icons,
 }
 
 impl BarPainter {
     pub fn new() -> Self {
         Self {
             strips: HashMap::new(),
-            icons: HashMap::new(),
         }
     }
 
@@ -377,10 +376,12 @@ impl BarPainter {
     /// The bar, along the bottom of an output `size` big, front to back: the buttons where
     /// they've got to at `now`, with the ones on the move in front of the ones staying put,
     /// and the bar they're on.
+    #[allow(clippy::too_many_arguments)]
     pub fn elements(
         &mut self,
         renderer: &mut GlesRenderer,
         text: &mut TextPainter,
+        icons: &mut IconCache,
         view: &BarView,
         size: Size<i32, Logical>,
         scale: f64,
@@ -393,9 +394,7 @@ impl BarPainter {
         if !self.strips.contains_key(&key) && self.strips.len() >= STRIPS_KEPT {
             self.strips.clear();
         }
-        let Self { strips, icons } = self;
-        forget_spare_icons(icons);
-        let strip = strips.entry(key).or_default();
+        let strip = self.strips.entry(key).or_default();
         let cells = Cells::new(view.entries.len(), size.w, metrics);
         let bar_top = size.h - metrics.height;
         let cell_top = OUTLINE + metrics.inset;
@@ -449,11 +448,16 @@ impl BarPainter {
                 metrics,
                 buffer_scale,
             };
-            if button.painted.as_ref().map(|(painted, _)| painted) != Some(&look) {
-                let buffer = paint_button(text, icons, &look);
-                button.painted = Some((look, buffer));
+            let icons_revision = icons.revision();
+            let fresh = button.painted.as_ref().is_some_and(|(painted, pending, _)| {
+                painted == &look && pending.is_none_or(|rev| rev == icons_revision)
+            });
+            if !fresh {
+                let (buffer, pending) = paint_button(text, icons, &look);
+                let pending_at = pending.then_some(icons.revision());
+                button.painted = Some((look, pending_at, buffer));
             }
-            let (_, buffer) = button.painted.as_ref().expect("just painted");
+            let (_, _, buffer) = button.painted.as_ref().expect("just painted");
             let drawn = draw(buffer, physical(x, bar_top + cell_top));
             if button.slide.is_moving(now) {
                 flying.extend(drawn);
@@ -501,9 +505,9 @@ fn paint_back(width: i32, height: i32, scale: i32, paper: Rgb) -> MemoryRenderBu
 /// lit up instead.
 fn paint_button(
     text: &mut TextPainter,
-    icons: &mut Icons,
+    icons: &mut IconCache,
     look: &ButtonLook,
-) -> MemoryRenderBuffer {
+) -> (MemoryRenderBuffer, bool) {
     let metrics = look.metrics;
     let scale = look.buffer_scale;
     let s = scale as f32;
@@ -549,18 +553,17 @@ fn paint_button(
 
     let tint = look.minimized.then_some(wash_out as fn(Rgb) -> Rgb);
     let (own, app_id) = (&look.icon, look.app_id.as_deref());
-    let key = (icon_key(own, app_id, &look.process), icon_pixels);
-    let icon = icons
-        .entry(key)
-        .or_insert_with(|| find_icon(own, app_id, &look.process, icon_pixels));
-    match icon {
-        Some(icon) => {
+    let mut icon_pending = false;
+    match icons.lookup(own, app_id, &look.process, icon_pixels) {
+        Lookup::Ready(Some(icon)) => {
             let left = icon_left + (icon_pixels - icon.width) / 2;
             let top = icon_top + (icon_pixels - icon.height) / 2;
             draw_icon(&mut canvas, icon, left, top, tint);
         }
-        None => {
-            // A tile with the app's initial stands in for an icon that wasn't found.
+        lookup => {
+            icon_pending = matches!(lookup, Lookup::Pending);
+            // A tile with the app's initial stands in for an icon that wasn't found or is
+            // still loading on the background thread.
             let tile = tint.map_or(color, |wash| wash(color));
             let (right, bottom) = (icon_left + icon_pixels, icon_top + icon_pixels);
             slab(&mut canvas, icon_left, icon_top, right, bottom, scale, tile);
@@ -634,7 +637,7 @@ fn paint_button(
         }
     }
 
-    canvas.into_buffer(scale)
+    (canvas.into_buffer(scale), icon_pending)
 }
 
 #[cfg(test)]

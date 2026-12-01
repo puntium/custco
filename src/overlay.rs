@@ -33,6 +33,7 @@ use smithay::{
 use crate::{
     backend::Element,
     finder::{self, Finder, FinderPainter, FinderView},
+    icons::IconCache,
     input::is_modifier,
     layout_switcher::{self, LayoutSwitcherPainter, LayoutSwitcherView},
     paint::TextPainter,
@@ -379,11 +380,13 @@ impl View {
     }
 
     /// What the overlay has on `output`, whose place among the screens is `geometry`.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         renderer: &mut GlesRenderer,
         painters: &mut OverlayPainters,
         text: &mut TextPainter,
+        icons: &mut IconCache,
         output: &Output,
         geometry: Option<Rectangle<i32, Logical>>,
         scale: f64,
@@ -402,7 +405,7 @@ impl View {
             // Its cards on the screen it's on, and the dimming behind them on every screen.
             View::Finder(view) => {
                 if view.output == *output {
-                    drawn.in_front = painters.finder.elements(renderer, text, view, scale);
+                    drawn.in_front = painters.finder.elements(renderer, text, icons, view, scale);
                 }
                 if let Some(geometry) = geometry {
                     let size = geometry.size.to_physical_precise_round(scale);
@@ -412,7 +415,7 @@ impl View {
             View::Switcher(view) => {
                 if let Some(geometry) = geometry {
                     let painter = &mut painters.switcher;
-                    match painter.element(renderer, text, view, geometry.size, scale) {
+                    match painter.element(renderer, text, icons, view, geometry.size, scale) {
                         Ok(element) => drawn.in_front.push(element.into()),
                         Err(error) => tracing::error!(?error, "failed to draw the window switcher"),
                     }
@@ -421,7 +424,8 @@ impl View {
             View::LayoutSwitcher(view) => match geometry {
                 Some(geometry) => {
                     let painter = &mut painters.layout_switcher;
-                    drawn.in_front = painter.elements(renderer, text, view, geometry.size, scale);
+                    drawn.in_front =
+                        painter.elements(renderer, text, icons, view, geometry.size, scale);
                 }
                 None => painters.layout_switcher.put_away(),
             },

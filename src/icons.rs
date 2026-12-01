@@ -1,14 +1,33 @@
 //! App icons, found the freedesktop way: an app's `.desktop` file names its icon, and icon
 //! themes hold that icon at various sizes. The `.desktop` file is the one named after the app,
-//! or failing that one whose `StartupWMClass` is the app, as a Flatpak's is. PNG and SVG icons are read. An SVG is drawn at the
-//! size asked for, so it counts as an exact fit. Text in an SVG isn't drawn.
+//! or failing that one whose `StartupWMClass` is the app, as a Flatpak's is. PNG and SVG icons
+//! are read. An SVG is drawn at the size asked for, so it counts as an exact fit. Text in an
+//! SVG isn't drawn.
+//!
+//! [`IconCache`] is shared across the task bar and the overlays and runs `.desktop` indexing,
+//! theme lookups, PNG decoding and SVG rasterization on a background thread so frame painting
+//! never stalls on disk I/O or `resvg`.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap, HashSet},
     fs::File,
     io::BufReader,
     path::{Path, PathBuf},
+    sync::mpsc,
+    time::SystemTime,
 };
+
+use smithay::reexports::calloop::channel::Sender;
+
+use crate::{
+    paint::{Canvas, Rgb},
+    toplevel_icon::OwnIcon,
+};
+
+/// How many decoded icons the shared cache keeps before evicting the least recently used half,
+/// so an app that keeps redrawing its icon doesn't fill memory with old ones while active icons
+/// stay warm.
+const ICONS_KEPT: usize = 512;
 
 /// An icon's pixels, with straight (not premultiplied) alpha.
 pub struct Icon {
@@ -17,17 +36,341 @@ pub struct Icon {
     pub pixels: Vec<[f32; 4]>,
 }
 
+/// The icons a window comes with besides its app's: the one a window rule gives it, and the
+/// one it has set for itself.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct WindowIcon {
+    pub ruled: Option<String>,
+    pub own: Option<OwnIcon>,
+}
+
+/// What [`IconCache::lookup`] knows about an icon right now.
+pub(crate) enum Lookup<'a> {
+    /// Looked up already: either the decoded icon, or confirmed absent.
+    Ready(Option<&'a Icon>),
+    /// Queued on the background thread; draw the fallback tile for this frame.
+    Pending,
+}
+
+/// An icon decoded on the background thread, sent back to the main loop to store and redraw.
+pub struct LoadedIcon {
+    key: (String, i32),
+    icon: Option<Icon>,
+}
+
+struct Request {
+    key: (String, i32),
+    icon: WindowIcon,
+    app_id: Option<String>,
+    process: String,
+    size: i32,
+}
+
+struct Cached {
+    icon: Option<Icon>,
+    used: u64,
+}
+
+/// Shared cache of decoded app icons across the task bar and overlays, backed by a worker
+/// thread that handles all filesystem I/O and PNG/SVG decoding off the render thread.
+pub struct IconCache {
+    entries: HashMap<(String, i32), Cached>,
+    in_flight: HashSet<(String, i32)>,
+    requests: mpsc::Sender<Request>,
+    /// Bumped each time a background lookup finishes with an icon, so painters know to repaint
+    /// buffers that were drawn with a fallback tile while the lookup was pending.
+    revision: u64,
+    use_counter: u64,
+}
+
+impl IconCache {
+    /// Starts the icon worker thread and returns a cache that talks to it. `loaded` is woken
+    /// on the main event loop whenever a lookup finishes.
+    pub fn new(loaded: Sender<LoadedIcon>) -> Self {
+        Self::with_dirs(loaded, data_dirs())
+    }
+
+    fn with_dirs(loaded: Sender<LoadedIcon>, dirs: Vec<PathBuf>) -> Self {
+        let (tx, rx) = mpsc::channel::<Request>();
+        let spawned = std::thread::Builder::new()
+            .name("icons".into())
+            .spawn(move || worker_loop(rx, loaded, dirs));
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "couldn't start the icon loader thread");
+        }
+        Self {
+            entries: HashMap::new(),
+            in_flight: HashSet::new(),
+            requests: tx,
+            revision: 0,
+            use_counter: 0,
+        }
+    }
+
+    /// Monotonically increasing counter bumped whenever a loaded icon arrives from the worker.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Looks up a window's icon at `size` pixels across. Returns immediately on a cache hit
+    /// (or for an in-memory `xdg-toplevel-icon` buffer with no rule override), and otherwise
+    /// queues a deduplicated lookup on the background thread and returns [`Lookup::Pending`].
+    pub(crate) fn lookup(
+        &mut self,
+        icon: &WindowIcon,
+        app_id: Option<&str>,
+        process: &str,
+        size: i32,
+    ) -> Lookup<'_> {
+        let key = (icon_key(icon, app_id, process), size);
+        if self.entries.contains_key(&key) {
+            self.use_counter += 1;
+            let used = self.use_counter;
+            let entry = self.entries.get_mut(&key).expect("just checked");
+            entry.used = used;
+            return Lookup::Ready(entry.icon.as_ref());
+        }
+
+        // A client-supplied shm buffer needs no disk I/O or SVG decoding when no window rule
+        // overrides it, so downscaling it inline avoids a one-frame fallback flash when an app
+        // updates its dynamic icon (e.g. an unread count).
+        if icon.ruled.is_none() {
+            if let Some(decoded) = icon.own.as_ref().and_then(|own| own.from_buffers(size)) {
+                self.insert(key.clone(), Some(decoded));
+                return Lookup::Ready(self.entries[&key].icon.as_ref());
+            }
+        }
+
+        if self.in_flight.insert(key.clone()) {
+            let request = Request {
+                key: key.clone(),
+                icon: icon.clone(),
+                app_id: app_id.map(str::to_owned),
+                process: process.to_owned(),
+                size,
+            };
+            if self.requests.send(request).is_err() {
+                self.in_flight.remove(&key);
+                return Lookup::Ready(None);
+            }
+        }
+        Lookup::Pending
+    }
+
+    /// Stores a completed lookup from the worker thread. Returns whether an icon was found,
+    /// meaning anything that drew a fallback tile for it should redraw.
+    pub fn finish(&mut self, loaded: LoadedIcon) -> bool {
+        self.in_flight.remove(&loaded.key);
+        let found = loaded.icon.is_some();
+        self.insert(loaded.key, loaded.icon);
+        if found {
+            self.revision += 1;
+        }
+        found
+    }
+
+    fn insert(&mut self, key: (String, i32), icon: Option<Icon>) {
+        if self.entries.len() >= ICONS_KEPT && !self.entries.contains_key(&key) {
+            self.evict_oldest_half();
+        }
+        self.use_counter += 1;
+        self.entries.insert(
+            key,
+            Cached {
+                icon,
+                used: self.use_counter,
+            },
+        );
+    }
+
+    fn evict_oldest_half(&mut self) {
+        let mut uses: Vec<u64> = self.entries.values().map(|entry| entry.used).collect();
+        if uses.is_empty() {
+            return;
+        }
+        let mid = uses.len() / 2;
+        let (_, &mut cutoff, _) = uses.select_nth_unstable(mid);
+        self.entries.retain(|_, entry| entry.used > cutoff);
+    }
+}
+
+fn worker_loop(rx: mpsc::Receiver<Request>, loaded: Sender<LoadedIcon>, dirs: Vec<PathBuf>) {
+    let mut index = DesktopIndex::load(&dirs);
+    for request in rx {
+        index.refresh_if_changed(&dirs);
+        let icon = resolve_request(&request, &index, &dirs);
+        if loaded
+            .send(LoadedIcon {
+                key: request.key,
+                icon,
+            })
+            .is_err()
+        {
+            break;
+        }
+    }
+}
+
+/// Resolves a window's icon: the one a window rule gives it, or else the one it set for
+/// itself, or else its app's, if one can be found.
+fn resolve_request(request: &Request, index: &DesktopIndex, dirs: &[PathBuf]) -> Option<Icon> {
+    let app_id = request.app_id.as_deref();
+    let process = request.process.as_str();
+    let pixels = request.size;
+
+    let ruled = request.icon.ruled.as_deref().and_then(|name| {
+        let found = named_in(name, pixels, dirs);
+        if found.is_none() {
+            // Logged so a rule whose icon never shows says why.
+            tracing::warn!(
+                icon = name,
+                app_id,
+                process,
+                "a window rule's icon wasn't found, so the window keeps its own"
+            );
+        }
+        found
+    });
+    ruled
+        .or_else(|| {
+            request.icon.own.as_ref().and_then(|own| {
+                own.from_buffers(pixels)
+                    .or_else(|| own.name().and_then(|name| named_in(name, pixels, dirs)))
+            })
+        })
+        .or_else(|| find_in(app_id, process, pixels, index, dirs))
+}
+
+/// What a window's icon is kept under: the icon it set for itself, or else its app, after
+/// the icon a window rule gives it when one does, since a rule's icon that can't be found
+/// leaves the window with the other.
+pub(crate) fn icon_key(icon: &WindowIcon, app_id: Option<&str>, process: &str) -> String {
+    let unruled = match &icon.own {
+        Some(own) => own.key(),
+        None => format!("{}\0{process}", app_id.unwrap_or_default()),
+    };
+    match &icon.ruled {
+        Some(ruled) => format!("\0ruled\0{ruled}\0{unruled}"),
+        None => unruled,
+    }
+}
+
+/// Blends `icon` onto the canvas with its top-left corner at (`left`, `top`), with its colours
+/// put through `tint` if there is one.
+pub(crate) fn draw_icon(
+    canvas: &mut Canvas,
+    icon: &Icon,
+    left: i32,
+    top: i32,
+    tint: Option<fn(Rgb) -> Rgb>,
+) {
+    for y in 0..icon.height {
+        for x in 0..icon.width {
+            let [r, g, b, a] = icon.pixels[(y * icon.width + x) as usize];
+            if a <= 0.0 {
+                continue;
+            }
+            let color = tint.map_or([r, g, b], |tint| tint([r, g, b]));
+            canvas.blend(left + x, top + y, color, a);
+        }
+    }
+}
+
+/// Cached index of `.desktop` files across the XDG `applications/` directories, so unknown app
+/// IDs don't trigger a full directory scan on every lookup. Refreshes automatically if any
+/// `applications/` directory's modification time changes.
+struct DesktopIndex {
+    /// `<stem>` of `<stem>.desktop` -> `Icon=`.
+    by_id: HashMap<String, String>,
+    /// Lowercased `StartupWMClass=` -> `Icon=`.
+    by_wm_class: HashMap<String, String>,
+    /// Last seen modification time of each `<dir>/applications`.
+    mtimes: Vec<Option<SystemTime>>,
+}
+
+impl DesktopIndex {
+    fn load(dirs: &[PathBuf]) -> Self {
+        let mut by_id = HashMap::new();
+        let mut by_wm_class = HashMap::new();
+        let mtimes = applications_mtimes(dirs);
+
+        for dir in dirs {
+            let Ok(entries) = std::fs::read_dir(dir.join("applications")) else {
+                continue;
+            };
+            // In name order, so which file wins doesn't change from one run to the next.
+            let mut paths: Vec<PathBuf> = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "desktop"))
+                .collect();
+            paths.sort();
+
+            for path in paths {
+                let Ok(contents) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                let Some(icon) = desktop_entry_value(&contents, "Icon") else {
+                    continue;
+                };
+                if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+                    by_id.entry(stem.to_owned()).or_insert_with(|| icon.clone());
+                }
+                if let Some(class) = desktop_entry_value(&contents, "StartupWMClass") {
+                    by_wm_class.entry(class.to_ascii_lowercase()).or_insert(icon);
+                }
+            }
+        }
+
+        Self {
+            by_id,
+            by_wm_class,
+            mtimes,
+        }
+    }
+
+    fn refresh_if_changed(&mut self, dirs: &[PathBuf]) {
+        if applications_mtimes(dirs) != self.mtimes {
+            *self = Self::load(dirs);
+        }
+    }
+
+    /// The `Icon=` of `<app>.desktop`, or failing that of a desktop file whose
+    /// `StartupWMClass` matches `app` (case-insensitively).
+    fn icon_for(&self, app: &str) -> Option<&str> {
+        self.by_id
+            .get(app)
+            .or_else(|| self.by_wm_class.get(&app.to_ascii_lowercase()))
+            .map(String::as_str)
+    }
+}
+
+fn applications_mtimes(dirs: &[PathBuf]) -> Vec<Option<SystemTime>> {
+    dirs.iter()
+        .map(|dir| {
+            std::fs::metadata(dir.join("applications"))
+                .and_then(|meta| meta.modified())
+                .ok()
+        })
+        .collect()
+}
+
 /// The icon for an app, `size` pixels across, trying its app ID and process name in turn.
-pub fn find(app_id: Option<&str>, process: &str, size: i32) -> Option<Icon> {
-    let names = icon_names(app_id, process);
-    let dirs = data_dirs();
-    let path = names.iter().find_map(|name| icon_path(name, size, &dirs))?;
+fn find_in(
+    app_id: Option<&str>,
+    process: &str,
+    size: i32,
+    index: &DesktopIndex,
+    dirs: &[PathBuf],
+) -> Option<Icon> {
+    let names = icon_names(app_id, process, index);
+    let path = names.iter().find_map(|name| icon_path(name, size, dirs))?;
     load(&path, size)
 }
 
 /// The icon called `name` in the icon themes, `size` pixels across.
-pub fn named(name: &str, size: i32) -> Option<Icon> {
-    load(&icon_path(name, size, &data_dirs())?, size)
+fn named_in(name: &str, size: i32, dirs: &[PathBuf]) -> Option<Icon> {
+    load(&icon_path(name, size, dirs)?, size)
 }
 
 /// The icon in the file at `path`, `size` pixels across.
@@ -41,8 +384,7 @@ fn load(path: &Path, size: i32) -> Option<Icon> {
 }
 
 /// Icon names to try, the one its `.desktop` file gives first.
-fn icon_names(app_id: Option<&str>, process: &str) -> Vec<String> {
-    let dirs = data_dirs();
+fn icon_names(app_id: Option<&str>, process: &str, index: &DesktopIndex) -> Vec<String> {
     let mut names = Vec::new();
     let mut push = |name: String| {
         if !name.is_empty() && !names.contains(&name) {
@@ -51,8 +393,8 @@ fn icon_names(app_id: Option<&str>, process: &str) -> Vec<String> {
     };
     let apps: Vec<&str> = app_id.into_iter().chain([process]).collect();
     for app in &apps {
-        if let Some(icon) = desktop_file_icon(app, &dirs) {
-            push(icon);
+        if let Some(icon) = index.icon_for(app) {
+            push(icon.to_owned());
         }
     }
     for app in &apps {
@@ -82,37 +424,6 @@ fn data_dirs() -> Vec<PathBuf> {
             .map(PathBuf::from),
     );
     dirs
-}
-
-/// The `Icon=` line of `<app>.desktop`, wherever it is, or failing that of a desktop file that
-/// gives `app` as its `StartupWMClass`. That's how a file not named after its window's app ID
-/// says it's that window's, like the Spotify Flatpak's `com.spotify.Client.desktop`.
-fn desktop_file_icon(app: &str, dirs: &[PathBuf]) -> Option<String> {
-    let named = dirs.iter().find_map(|dir| {
-        let path = dir.join("applications").join(format!("{app}.desktop"));
-        let contents = std::fs::read_to_string(path).ok()?;
-        desktop_entry_value(&contents, "Icon")
-    });
-    named.or_else(|| {
-        dirs.iter().find_map(|dir| {
-            let entries = std::fs::read_dir(dir.join("applications")).ok()?;
-            // In name order, so which file wins doesn't change from one run to the next.
-            let mut paths: Vec<PathBuf> = entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.extension().is_some_and(|ext| ext == "desktop"))
-                .collect();
-            paths.sort();
-            paths.iter().find_map(|path| {
-                let contents = std::fs::read_to_string(path).ok()?;
-                let class = desktop_entry_value(&contents, "StartupWMClass")?;
-                if !class.eq_ignore_ascii_case(app) {
-                    return None;
-                }
-                desktop_entry_value(&contents, "Icon")
-            })
-        })
-    })
 }
 
 /// The `StartupWMClass` of `<id>.desktop`, wherever it is: what its app's windows go by, when
@@ -378,6 +689,8 @@ impl Icon {
 
 #[cfg(test)]
 mod tests {
+    use smithay::reexports::calloop::channel;
+
     use super::*;
 
     #[test]
@@ -416,11 +729,11 @@ mod tests {
         write(&system, "other.desktop", "[Desktop Entry]\nIcon=other\n");
         let dirs = [user.clone(), system.clone()];
 
-        let icon = |app: &str| desktop_file_icon(app, &dirs);
-        assert_eq!(icon("spotify").as_deref(), Some("com.spotify.Client"));
-        assert_eq!(icon("Spotify").as_deref(), Some("com.spotify.Client"));
-        assert_eq!(icon("other").as_deref(), Some("other"));
-        assert_eq!(icon("absent"), None);
+        let index = DesktopIndex::load(&dirs);
+        assert_eq!(index.icon_for("spotify"), Some("com.spotify.Client"));
+        assert_eq!(index.icon_for("Spotify"), Some("com.spotify.Client"));
+        assert_eq!(index.icon_for("other"), Some("other"));
+        assert_eq!(index.icon_for("absent"), None);
 
         // The user's own file for the class comes before the system's.
         write(
@@ -428,11 +741,13 @@ mod tests {
             "mine.desktop",
             "[Desktop Entry]\nIcon=/home/me/spotify.png\nStartupWMClass=spotify\n",
         );
-        assert_eq!(icon("spotify").as_deref(), Some("/home/me/spotify.png"));
+        let index = DesktopIndex::load(&dirs);
+        assert_eq!(index.icon_for("spotify"), Some("/home/me/spotify.png"));
 
         // And a file named after the app comes before either.
         write(&system, "spotify.desktop", "[Desktop Entry]\nIcon=named\n");
-        assert_eq!(icon("spotify").as_deref(), Some("named"));
+        let index = DesktopIndex::load(&dirs);
+        assert_eq!(index.icon_for("spotify"), Some("named"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -494,5 +809,89 @@ mod tests {
         assert_eq!((small.width, small.height), (1, 1));
         let [r, g, b, a] = small.pixels[0];
         assert!((r - 0.5).abs() < 1e-5 && g == 0.0 && (b - 0.5).abs() < 1e-5 && a == 1.0);
+    }
+
+    #[test]
+    fn a_window_rules_icon_is_kept_apart_from_the_apps() {
+        let ruled = |name: &str| WindowIcon {
+            ruled: Some(name.to_owned()),
+            own: None,
+        };
+        let key = |icon: &WindowIcon, app_id| icon_key(icon, Some(app_id), "chrome");
+        let plain = key(&WindowIcon::default(), "google-chrome");
+        assert_ne!(key(&ruled("chrome-ken"), "google-chrome"), plain);
+        assert_ne!(
+            key(&ruled("chrome-ken"), "google-chrome"),
+            key(&ruled("chrome-work"), "google-chrome")
+        );
+        // What the window falls back on when the rule's icon isn't found is part of it.
+        assert_ne!(
+            key(&ruled("chrome-ken"), "google-chrome"),
+            key(&ruled("chrome-ken"), "firefox")
+        );
+    }
+
+    #[test]
+    fn a_window_rules_icon_that_isnt_found_leaves_the_apps() {
+        let request = Request {
+            key: ("k".to_owned(), 32),
+            icon: WindowIcon {
+                ruled: Some("/nowhere/custco-test-no-such-icon.png".to_owned()),
+                own: None,
+            },
+            app_id: None,
+            process: "custco-test-no-such-app".to_owned(),
+            size: 32,
+        };
+        let index = DesktopIndex::load(&[]);
+        assert!(resolve_request(&request, &index, &[]).is_none());
+    }
+
+    #[test]
+    fn async_cache_deduplicates_in_flight_lookups_and_notifies_when_loaded() {
+        let dir = std::env::temp_dir().join(format!("custco-async-icons-{}", std::process::id()));
+        let apps = dir.join("icons/hicolor/scalable/apps");
+        std::fs::create_dir_all(&apps).unwrap();
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+            <rect width="32" height="32" fill="#00ff00"/></svg>"##;
+        std::fs::write(apps.join("com.example.Green.svg"), svg).unwrap();
+
+        let (tx, rx) = channel::channel();
+        let mut cache = IconCache::with_dirs(tx, vec![dir.clone()]);
+        let icon = WindowIcon::default();
+
+        // First lookup queues a background request; a second before completion deduplicates it.
+        assert!(matches!(
+            cache.lookup(&icon, Some("com.example.Green"), "green", 32),
+            Lookup::Pending
+        ));
+        assert!(matches!(
+            cache.lookup(&icon, Some("com.example.Green"), "green", 32),
+            Lookup::Pending
+        ));
+        assert_eq!(cache.in_flight.len(), 1);
+
+        let loaded = rx.recv().expect("worker replies");
+        assert!(cache.finish(loaded));
+        assert_eq!(cache.revision(), 1);
+        assert!(matches!(
+            cache.lookup(&icon, Some("com.example.Green"), "green", 32),
+            Lookup::Ready(Some(loaded)) if loaded.width == 32 && loaded.height == 32
+        ));
+
+        // A missing icon finishes with None and does not bump revision.
+        assert!(matches!(
+            cache.lookup(&icon, Some("com.example.Missing"), "missing", 32),
+            Lookup::Pending
+        ));
+        let missing = rx.recv().expect("worker replies");
+        assert!(!cache.finish(missing));
+        assert_eq!(cache.revision(), 1);
+        assert!(matches!(
+            cache.lookup(&icon, Some("com.example.Missing"), "missing", 32),
+            Lookup::Ready(None)
+        ));
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

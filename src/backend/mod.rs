@@ -31,6 +31,7 @@ use smithay::{
     input::{keyboard::LedState, pointer::CursorImageStatus},
     output::Output,
     reexports::{
+        calloop::channel::Sender,
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{protocol::wl_surface::WlSurface, Resource},
     },
@@ -49,6 +50,7 @@ use crate::{
     cursor::Cursor,
     fade::{self, FadeProgram, Faded},
     frame_log,
+    icons::{IconCache, LoadedIcon},
     notices::NoticePainter,
     overlay::OverlayPainters,
     paint::TextPainter,
@@ -77,6 +79,8 @@ render_elements! {
 pub struct Painters {
     /// The fonts, and text laid out in them, which the rest of these draw with.
     pub text: TextPainter,
+    /// Shared async app-icon cache used by the task bar and the overlays.
+    pub icons: IconCache,
     pub titlebar: TitlebarPainter,
     pub notices: NoticePainter,
     pub overlays: OverlayPainters,
@@ -88,9 +92,14 @@ pub struct Painters {
 
 impl Painters {
     /// Loads the fonts and the cursors the config file asks for, and compiles the shaders.
-    pub fn new(renderer: &mut GlesRenderer, cursor: &CursorConfig) -> Self {
+    pub fn new(
+        renderer: &mut GlesRenderer,
+        cursor: &CursorConfig,
+        icons_loaded: Sender<LoadedIcon>,
+    ) -> Self {
         Self {
             text: TextPainter::new(),
+            icons: IconCache::new(icons_loaded),
             titlebar: TitlebarPainter::default(),
             notices: NoticePainter::default(),
             overlays: OverlayPainters::new(),

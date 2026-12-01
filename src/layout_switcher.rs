@@ -12,8 +12,6 @@
 //! drawn over those slabs each frame, shrunk to fit, so a card shows what its windows last
 //! looked like. A window that isn't on screen draws nothing new until it's back.
 
-use std::collections::HashMap;
-
 use cosmic_text::Weight;
 use smithay::{
     backend::renderer::{
@@ -35,13 +33,13 @@ use crate::{
     badges,
     bar::slab,
     geometry::{border_rects, grown},
+    icons::{draw_icon, IconCache, Lookup, WindowIcon},
     identity,
     layouts::Workspace,
     paint::{
         self, app_color, baseline, rgb, wash_out, Canvas, Rgb, TextPainter, INK, OUTLINE, PAPER,
     },
     state::State,
-    switcher::{draw_icon, find_icon, forget_spare_icons, icon_key, Icons, WindowIcon},
     titlebar, toplevel_icon,
 };
 
@@ -341,11 +339,9 @@ pub(crate) struct CardLook {
     pub buffer_scale: i32,
 }
 
-/// Paints the layout switcher. Cards are kept until they'd look different, and icons once
-/// looked up, as the window switcher's are.
+/// Paints the layout switcher. Cards are kept until they'd look different.
 pub struct LayoutSwitcherPainter {
-    cards: Vec<(Workspace, CardLook, MemoryRenderBuffer)>,
-    icons: Icons,
+    cards: Vec<(Workspace, CardLook, Option<u64>, MemoryRenderBuffer)>,
     /// The frame round the chosen card, and the band's two rules and its paper.
     frame: [Id; 4],
     band: [Id; 3],
@@ -355,7 +351,6 @@ impl LayoutSwitcherPainter {
     pub fn new() -> Self {
         Self {
             cards: Vec::new(),
-            icons: HashMap::new(),
             frame: std::array::from_fn(|_| Id::new()),
             band: std::array::from_fn(|_| Id::new()),
         }
@@ -368,10 +363,12 @@ impl LayoutSwitcherPainter {
 
     /// The switcher on an output `size` big, front to back: the frame round the chosen card,
     /// the cards with their windows' contents over them, and the band they're on.
+    #[allow(clippy::too_many_arguments)]
     pub fn elements(
         &mut self,
         renderer: &mut GlesRenderer,
         text: &mut TextPainter,
+        icons: &mut IconCache,
         view: &LayoutSwitcherView,
         size: Size<i32, Logical>,
         scale: f64,
@@ -393,7 +390,6 @@ impl LayoutSwitcherPainter {
         // gone, aren't kept.
         self.cards
             .retain(|(id, ..)| view.cards.iter().any(|card| card.workspace == *id));
-        forget_spare_icons(&mut self.icons);
         for (index, card) in view.cards.iter().enumerate() {
             let left = strip.card_left(index, view.position);
             if left + f64::from(strip.card.w) <= 0.0 || left >= f64::from(size.w) {
@@ -439,23 +435,31 @@ impl LayoutSwitcherPainter {
             };
 
             // One painting per layout for each size of card, since two screens can differ.
-            let same_card = |(id, painted, _): &(Workspace, CardLook, MemoryRenderBuffer)| {
-                *id == card.workspace
-                    && painted.size == look.size
-                    && painted.buffer_scale == look.buffer_scale
-            };
+            let same_card =
+                |(id, painted, ..): &(Workspace, CardLook, Option<u64>, MemoryRenderBuffer)| {
+                    *id == card.workspace
+                        && painted.size == look.size
+                        && painted.buffer_scale == look.buffer_scale
+                };
+            let icons_revision = icons.revision();
             let kept = match self.cards.iter().position(same_card) {
-                Some(kept) if self.cards[kept].1 == look => kept,
+                Some(kept)
+                    if self.cards[kept].1 == look
+                        && self.cards[kept].2.is_none_or(|rev| rev == icons_revision) =>
+                {
+                    kept
+                }
                 kept => {
-                    let buffer = paint_card(text, &mut self.icons, &look);
+                    let (buffer, pending) = paint_card(text, icons, &look);
+                    let pending_at = pending.then_some(icons.revision());
                     if let Some(kept) = kept {
                         self.cards.swap_remove(kept);
                     }
-                    self.cards.push((card.workspace, look, buffer));
+                    self.cards.push((card.workspace, look, pending_at, buffer));
                     self.cards.len() - 1
                 }
             };
-            let (_, look, buffer) = &self.cards[kept];
+            let (_, look, _, buffer) = &self.cards[kept];
 
             let corner: Point<i32, Physical> =
                 Point::<f64, Logical>::from((left, f64::from(slot.loc.y)))
@@ -523,12 +527,13 @@ pub(crate) fn solid(id: &Id, area: Rectangle<i32, Physical>, [r, g, b]: Rgb) -> 
 
 /// A layout's card: a picture of its screen, with a slab for each window where the window's
 /// contents go, and under it the primary window's icon, its app's name and its title. The
-/// chosen layout's is in its app's colour, and the rest are washed out.
+/// chosen layout's is in its app's colour, and the rest are washed out. Also returns whether
+/// the card's icon is still loading on the background thread.
 pub(crate) fn paint_card(
     text: &mut TextPainter,
-    icons: &mut Icons,
+    icons: &mut IconCache,
     look: &CardLook,
-) -> MemoryRenderBuffer {
+) -> (MemoryRenderBuffer, bool) {
     let scale = look.buffer_scale;
     let s = scale as f32;
     let (width, height) = (look.size.w * scale, look.size.h * scale);
@@ -576,18 +581,17 @@ pub(crate) fn paint_card(
     let icon_top = caption_top + (CAPTION_HEIGHT * scale - icon_pixels) / 2;
     let tint = (!look.chosen).then_some(wash_out as fn(Rgb) -> Rgb);
     let (own, app_id) = (&look.icon, look.app_id.as_deref());
-    let key = (icon_key(own, app_id, &look.process), icon_pixels);
-    let icon = icons
-        .entry(key)
-        .or_insert_with(|| find_icon(own, app_id, &look.process, icon_pixels));
-    match icon {
-        Some(icon) => {
+    let mut icon_pending = false;
+    match icons.lookup(own, app_id, &look.process, icon_pixels) {
+        Lookup::Ready(Some(icon)) => {
             let left = icon_left + (icon_pixels - icon.width) / 2;
             let top = icon_top + (icon_pixels - icon.height) / 2;
             draw_icon(&mut canvas, icon, left, top, tint);
         }
-        None => {
-            // A tile with the app's initial stands in for an icon that wasn't found.
+        lookup => {
+            icon_pending = matches!(lookup, Lookup::Pending);
+            // A tile with the app's initial stands in for an icon that wasn't found or is
+            // still loading on the background thread.
             let tile = tint.map_or(color, |wash| wash(color));
             let (right, bottom) = (icon_left + icon_pixels, icon_top + icon_pixels);
             slab(&mut canvas, icon_left, icon_top, right, bottom, scale, tile);
@@ -643,7 +647,7 @@ pub(crate) fn paint_card(
         opacity * TITLE_TEXT,
     );
 
-    canvas.into_buffer(scale)
+    (canvas.into_buffer(scale), icon_pending)
 }
 
 #[cfg(test)]

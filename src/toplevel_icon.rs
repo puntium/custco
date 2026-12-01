@@ -42,11 +42,7 @@ use wayland_protocols::xdg::{
     },
 };
 
-use crate::{
-    icons::{self, Icon},
-    identity,
-    state::State,
-};
+use crate::{icons::Icon, identity, state::State};
 
 /// The icon size custco asks apps for, in logical pixels: the biggest it shows an app's icon
 /// at, which is the Alt+Tab switcher's.
@@ -116,9 +112,13 @@ impl OwnIcon {
         format!("\0own\0{:016x}", self.0.id)
     }
 
-    /// The icon `size` pixels across: from the buffer nearest that size if it came with
-    /// pixels that can be read, and from the icon theme by its name otherwise.
-    pub fn at(&self, size: i32) -> Option<Icon> {
+    /// The theme icon name the app gave, if any.
+    pub fn name(&self) -> Option<&str> {
+        self.0.name.as_deref()
+    }
+
+    /// The icon `size` pixels across from the buffers the app sent, if any can be read.
+    pub fn from_buffers(&self, size: i32) -> Option<Icon> {
         let readable = self.0.buffers.iter().filter(|pixels| pixels.readable());
         let nearest = readable.min_by_key(|pixels| {
             if pixels.size >= size {
@@ -127,10 +127,7 @@ impl OwnIcon {
                 (1, size - pixels.size)
             }
         });
-        match nearest {
-            Some(pixels) => Some(pixels.icon().fit(size)),
-            None => icons::named(self.0.name.as_deref()?, size),
-        }
+        nearest.map(|pixels| pixels.icon().fit(size))
     }
 }
 

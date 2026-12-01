@@ -420,7 +420,12 @@ impl<'a> Painting<'a> {
     }
 
     fn overlay(&mut self, overlay: Overlay) {
-        let Painters { text, overlays, .. } = &mut *self.painters;
+        let Painters {
+            text,
+            icons,
+            overlays,
+            ..
+        } = &mut *self.painters;
         let mut views = self.marks.overlays.iter();
         let Some(view) = views.find(|view| view.overlay() == overlay) else {
             return overlay.put_away(overlays);
@@ -429,6 +434,7 @@ impl<'a> Painting<'a> {
             self.renderer,
             overlays,
             text,
+            icons,
             self.output,
             self.geometry,
             self.scale,
@@ -473,9 +479,19 @@ impl<'a> Painting<'a> {
         let (Some(geometry), Some(view)) = (self.geometry, &self.marks.bar) else {
             return;
         };
-        let Painters { text, bar, .. } = &mut *self.painters;
+        let Painters {
+            text, icons, bar, ..
+        } = &mut *self.painters;
         let now = Instant::now();
-        let bar = bar.elements(self.renderer, text, view, geometry.size, self.scale, now);
+        let bar = bar.elements(
+            self.renderer,
+            text,
+            icons,
+            view,
+            geometry.size,
+            self.scale,
+            now,
+        );
         self.elements.extend(bar);
     }
 

@@ -16,7 +16,7 @@
 //! an icon lands on it. A pointer that's merely sitting where the strip comes up chooses
 //! nothing until it's moved.
 
-use std::{cell::Cell, cmp::Reverse, collections::HashMap, time::Instant};
+use std::{cell::Cell, cmp::Reverse, time::Instant};
 
 use smithay::{
     backend::renderer::{
@@ -32,12 +32,12 @@ use smithay::utils::SERIAL_COUNTER;
 
 use crate::{
     badges, fade,
-    icons::{self, Icon},
+    icons::{draw_icon, IconCache, Lookup, WindowIcon},
     identity,
     layouts::Workspace,
     paint::{self, app_color, wash_out, Canvas, Rgb, TextPainter, INK, OUTLINE, PAPER},
     state::State,
-    toplevel_icon::{self, OwnIcon},
+    toplevel_icon,
 };
 use cosmic_text::Weight;
 
@@ -529,14 +529,6 @@ impl State {
 /// has set, if any, and the count its app wants on its icon, if any (`crate::badges`).
 type Entry = (String, Option<String>, String, WindowIcon, Option<u32>);
 
-/// The icons a window comes with besides its app's: the one a window rule gives it, and the
-/// one it has set for itself.
-#[derive(Clone, Default, PartialEq)]
-pub(crate) struct WindowIcon {
-    pub ruled: Option<String>,
-    pub own: Option<OwnIcon>,
-}
-
 /// What the strip showed last time, to know whether to paint it again.
 #[derive(PartialEq)]
 struct Appearance {
@@ -546,19 +538,16 @@ struct Appearance {
     buffer_scale: i32,
 }
 
-/// Paints the strip of icons. Icons are kept once looked up, since finding one means reading
-/// through the icon themes.
+/// Paints the strip of icons.
 pub struct SwitcherPainter {
-    painted: Option<(Appearance, MemoryRenderBuffer)>,
-    icons: Icons,
+    /// The look painted into the buffer, and the icon cache's revision if any icon was still
+    /// loading when painted.
+    painted: Option<(Appearance, Option<u64>, MemoryRenderBuffer)>,
 }
 
 impl SwitcherPainter {
     pub fn new() -> Self {
-        Self {
-            painted: None,
-            icons: HashMap::new(),
-        }
+        Self { painted: None }
     }
 
     /// The strip, in the middle of an output `size` big.
@@ -566,6 +555,7 @@ impl SwitcherPainter {
         &mut self,
         renderer: &mut GlesRenderer,
         text: &mut TextPainter,
+        icons: &mut IconCache,
         view: &SwitcherView,
         size: Size<i32, Logical>,
         scale: f64,
@@ -588,11 +578,16 @@ impl SwitcherPainter {
             buffer_scale: scale.ceil() as i32,
         };
         let layout = Layout::new(appearance.entries.len(), size.w);
-        if self.painted.as_ref().map(|(a, ..)| a) != Some(&appearance) {
-            let buffer = self.paint(text, &appearance, &layout);
-            self.painted = Some((appearance, buffer));
+        let icons_revision = icons.revision();
+        let fresh = self.painted.as_ref().is_some_and(|(a, pending, _)| {
+            a == &appearance && pending.is_none_or(|rev| rev == icons_revision)
+        });
+        if !fresh {
+            let (buffer, pending) = self.paint(text, icons, &appearance, &layout);
+            let pending_at = pending.then_some(icons.revision());
+            self.painted = Some((appearance, pending_at, buffer));
         }
-        let (_, buffer) = self.painted.as_ref().expect("just painted");
+        let (_, _, buffer) = self.painted.as_ref().expect("just painted");
 
         let location = layout.location(size);
         paint::buffer_element(renderer, buffer, location, scale, None)
@@ -604,20 +599,15 @@ impl SwitcherPainter {
     fn paint(
         &mut self,
         text: &mut TextPainter,
+        icons: &mut IconCache,
         appearance: &Appearance,
         layout: &Layout,
-    ) -> MemoryRenderBuffer {
+    ) -> (MemoryRenderBuffer, bool) {
         let scale = appearance.buffer_scale;
         let s = scale as f32;
 
         let icon_pixels = ICON * scale;
-        forget_spare_icons(&mut self.icons);
-        for (_, app_id, process, icon, _) in &appearance.entries {
-            let app_id = app_id.as_deref();
-            self.icons
-                .entry((icon_key(icon, app_id, process), icon_pixels))
-                .or_insert_with(|| find_icon(icon, app_id, process, icon_pixels));
-        }
+        let mut icon_pending = false;
 
         let (width, height) = (layout.size.w * scale, layout.size.h * scale);
 
@@ -658,17 +648,15 @@ impl SwitcherPainter {
             } else {
                 Some(wash_out as fn(Rgb) -> Rgb)
             };
-            match self
-                .icons
-                .get(&(icon_key(own, app_id.as_deref(), process), icon_pixels))
-            {
-                Some(Some(icon)) => {
+            match icons.lookup(own, app_id.as_deref(), process, icon_pixels) {
+                Lookup::Ready(Some(icon)) => {
                     // Centred in the room the icon has, in case it isn't square.
                     let left = icon_left + (icon_pixels - icon.width) / 2;
                     let top = icon_top + (icon_pixels - icon.height) / 2;
                     draw_icon(&mut canvas, icon, left, top, tint);
                 }
-                _ => {
+                lookup => {
+                    icon_pending |= matches!(lookup, Lookup::Pending);
                     let initial = app_id
                         .as_deref()
                         .filter(|_| process.is_empty())
@@ -716,83 +704,7 @@ impl SwitcherPainter {
         let left = (width as f32 - caption.width()) / 2.0;
         text.draw_text(&mut canvas, &caption, left, baseline, 1.0);
 
-        canvas.into_buffer(scale)
-    }
-}
-
-/// How many icons a painter keeps before it forgets them all and looks them up again, so
-/// that an app that keeps redrawing its icon doesn't fill memory with old ones.
-const ICONS_KEPT: usize = 256;
-
-/// By what `icon_key` gives and the size in pixels.
-pub(crate) type Icons = HashMap<(String, i32), Option<Icon>>;
-
-/// Empties `icons` if it holds more than `most`. For the start of a painting pass, before
-/// the icons it needs are looked up.
-pub(crate) fn forget_spare_icons(icons: &mut Icons) {
-    if icons.len() > ICONS_KEPT {
-        icons.clear();
-    }
-}
-
-/// What a window's icon is kept under: the icon it set for itself, or else its app, after
-/// the icon a window rule gives it when one does, since a rule's icon that can't be found
-/// leaves the window with the other.
-pub(crate) fn icon_key(icon: &WindowIcon, app_id: Option<&str>, process: &str) -> String {
-    let unruled = match &icon.own {
-        Some(own) => own.key(),
-        None => format!("{}\0{process}", app_id.unwrap_or_default()),
-    };
-    match &icon.ruled {
-        Some(ruled) => format!("\0ruled\0{ruled}\0{unruled}"),
-        None => unruled,
-    }
-}
-
-/// A window's icon, `pixels` across: the one a window rule gives it, or else the one it set
-/// for itself, or else its app's, if one can be found.
-pub(crate) fn find_icon(
-    icon: &WindowIcon,
-    app_id: Option<&str>,
-    process: &str,
-    pixels: i32,
-) -> Option<Icon> {
-    let ruled = icon.ruled.as_deref().and_then(|name| {
-        let found = icons::named(name, pixels);
-        if found.is_none() {
-            // Logged so a rule whose icon never shows says why.
-            tracing::warn!(
-                icon = name,
-                app_id,
-                process,
-                "a window rule's icon wasn't found, so the window keeps its own"
-            );
-        }
-        found
-    });
-    ruled
-        .or_else(|| icon.own.as_ref().and_then(|own| own.at(pixels)))
-        .or_else(|| icons::find(app_id, process, pixels))
-}
-
-/// Blends `icon` onto the canvas with its top-left corner at (`left`, `top`), with its colours
-/// put through `tint` if there is one.
-pub(crate) fn draw_icon(
-    canvas: &mut Canvas,
-    icon: &Icon,
-    left: i32,
-    top: i32,
-    tint: Option<fn(Rgb) -> Rgb>,
-) {
-    for y in 0..icon.height {
-        for x in 0..icon.width {
-            let [r, g, b, a] = icon.pixels[(y * icon.width + x) as usize];
-            if a <= 0.0 {
-                continue;
-            }
-            let color = tint.map_or([r, g, b], |tint| tint([r, g, b]));
-            canvas.blend(left + x, top + y, color, a);
-        }
+        (canvas.into_buffer(scale), icon_pending)
     }
 }
 
@@ -864,35 +776,6 @@ mod tests {
         assert_eq!(key(true, &alt, keysyms::KEY_Right), Some(Key::Move(1)));
         assert_eq!(key(true, &alt, keysyms::KEY_a), Some(Key::Nothing));
         assert_eq!(key(false, &alt, keysyms::KEY_Escape), None);
-    }
-
-    #[test]
-    fn a_window_rules_icon_is_kept_apart_from_the_apps() {
-        let ruled = |name: &str| WindowIcon {
-            ruled: Some(name.to_owned()),
-            own: None,
-        };
-        let key = |icon: &WindowIcon, app_id| icon_key(icon, Some(app_id), "chrome");
-        let plain = key(&WindowIcon::default(), "google-chrome");
-        assert_ne!(key(&ruled("chrome-ken"), "google-chrome"), plain);
-        assert_ne!(
-            key(&ruled("chrome-ken"), "google-chrome"),
-            key(&ruled("chrome-work"), "google-chrome")
-        );
-        // What the window falls back on when the rule's icon isn't found is part of it.
-        assert_ne!(
-            key(&ruled("chrome-ken"), "google-chrome"),
-            key(&ruled("chrome-ken"), "firefox")
-        );
-    }
-
-    #[test]
-    fn a_window_rules_icon_that_isnt_found_leaves_the_apps() {
-        let icon = WindowIcon {
-            ruled: Some("/nowhere/custco-test-no-such-icon.png".to_owned()),
-            own: None,
-        };
-        assert!(find_icon(&icon, None, "custco-test-no-such-app", 32).is_none());
     }
 
     #[test]
