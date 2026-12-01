@@ -22,25 +22,25 @@ use smithay::{
 };
 
 use crate::{
-    bar::BarPart,
-    brightness,
     config::DeviceId,
-    grabs::BTN_LEFT,
     layers::Under,
-    overlay::{Claim, Command, Overlay},
-    pointer_lock::Hold,
-    scroll_move,
-    snap::Direction,
+    protocols::pointer_lock::Hold,
     state::{BarPress, State, WindowPart},
-    super_hover::{HoverButton, Zone},
-    titlebar::TitleButton,
+    sys::brightness,
+    ui::bar::BarPart,
+    ui::overlay::{Claim, Command, Overlay},
+    ui::super_hover::{HoverButton, Zone},
+    ui::titlebar::TitleButton,
+    wm::grabs::BTN_LEFT,
+    wm::scroll_move,
+    wm::snap::Direction,
 };
 
 /// What a key press that custco keeps from the client does.
 #[derive(Debug, PartialEq)]
 enum Action {
     ToggleShortcutsInhibitor,
-    /// What the key means to the overlay that took it (`crate::overlay`).
+    /// What the key means to the overlay that took it (`crate::ui::overlay`).
     Overlay(Command),
     OpenTerminal,
     /// Win+Shift+Enter: a terminal with a layout of its own.
@@ -888,7 +888,7 @@ mod tests {
         assert!(!toggles_shortcuts_inhibitor(&none, keysyms::KEY_Escape));
     }
 
-    use crate::{finder, layout_switcher, screenshot, switcher};
+    use crate::{ui::finder, ui::layout_switcher, ui::screenshot, ui::switcher};
 
     const DOWN: KeyState = KeyState::Pressed;
     const UP: KeyState = KeyState::Released;

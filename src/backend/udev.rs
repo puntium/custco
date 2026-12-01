@@ -59,13 +59,14 @@ use super::{
     Backend, Element, FrameTarget, RenderedFrame, BACKGROUND,
 };
 use crate::{
-    accel,
+    backend::frame_log::{Pacing, Plan, Record, Screen, Vblank},
     config::{Config, DeviceId},
-    frame_log::{Pacing, Plan, Record, Screen, Vblank},
-    globals,
-    lid::{self, is_built_in},
-    power_key, screen_memory,
+    protocols::globals,
     state::State,
+    sys::accel,
+    sys::lid::{self, is_built_in},
+    sys::power_key,
+    wm::screen_memory,
 };
 
 type Allocator = GbmAllocator<DrmDeviceFd>;

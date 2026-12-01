@@ -62,9 +62,10 @@ use crate::{
     backend::monotonic_now,
     backend::window_surfaces,
     backend::{Element, BACKGROUND},
-    cursor::Cursor,
-    geometry::{border_rects, grown},
-    titlebar, transition,
+    ui::cursor::Cursor,
+    ui::titlebar,
+    wm::geometry::{border_rects, grown},
+    wm::transition,
 };
 
 /// How long the border stays up after the last captured frame. A screenshot is a single

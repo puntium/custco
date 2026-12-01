@@ -29,29 +29,31 @@ use smithay::{
 };
 
 use crate::{
-    attention,
     backend::{Backend, Painters},
-    badges, bar,
-    brightness::{self, Backlight},
     config::{Config, Xkb},
-    drag_icon::DragIcon,
-    geometry::overlap_area,
-    handlers::send_pending,
-    handles, identity,
     input::Presses,
     layers::Under,
-    layouts::Layouts,
-    locale1,
-    overlay::Overlays,
-    picker::{Picked, Picker},
+    protocols::handlers::send_pending,
     protocols::{self, Protocols},
-    resize::Resizing,
-    screenshot::Taken,
-    scroll_move::Scroll,
-    shell_click::ShellClick,
-    super_hover::Zone,
-    switcher,
-    titlebar::{self, ButtonLook, TitleButton, TITLEBAR_HEIGHT},
+    sys::brightness::{self, Backlight},
+    sys::locale1,
+    sys::shell_click::ShellClick,
+    ui::badges,
+    ui::bar,
+    ui::drag_icon::DragIcon,
+    ui::handles,
+    ui::overlay::Overlays,
+    ui::screenshot::Taken,
+    ui::super_hover::Zone,
+    ui::switcher,
+    ui::titlebar::{self, ButtonLook, TitleButton, TITLEBAR_HEIGHT},
+    wm::attention,
+    wm::geometry::overlap_area,
+    wm::identity,
+    wm::layouts::Layouts,
+    wm::picker::{Picked, Picker},
+    wm::resize::Resizing,
+    wm::scroll_move::Scroll,
 };
 
 /// Offset between successive new windows, so they don't stack exactly.
@@ -86,9 +88,9 @@ pub struct State {
 
     pub backend: Backend,
     /// The commits clients asked to have held back, for frame pacing and explicit sync.
-    pub held: crate::held_commits::HeldCommits,
+    pub held: crate::protocols::held_commits::HeldCommits,
     /// The programs being told what happens to each frame, which is usually none.
-    pub frame_log: crate::frame_log::FrameLog,
+    pub frame_log: crate::backend::frame_log::FrameLog,
     pub space: Space<Window>,
     pub popups: PopupManager,
     pub config: Config,
@@ -131,7 +133,7 @@ pub struct State {
     /// The settings of the keymap the keyboard has now.
     keymap: Xkb,
     /// What to show about the config file, and since when.
-    pub config_notice: Option<(crate::reload::ConfigNotice, std::time::Instant)>,
+    pub config_notice: Option<(crate::config::reload::ConfigNotice, std::time::Instant)>,
     /// Screen captures in progress.
     pub capture: crate::capture::Capture,
     /// How many times the config file's window rules have changed since custco started, for
@@ -142,9 +144,9 @@ pub struct State {
 
     /// Smithay's state for each of the protocols it speaks for custco.
     pub protocols: Protocols,
-    pub toplevel_management: crate::toplevel_management::ToplevelManagement,
-    /// The windows being dragged along with drags and drops, as in `crate::toplevel_drag`.
-    pub toplevel_drags: crate::toplevel_drag::ToplevelDrags,
+    pub toplevel_management: crate::protocols::toplevel_management::ToplevelManagement,
+    /// The windows being dragged along with drags and drops, as in `crate::protocols::toplevel_drag`.
+    pub toplevel_drags: crate::protocols::toplevel_drag::ToplevelDrags,
 }
 
 impl State {
@@ -194,15 +196,15 @@ impl State {
         let dmabuf = protocols::init_dmabuf(&dh, backend.renderer());
         let painters = Painters::new(backend.renderer(), &config.cursor, icons_loaded);
         let capture = crate::capture::Capture::new(&dh, backend.renderer());
-        crate::toplevel_icon::init(&dh);
-        crate::toplevel_management::init(&dh);
-        crate::join::init(&dh);
-        crate::toplevel_drag::init(&dh);
-        crate::blur::init(&dh);
+        crate::protocols::toplevel_icon::init(&dh);
+        crate::protocols::toplevel_management::init(&dh);
+        crate::protocols::join::init(&dh);
+        crate::protocols::toplevel_drag::init(&dh);
+        crate::ui::blur::init(&dh);
         // What's selected, which a middle click pastes. The clients that can read and set the
         // clipboard from the background can do the same with this.
         let primary_selection = PrimarySelectionState::new::<Self>(&dh);
-        let held = crate::held_commits::HeldCommits::new(&dh, event_loop.handle());
+        let held = crate::protocols::held_commits::HeldCommits::new(&dh, event_loop.handle());
         let protocols = Protocols::new(
             &dh,
             event_loop.handle(),
@@ -217,7 +219,7 @@ impl State {
             loop_signal: event_loop.get_signal(),
             start_time: std::time::Instant::now(),
             held,
-            frame_log: crate::frame_log::FrameLog::default(),
+            frame_log: crate::backend::frame_log::FrameLog::default(),
 
             backend,
             space: Space::default(),

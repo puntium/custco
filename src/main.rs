@@ -1,74 +1,14 @@
-mod accel;
-mod arrange;
-mod attention;
 mod backend;
-mod badges;
-mod bar;
-mod blur;
-mod brightness;
 mod capture;
-mod claim;
 mod config;
-mod cursor;
-mod devices;
-mod dialogs;
-mod drag_icon;
-mod fade;
-mod finder;
-mod fit;
-mod frame_log;
-mod fullscreen;
-mod geometry;
-mod globals;
-mod grabs;
-mod handlers;
-mod handles;
-mod held_commits;
-mod icons;
-mod identity;
-mod ime;
 mod input;
-mod join;
-mod launch;
+mod ipc;
 mod layers;
-mod layout_switcher;
-mod layouts;
-mod lid;
-mod locale1;
-mod notices;
-mod notify;
-mod overlay;
-mod paint;
-mod picker;
-mod placement;
-mod pointer_lock;
-mod power_key;
 mod protocols;
-mod reload;
-mod resize;
-mod rules;
-mod scene;
-mod screen_memory;
-mod screenshot;
-mod scroll_move;
-mod shell_click;
-mod snap;
-mod socket;
-mod squeeze;
-mod stack;
 mod state;
-mod summon;
-mod super_hover;
-mod switcher;
-mod tablet;
-mod titlebar;
-mod toplevel_drag;
-mod toplevel_icon;
-mod toplevel_management;
-mod toplevels;
-mod transition;
-mod watchdog;
-mod windows;
+mod sys;
+mod ui;
+mod wm;
 
 use std::{ffi::OsStr, process::Command};
 
@@ -187,22 +127,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let inside_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
     let mode = parse_mode(std::env::args().skip(1), inside_wayland)?;
     if mode == Mode::ListDevices {
-        print!("{}", devices::describe(&devices::list()?));
+        print!("{}", sys::devices::describe(&sys::devices::list()?));
         return Ok(());
     }
     if mode == Mode::ListWindows {
-        print!("{}", windows::ask()?);
+        print!("{}", ipc::windows::ask()?);
         return Ok(());
     }
     if mode == Mode::WatchFrames {
-        frame_log::watch()?;
+        backend::frame_log::watch()?;
         return Ok(());
     }
 
     let mut event_loop: EventLoop<State> = EventLoop::try_new()?;
     let display: Display<State> = Display::new()?;
 
-    let mut startup = reload::startup();
+    let mut startup = config::reload::startup();
     let config = std::mem::take(&mut startup.config);
     let mut state = match mode {
         Mode::Nested => backend::wayland::start(&mut event_loop, display, config)?,
@@ -228,7 +168,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     state.serve_socket(&event_loop.handle());
 
     // From here on the loop is expected to keep coming round, which starting up didn't.
-    let watchdog = watchdog::start(&event_loop.handle());
+    let watchdog = sys::watchdog::start(&event_loop.handle());
 
     // This can't wait for the next frame, since there are none while on another VT.
     let result = event_loop.run(None, &mut state, |state| {
@@ -238,7 +178,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     // Quitting can take as long as it likes.
     drop(watchdog);
-    socket::stop_serving(&state.socket_name);
+    ipc::socket::stop_serving(&state.socket_name);
     if mode == Mode::Session {
         end_graphical_session();
     }

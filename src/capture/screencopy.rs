@@ -15,7 +15,7 @@ use wayland_protocols_wlr::screencopy::v1::server::{
 };
 
 use super::{region_in_output, Content, DamageKey, Owner, Pending, Reply, Target};
-use crate::{globals::plain_global, state::State};
+use crate::{protocols::globals::plain_global, state::State};
 
 const VERSION: u32 = 3;
 

@@ -1,6 +1,7 @@
-pub mod connectors;
-pub mod pacing;
-pub mod settle;
+mod connectors;
+pub mod frame_log;
+mod pacing;
+mod settle;
 pub mod udev;
 pub mod wayland;
 
@@ -47,21 +48,20 @@ use smithay::{
     },
 };
 
-pub use crate::scene::elements as scene_elements;
+pub use crate::ui::scene::elements as scene_elements;
 use crate::{
-    bar::BarPainter,
     capture,
     config::{Config, CursorConfig},
-    cursor::Cursor,
-    fade::{self, FadeProgram, Faded},
-    frame_log,
-    icons::{IconCache, LoadedIcon},
-    notices::NoticePainter,
-    overlay::OverlayPainters,
-    paint::TextPainter,
     state::State,
-    titlebar::TitlebarPainter,
-    transition,
+    ui::bar::BarPainter,
+    ui::cursor::Cursor,
+    ui::fade::{self, FadeProgram, Faded},
+    ui::icons::{IconCache, LoadedIcon},
+    ui::notices::NoticePainter,
+    ui::overlay::OverlayPainters,
+    ui::paint::TextPainter,
+    ui::titlebar::TitlebarPainter,
+    wm::transition,
 };
 
 pub(crate) const BACKGROUND: [f32; 4] = [0.1, 0.1, 0.12, 1.0];
@@ -77,7 +77,7 @@ render_elements! {
     Solid=SolidColorRenderElement,
     Faded=Faded<Element>,
     /// What's behind a surface that asks for it, blurred.
-    Backdrop=crate::blur::Backdrop,
+    Backdrop=crate::ui::blur::Backdrop,
 }
 
 /// What draws custco's own graphics, and the shaders they need.
@@ -91,7 +91,7 @@ pub struct Painters {
     pub overlays: OverlayPainters,
     pub bar: BarPainter,
     pub fade: FadeProgram,
-    pub blur: crate::blur::BlurPainter,
+    pub blur: crate::ui::blur::BlurPainter,
     pub cursor: Cursor,
 }
 
@@ -110,8 +110,9 @@ impl Painters {
             overlays: OverlayPainters::new(),
             bar: BarPainter::new(),
             fade: FadeProgram::compile(renderer).expect("the fade shader compiles"),
-            blur: crate::blur::BlurPainter::compile(renderer).expect("the blur shaders compile"),
-            cursor: Cursor::new(crate::cursor::Look::new(cursor)),
+            blur: crate::ui::blur::BlurPainter::compile(renderer)
+                .expect("the blur shaders compile"),
+            cursor: Cursor::new(crate::ui::cursor::Look::new(cursor)),
         }
     }
 }

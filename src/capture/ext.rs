@@ -1,7 +1,7 @@
 //! ext-image-copy-capture, the newer standard that replaces screencopy. A source is a whole
 //! output, made with ext-output-image-capture-source, or a single window, made with
 //! ext-foreign-toplevel-image-capture-source from the window's handle in the window list
-//! (`crate::toplevels`). A session stays open across frames, and there's a separate cursor
+//! (`crate::protocols::toplevels`). A session stays open across frames, and there's a separate cursor
 //! session for clients that draw the cursor themselves.
 
 use std::sync::{
@@ -36,7 +36,7 @@ use wayland_protocols::ext::{
 };
 
 use super::{Capture, Content, DamageKey, Owner, Pending, Reply, Target, SHM_FORMATS};
-use crate::{globals::plain_global, state::State};
+use crate::{protocols::globals::plain_global, state::State};
 
 /// The cursor size to tell a cursor session before the cursor has been drawn at all.
 const CURSOR_SIZE_BEFORE_DRAWN: i32 = 64;

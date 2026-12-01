@@ -76,7 +76,7 @@ use wayland_protocols::{
 };
 
 use super::{monotonic_now, Backend, Element, FrameTarget, RenderedFrame, BACKGROUND};
-use crate::{config::Config, cursor, frame_log::Screen, state::State};
+use crate::{backend::frame_log::Screen, config::Config, state::State, ui::cursor};
 
 const REFRESH_MILLIHERTZ: i32 = 60_000;
 /// How long a frame lasts at that rate.

@@ -15,9 +15,9 @@ use smithay::{
 };
 
 use crate::{
-    bar::{self, BarPart},
-    overlay,
     state::{State, SurfaceHit, WindowPart},
+    ui::bar::{self, BarPart},
+    ui::overlay,
 };
 
 /// The layers drawn over windows, topmost first.
@@ -25,7 +25,7 @@ pub const ABOVE_WINDOWS: [Layer; 2] = [Layer::Overlay, Layer::Top];
 /// The layers drawn under windows, topmost first.
 pub const BELOW_WINDOWS: [Layer; 2] = [Layer::Bottom, Layer::Background];
 
-/// What's at some point in the scene (`crate::scene`).
+/// What's at some point in the scene (`crate::ui::scene`).
 pub enum Under {
     Window(Window, WindowPart),
     Layer(LayerSurface, SurfaceHit),

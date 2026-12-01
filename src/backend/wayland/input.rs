@@ -39,7 +39,7 @@ use wayland_protocols::wp::{
 };
 
 use super::nested;
-use crate::{cursor::Look, state::State};
+use crate::{state::State, ui::cursor::Look};
 
 /// The `wl_seat` version to ask for. 9 is the first whose pointers say which way scrolling
 /// goes. 10 would have the host repeat keys, which custco's clients do for themselves.
