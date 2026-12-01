@@ -10,14 +10,17 @@ use std::{
 };
 
 use smithay::{
-    backend::renderer::{
-        element::{
-            default_primary_scanout_output_compare, memory::MemoryRenderBufferRenderElement,
-            solid::SolidColorRenderElement, surface::WaylandSurfaceRenderElement,
-            texture::TextureRenderElement, utils::RescaleRenderElement, AsRenderElements,
-            RenderElementStates,
+    backend::{
+        renderer::{
+            element::{
+                default_primary_scanout_output_compare, memory::MemoryRenderBufferRenderElement,
+                solid::SolidColorRenderElement, surface::WaylandSurfaceRenderElement,
+                texture::TextureRenderElement, utils::RescaleRenderElement, AsRenderElements,
+                RenderElementStates,
+            },
+            gles::{GlesRenderer, GlesTexture},
         },
-        gles::{GlesRenderer, GlesTexture},
+        SwapBuffersError,
     },
     desktop::{
         layer_map_for_output,
@@ -32,6 +35,7 @@ use smithay::{
     output::Output,
     reexports::{
         calloop::channel::Sender,
+        drm::control::crtc,
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{protocol::wl_surface::WlSurface, Resource},
     },
@@ -46,6 +50,7 @@ use smithay::{
 pub use crate::scene::elements as scene_elements;
 use crate::{
     bar::BarPainter,
+    capture,
     config::{Config, CursorConfig},
     cursor::Cursor,
     fade::{self, FadeProgram, Faded},
@@ -168,15 +173,214 @@ impl Backend {
     }
 }
 
+/// What a backend's render step hands back for the shared frame pipeline to finish.
+pub(super) struct RenderedFrame {
+    pub(super) states: RenderElementStates,
+    pub(super) has_damage: bool,
+}
+
+/// Which backend and screen a frame is being drawn for.
+#[derive(Clone, Copy)]
+pub(super) enum FrameTarget {
+    Session {
+        crtc: crtc::Handle,
+        slot: pacing::Slot,
+    },
+    Nested,
+}
+
+enum FrameError {
+    Session(SwapBuffersError),
+    Nested,
+}
+
 impl State {
     /// Asks for every screen to be drawn again, because something on it may have changed.
     /// Screens are drawn only when asked, nested as well as as the root compositor, so
     /// whatever changes what's on screen has to call this, or be something `animating` knows
     /// of.
     pub fn queue_redraw(&mut self) {
-        match self.backend {
-            Backend::Session(_) => self.queue_session_redraw(),
-            Backend::Nested(_) => wayland::schedule_redraw(self),
+        match &mut self.backend {
+            Backend::Session(udev) => udev.queue_redraw(),
+            Backend::Nested(nested) => nested.schedule_redraw(),
+        }
+    }
+
+    /// Orchestrates one frame for `output`: releases timed commits, runs pre-frame updates,
+    /// builds the capture border, cursor and scene elements, delegates surface rendering and
+    /// submission to the active backend, serves screen captures, sends frame callbacks,
+    /// records frame-log metrics, applies newly released commits, and reschedules if needed.
+    pub(super) fn render_output_frame(&mut self, output: &Output, target: FrameTarget) {
+        let started = monotonic_now();
+        let shown_at = match target {
+            FrameTarget::Session { slot, .. } => slot.vblank,
+            FrameTarget::Nested => started + wayland::FRAME,
+        };
+        self.release_commits_timed_for(output, shown_at);
+        self.before_frame();
+
+        let scale = output.current_scale().fractional_scale();
+        let time = self.start_time.elapsed();
+        let pointer_location = self.pointer().current_location();
+        let geometry = self.space.output_geometry(output);
+        let cursor_image = self.cursor_image();
+        // Only captures that show the cursor on a window need to know.
+        let pointed_window = self
+            .capture
+            .has_work(&self.space, output)
+            .then(|| self.window_contents_under(pointer_location))
+            .flatten();
+        let marks = self.marks();
+
+        // The capture border goes over everything, and the scene comes last, so that captures
+        // can take it on its own.
+        let mut elements = self
+            .capture
+            .border_elements(&self.space, output, scale, Instant::now());
+        match &mut self.backend {
+            Backend::Session(udev) => {
+                if let Some(geometry) =
+                    geometry.filter(|geometry| geometry.to_f64().contains(pointer_location))
+                {
+                    elements.extend(self.painters.cursor.elements(
+                        udev.renderer(),
+                        &cursor_image,
+                        pointer_location - geometry.loc.to_f64(),
+                        scale,
+                        time,
+                    ));
+                }
+            }
+            Backend::Nested(nested) => {
+                nested.show_cursor(&cursor_image, self.painters.cursor.look());
+            }
+        }
+        let scene_start = elements.len();
+        elements.extend(scene_elements(
+            self.backend.renderer(),
+            &self.space,
+            output,
+            &mut self.painters,
+            &marks,
+            scale,
+        ));
+
+        let rendered = match (&mut self.backend, target) {
+            (Backend::Session(udev), FrameTarget::Session { crtc, .. }) => udev
+                .render_frame(crtc, &elements)
+                .map_err(FrameError::Session),
+            (Backend::Nested(nested), FrameTarget::Nested) => nested
+                .render_frame(&elements)
+                .map(Some)
+                .map_err(|()| FrameError::Nested),
+            _ => unreachable!("frame target matches the active backend"),
+        };
+
+        let submitted = match rendered {
+            Ok(Some(frame)) => {
+                // Surfaces whose changes didn't make it into a frame keep their feedback for
+                // the next.
+                let feedback = frame
+                    .has_damage
+                    .then(|| take_presentation_feedback(&self.space, output, &frame.states));
+                // After the feedback is taken, which is what settles the screen each surface
+                // goes by.
+                self.held.frame_drawn(output, &frame.states);
+
+                let queued = match feedback {
+                    Some(feedback) => match (&mut self.backend, target) {
+                        (Backend::Session(udev), FrameTarget::Session { crtc, .. }) => udev
+                            .submit_frame(crtc, feedback)
+                            .map(|()| true)
+                            .map_err(FrameError::Session),
+                        (Backend::Nested(nested), FrameTarget::Nested) => nested
+                            .submit_frame(feedback)
+                            .map(|()| true)
+                            .map_err(|()| FrameError::Nested),
+                        _ => unreachable!("frame target matches the active backend"),
+                    },
+                    None => Ok(false),
+                };
+
+                if matches!(queued, Ok(_) | Err(FrameError::Nested))
+                    && self.capture.has_work(&self.space, output)
+                {
+                    let mut pointer = capture::Pointer {
+                        cursor: &mut self.painters.cursor,
+                        status: &cursor_image,
+                        location: pointer_location,
+                        window: pointed_window,
+                        time,
+                    };
+                    self.capture.serve(
+                        self.backend.renderer(),
+                        &self.space,
+                        output,
+                        &elements[scene_start..],
+                        &mut pointer,
+                    );
+                }
+                queued
+            }
+            Ok(None) => Ok(false),
+            Err(error) => Err(error),
+        };
+
+        let took = monotonic_now().saturating_sub(started);
+        self.after_frame(output);
+
+        let (queued, failed) = match submitted {
+            Ok(queued) => (queued, false),
+            Err(FrameError::Session(error)) => {
+                if let Backend::Session(udev) = &mut self.backend {
+                    if udev.recover_from(error) {
+                        self.loop_signal.stop();
+                    }
+                }
+                (false, true)
+            }
+            Err(FrameError::Nested) => (false, true),
+        };
+
+        let log_plan = match (&mut self.backend, target) {
+            (Backend::Session(udev), FrameTarget::Session { crtc, slot }) => {
+                udev.finish_frame(crtc, slot, started, took, queued)
+            }
+            (Backend::Nested(nested), FrameTarget::Nested) => {
+                nested.finish_frame(started, queued);
+                Some(None)
+            }
+            _ => unreachable!("frame target matches the active backend"),
+        };
+        if let Some(plan) = log_plan {
+            self.frame_log.record(|| {
+                frame_log::Record::Draw(frame_log::Draw {
+                    screen: output.name(),
+                    started,
+                    took,
+                    queued,
+                    plan,
+                })
+            });
+        }
+
+        // The commits this frame let through go into the next one, which has to be drawn even
+        // if this one had nothing new in it, as does one for a commit whose time is coming.
+        let released = self.apply_released_commits();
+        let more = failed || released || self.held.due_soon(Some(output));
+        // With no frame on its way, nothing will come back to set up the next draw. Until
+        // something asks for one, nothing needs drawing, unless something is moving by itself
+        // or this draw went wrong and has to be tried again.
+        if !queued && (more || self.animating(output)) {
+            match (&mut self.backend, target) {
+                (Backend::Session(udev), FrameTarget::Session { crtc, .. }) => {
+                    udev.schedule_repaint(crtc);
+                }
+                (Backend::Nested(nested), FrameTarget::Nested) => {
+                    nested.schedule_redraw();
+                }
+                _ => unreachable!("frame target matches the active backend"),
+            }
         }
     }
 
@@ -271,6 +475,15 @@ impl State {
         if let Some(icon) = self.drag_icon_surface() {
             send_frames_surface_tree(
                 icon,
+                output,
+                self.start_time.elapsed(),
+                Some(Duration::ZERO),
+                |_, _| Some(output.clone()),
+            );
+        }
+        if let CursorImageStatus::Surface(surface) = &self.cursor_status {
+            send_frames_surface_tree(
+                surface,
                 output,
                 self.start_time.elapsed(),
                 Some(Duration::ZERO),

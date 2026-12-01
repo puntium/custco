@@ -8,11 +8,7 @@
 
 mod input;
 
-use std::{
-    ffi::c_void,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{ffi::c_void, sync::Arc, time::Duration};
 
 use calloop_wayland_source::WaylandSource;
 use smithay::{
@@ -27,6 +23,7 @@ use smithay::{
         renderer::{damage::OutputDamageTracker, gles::GlesRenderer, Bind},
     },
     desktop::{layer_map_for_output, utils::OutputPresentationFeedback},
+    input::pointer::CursorImageStatus,
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
         calloop::{
@@ -78,17 +75,12 @@ use wayland_protocols::{
     },
 };
 
-use super::{monotonic_now, scene_elements, take_presentation_feedback, Backend, BACKGROUND};
-use crate::{
-    capture,
-    config::Config,
-    frame_log::{Draw, Record, Screen},
-    state::State,
-};
+use super::{monotonic_now, Backend, Element, FrameTarget, RenderedFrame, BACKGROUND};
+use crate::{config::Config, cursor, frame_log::Screen, state::State};
 
 const REFRESH_MILLIHERTZ: i32 = 60_000;
 /// How long a frame lasts at that rate.
-const FRAME: Duration = Duration::from_micros(16_667);
+pub(super) const FRAME: Duration = Duration::from_micros(16_667);
 /// The window's size until the host says otherwise.
 const DEFAULT_SIZE: (i32, i32) = (1280, 800);
 /// The first `wl_compositor` version whose surfaces say what scale to draw at.
@@ -500,25 +492,89 @@ fn inhibit_shortcuts(
     Some(manager.inhibit_shortcuts(surface, seat, qh, ()))
 }
 
-/// Sets up the next draw, unless one is already set up or a frame is still with the host,
-/// which sets one up when it says it's done with it. This is what `schedule_repaint` is to the
-/// root compositor, with the host's frame callbacks standing where the vblanks do.
-pub(super) fn schedule_redraw(state: &mut State) {
-    let nested = nested(state);
-    if !nested.configured || nested.redraw_timer.is_some() || nested.frame_pending {
-        return;
+impl Nested {
+    /// Sets up the next draw, unless one is already set up or a frame is still with the host,
+    /// which sets one up when it says it's done with it. This is what `schedule_repaint` is to
+    /// the root compositor, with the host's frame callbacks standing where the vblanks do.
+    pub(super) fn schedule_redraw(&mut self) {
+        if !self.configured || self.redraw_timer.is_some() || self.frame_pending {
+            return;
+        }
+        let delay = self.next_draw.saturating_sub(monotonic_now());
+        let timer = self
+            .handle
+            .insert_source(Timer::from_duration(delay), |_, _, state| {
+                nested(state).redraw_timer = None;
+                redraw(state);
+                TimeoutAction::Drop
+            });
+        match timer {
+            Ok(timer) => self.redraw_timer = Some(timer),
+            Err(error) => tracing::error!(%error, "failed to schedule a redraw"),
+        }
     }
-    let delay = nested.next_draw.saturating_sub(monotonic_now());
-    let timer = nested
-        .handle
-        .insert_source(Timer::from_duration(delay), |_, _, state| {
-            self::nested(state).redraw_timer = None;
-            redraw(state);
-            TimeoutAction::Drop
-        });
-    match timer {
-        Ok(timer) => nested.redraw_timer = Some(timer),
-        Err(error) => tracing::error!(%error, "failed to schedule a redraw"),
+
+    pub(super) fn show_cursor(&mut self, cursor: &CursorImageStatus, look: &cursor::Look) {
+        self.seat
+            .show_cursor(&self.connection, cursor, look, self.scale.integer());
+    }
+
+    /// Renders `elements` into the host EGL window surface with damage tracking.
+    pub(super) fn render_frame(&mut self, elements: &[Element]) -> Result<RenderedFrame, ()> {
+        // The surface has to be resized before it's bound, or the old size's buffer gets latched.
+        let size = self.physical_size();
+        if self.egl_size != Some(size) {
+            self.egl_surface.resize(size.w, size.h, 0, 0);
+            self.egl_size = Some(size);
+        }
+        let age = buffer_age(self);
+        let mut framebuffer = match self.renderer.bind(&mut self.egl_surface) {
+            Ok(framebuffer) => framebuffer,
+            Err(error) => {
+                tracing::error!(?error, "failed to bind the framebuffer");
+                return Err(());
+            }
+        };
+        match self.damage_tracker.render_output(
+            &mut self.renderer,
+            &mut framebuffer,
+            age,
+            elements,
+            BACKGROUND,
+        ) {
+            Ok(result) => Ok(RenderedFrame {
+                states: result.states,
+                has_damage: result.damage.is_some(),
+            }),
+            Err(error) => {
+                tracing::error!(?error, "failed to render the output");
+                Err(())
+            }
+        }
+    }
+
+    /// Swaps the EGL window buffer and commits it to the host with a frame callback.
+    pub(super) fn submit_frame(&mut self, feedback: OutputPresentationFeedback) -> Result<(), ()> {
+        // The swap commits the surface, so everything else for this frame goes before it.
+        match &self.fractional {
+            Some((_, viewport)) => viewport.set_destination(self.size.w, self.size.h),
+            None if self.surface.version() >= 3 => {
+                self.surface.set_buffer_scale(self.scale.integer());
+            }
+            None => {}
+        }
+        self.surface.frame(&self.qh, ());
+        if let Err(error) = self.egl_surface.swap_buffers(None) {
+            tracing::error!(%error, "failed to submit the frame");
+            return Err(());
+        }
+        self.presentation = Some(feedback);
+        Ok(())
+    }
+
+    pub(super) fn finish_frame(&mut self, started: Duration, queued: bool) {
+        self.frame_pending = queued;
+        self.next_draw = if queued { started } else { started + FRAME };
     }
 }
 
@@ -528,160 +584,8 @@ fn redraw(state: &mut State) {
     if !nested.configured || nested.frame_pending {
         return;
     }
-    // The host doesn't say when a frame will reach its screen. The one after the last is as
-    // good a guess as any.
     let output = nested.output.clone();
-    let started = monotonic_now();
-    let shown_at = started + FRAME;
-    state.release_commits_timed_for(&output, shown_at);
-    state.before_frame();
-    let sent = draw(state, &output);
-    state.after_frame(&output);
-
-    let queued = sent == Some(true);
-    let nested = self::nested(state);
-    nested.frame_pending = queued;
-    nested.next_draw = if queued { started } else { started + FRAME };
-    // The commits this frame let through go into the next one, which has to be drawn even if
-    // this one had nothing new in it, as does one for a commit whose time is coming.
-    let released = state.apply_released_commits();
-    state.frame_log.record(|| {
-        Record::Draw(Draw {
-            screen: output.name(),
-            started,
-            took: monotonic_now().saturating_sub(started),
-            queued,
-            plan: None,
-        })
-    });
-    let more = sent.is_none() || released || state.held.due_soon(Some(&output));
-    // With no frame gone to the host, it won't be saying it's done with one, which is what
-    // sets up the next draw. Until something asks for one, nothing needs drawing, unless
-    // something is moving by itself or this draw went wrong and has to be tried again.
-    if !queued && (more || state.animating(&output)) {
-        schedule_redraw(state);
-    }
-}
-
-/// Renders a frame, and sends it to the host unless it came out the same as the last one.
-/// Returns whether it was sent, or `None` when drawing went wrong.
-fn draw(state: &mut State, output: &Output) -> Option<bool> {
-    let cursor = state.cursor_image();
-    let pointer = state.pointer().current_location();
-    // Only captures that show the cursor on a window need to know.
-    let pointed_window = state
-        .capture
-        .has_work(&state.space, output)
-        .then(|| state.window_contents_under(pointer))
-        .flatten();
-    let marks = state.marks();
-
-    let Backend::Nested(nested) = &mut state.backend else {
-        unreachable!("only the nested backend draws this way");
-    };
-    let scale = nested.scale.get();
-    nested.seat.show_cursor(
-        &nested.connection,
-        &cursor,
-        state.painters.cursor.look(),
-        nested.scale.integer(),
-    );
-
-    // The surface has to be resized before it's bound, or the old size's buffer gets latched.
-    let size = nested.physical_size();
-    if nested.egl_size != Some(size) {
-        nested.egl_surface.resize(size.w, size.h, 0, 0);
-        nested.egl_size = Some(size);
-    }
-    let age = buffer_age(nested);
-    // The capture border goes over everything, and the scene comes last, so that captures can
-    // take it on its own.
-    let mut elements =
-        state
-            .capture
-            .border_elements(&state.space, &nested.output, scale, Instant::now());
-    let scene_start = elements.len();
-    let has_damage = {
-        let mut framebuffer = match nested.renderer.bind(&mut nested.egl_surface) {
-            Ok(framebuffer) => framebuffer,
-            Err(error) => {
-                tracing::error!(?error, "failed to bind the framebuffer");
-                return None;
-            }
-        };
-        elements.extend(scene_elements(
-            &mut nested.renderer,
-            &state.space,
-            &nested.output,
-            &mut state.painters,
-            &marks,
-            scale,
-        ));
-        match nested.damage_tracker.render_output(
-            &mut nested.renderer,
-            &mut framebuffer,
-            age,
-            &elements,
-            BACKGROUND,
-        ) {
-            Ok(result) => {
-                let has_damage = result.damage.is_some();
-                // Surfaces whose changes didn't make it into a frame keep their feedback for
-                // the next.
-                if has_damage {
-                    nested.presentation = Some(take_presentation_feedback(
-                        &state.space,
-                        &nested.output,
-                        &result.states,
-                    ));
-                }
-                // After the feedback is taken, which is what settles the screen each surface
-                // goes by.
-                state.held.frame_drawn(&nested.output, &result.states);
-                has_damage
-            }
-            Err(error) => {
-                tracing::error!(?error, "failed to render the output");
-                return None;
-            }
-        }
-    };
-
-    let mut sent = Some(has_damage);
-    if has_damage {
-        // The swap commits the surface, so everything else for this frame goes before it.
-        match &nested.fractional {
-            Some((_, viewport)) => viewport.set_destination(nested.size.w, nested.size.h),
-            None if nested.surface.version() >= 3 => {
-                nested.surface.set_buffer_scale(nested.scale.integer());
-            }
-            None => {}
-        }
-        nested.surface.frame(&nested.qh, ());
-        if let Err(error) = nested.egl_surface.swap_buffers(None) {
-            tracing::error!(%error, "failed to submit the frame");
-            sent = None;
-        }
-    }
-
-    if state.capture.has_work(&state.space, output) {
-        // The host draws the cursor on screen, but captures that want it get custco's.
-        let mut pointer = capture::Pointer {
-            cursor: &mut state.painters.cursor,
-            status: &cursor,
-            location: pointer,
-            window: pointed_window,
-            time: state.start_time.elapsed(),
-        };
-        state.capture.serve(
-            &mut nested.renderer,
-            &state.space,
-            output,
-            &elements[scene_start..],
-            &mut pointer,
-        );
-    }
-    sent
+    state.render_output_frame(&output, FrameTarget::Nested);
 }
 
 /// How many frames ago the buffer about to be drawn into was last drawn, which says how much
@@ -707,7 +611,7 @@ fn rescale(state: &mut State) {
     nested(state).update_output();
     // Windows have a different amount of room now.
     state.arrange_outputs();
-    schedule_redraw(state);
+    nested(state).schedule_redraw();
 }
 
 impl Dispatch<XdgWmBase, ()> for State {
@@ -822,7 +726,7 @@ impl Dispatch<WlCallback, ()> for State {
             }
             // Whatever changed for that frame may well still be changing, so another follows
             // it. Things stop once a frame comes out with nothing new in it.
-            schedule_redraw(state);
+            nested.schedule_redraw();
         }
     }
 }

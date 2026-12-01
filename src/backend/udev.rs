@@ -23,11 +23,8 @@ use smithay::{
         udev::{all_gpus, primary_gpu, UdevBackend, UdevEvent},
         SwapBuffersError,
     },
-    desktop::{
-        layer_map_for_output,
-        utils::{send_frames_surface_tree, OutputPresentationFeedback},
-    },
-    input::{keyboard::LedState, pointer::CursorImageStatus},
+    desktop::{layer_map_for_output, utils::OutputPresentationFeedback},
+    input::keyboard::LedState,
     output::{Mode, Output, PhysicalProperties, Scale},
     reexports::{
         calloop::{
@@ -58,14 +55,13 @@ use super::{
     connectors::{Monitor, Report},
     monotonic_now,
     pacing::{Pacer, Slot},
-    scene_elements,
     settle::Settling,
-    take_presentation_feedback, Backend, Element, BACKGROUND,
+    Backend, Element, FrameTarget, RenderedFrame, BACKGROUND,
 };
 use crate::{
-    accel, capture,
+    accel,
     config::{Config, DeviceId},
-    frame_log::{Draw, Pacing, Plan, Record, Screen, Vblank},
+    frame_log::{Pacing, Plan, Record, Screen, Vblank},
     globals,
     lid::{self, is_built_in},
     power_key, screen_memory,
@@ -432,7 +428,7 @@ impl State {
         // only reports the lid moving, so it can't say which.
         self.udev().lid_closed = lid::is_closed();
         self.scan_connectors();
-        self.queue_session_redraw();
+        self.udev().queue_redraw();
     }
 
     fn on_udev_event(&mut self, event: UdevEvent) {
@@ -492,7 +488,7 @@ impl State {
         self.sync_screens();
         self.follow_preferred_modes();
         self.arrange_outputs();
-        self.queue_session_redraw();
+        self.udev().queue_redraw();
     }
 
     /// Every connected screen is lit, except that the laptop's own screen goes dark while the
@@ -681,7 +677,7 @@ impl State {
                 pacer: Pacer::new(refresh_duration(mode)),
             },
         );
-        self.schedule_repaint(crtc);
+        self.udev().schedule_repaint(crtc);
     }
 
     /// Switches each screen whose preferred mode has changed over to the new one. Monitors hardly
@@ -802,42 +798,7 @@ impl State {
 
         // Whatever changed for that frame may well still be changing, so the next vblank gets
         // a frame too. Things stop once a frame comes out with nothing new in it.
-        self.schedule_repaint(crtc);
-    }
-
-    pub(super) fn queue_session_redraw(&mut self) {
-        let crtcs: Vec<_> = self.udev().surfaces.keys().copied().collect();
-        for crtc in crtcs {
-            self.schedule_repaint(crtc);
-        }
-    }
-
-    /// Sets up the next draw for `crtc`, at the time its pacer says, unless one is already set
-    /// up or a frame is still on its way, whose vblank will set one up.
-    fn schedule_repaint(&mut self, crtc: crtc::Handle) {
-        let udev = self.udev();
-        let handle = udev.handle.clone();
-        let Some(surface) = udev.surfaces.get_mut(&crtc) else {
-            return;
-        };
-        if surface.repaint_timer.is_some() || surface.awaiting_vblank {
-            return;
-        }
-
-        let now = monotonic_now();
-        let slot = surface.pacer.slot(now);
-        let delay = slot.start.saturating_sub(now);
-        let timer = handle.insert_source(Timer::from_duration(delay), move |_, _, state| {
-            if let Some(surface) = state.udev().surfaces.get_mut(&crtc) {
-                surface.repaint_timer = None;
-            }
-            state.repaint(crtc, slot);
-            TimeoutAction::Drop
-        });
-        match timer {
-            Ok(timer) => surface.repaint_timer = Some(timer),
-            Err(error) => tracing::error!(%error, "failed to schedule a repaint"),
-        }
+        self.udev().schedule_repaint(crtc);
     }
 
     fn repaint(&mut self, crtc: crtc::Handle, slot: Slot) {
@@ -852,115 +813,58 @@ impl State {
             return;
         }
         let output = surface.output.clone();
+        self.render_output_frame(&output, FrameTarget::Session { crtc, slot });
+    }
+}
 
-        let started = monotonic_now();
-        self.release_commits_timed_for(&output, slot.vblank);
-        self.before_frame();
-        let queued = self.draw(crtc, &output);
-        let took = monotonic_now().saturating_sub(started);
-        self.after_frame(&output);
-        if let CursorImageStatus::Surface(surface) = &self.cursor_status {
-            send_frames_surface_tree(
-                surface,
-                &output,
-                self.start_time.elapsed(),
-                Some(Duration::ZERO),
-                |_, _| Some(output.clone()),
-            );
-        }
-
-        let (queued, failed) = match queued {
-            Ok(queued) => (queued, false),
-            Err(error) => {
-                self.recover_from(error);
-                (false, true)
-            }
-        };
-        if let Some(surface) = self.udev().surfaces.get_mut(&crtc) {
-            surface.awaiting_vblank = queued;
-            surface.pacer.drew(slot, started, took, queued);
-            let pacing = surface.pacing();
-            self.frame_log.record(|| {
-                Record::Draw(Draw {
-                    screen: output.name(),
-                    started,
-                    took,
-                    queued,
-                    plan: Some(Plan {
-                        start: slot.start,
-                        vblank: slot.vblank,
-                        pacing,
-                    }),
-                })
-            });
-        }
-        // The commits this frame let through go into the next one, which has to be drawn even
-        // if this one had nothing new in it, as does one for a commit whose time is coming.
-        let released = self.apply_released_commits();
-        let more = failed || released || self.held.due_soon(Some(&output));
-        // With no frame on its way, no vblank is coming to set up the next draw. Until
-        // something asks for one, nothing needs drawing, unless something is moving by itself
-        // or this draw went wrong and has to be tried again.
-        if !queued && (more || self.animating(&output)) {
+impl Udev {
+    pub(super) fn queue_redraw(&mut self) {
+        let crtcs: Vec<_> = self.surfaces.keys().copied().collect();
+        for crtc in crtcs {
             self.schedule_repaint(crtc);
         }
     }
 
-    /// Renders and queues a frame, and returns whether there was anything new to show.
-    fn draw(&mut self, crtc: crtc::Handle, output: &Output) -> Result<bool, SwapBuffersError> {
-        let scale = output.current_scale().fractional_scale();
-        let time = self.start_time.elapsed();
-        let pointer = self.pointer();
-        let pointer_location = pointer.current_location();
-        let geometry = self.space.output_geometry(output);
-        let cursor_image = self.cursor_image();
-        // Only captures that show the cursor on a window need to know.
-        let pointed_window = self
-            .capture
-            .has_work(&self.space, output)
-            .then(|| self.window_contents_under(pointer_location))
-            .flatten();
-        let marks = self.marks();
-
-        let Backend::Session(udev) = &mut self.backend else {
-            unreachable!("only the session backend draws this way");
+    /// Sets up the next draw for `crtc`, at the time its pacer says, unless one is already set
+    /// up or a frame is still on its way, whose vblank will set one up.
+    pub(super) fn schedule_repaint(&mut self, crtc: crtc::Handle) {
+        let Some(surface) = self.surfaces.get_mut(&crtc) else {
+            return;
         };
-        let Udev {
-            renderer, surfaces, ..
-        } = udev.as_mut();
-        let Some(surface) = surfaces.get_mut(&crtc) else {
-            return Ok(false);
-        };
-
-        // The capture border goes over everything, and the scene comes last, so that captures
-        // can take it on its own.
-        let mut elements = self
-            .capture
-            .border_elements(&self.space, output, scale, Instant::now());
-        if let Some(geometry) =
-            geometry.filter(|geometry| geometry.to_f64().contains(pointer_location))
-        {
-            elements.extend(self.painters.cursor.elements(
-                renderer,
-                &cursor_image,
-                pointer_location - geometry.loc.to_f64(),
-                scale,
-                time,
-            ));
+        if surface.repaint_timer.is_some() || surface.awaiting_vblank {
+            return;
         }
-        let scene_start = elements.len();
-        elements.extend(scene_elements(
-            renderer,
-            &self.space,
-            output,
-            &mut self.painters,
-            &marks,
-            scale,
-        ));
 
+        let now = monotonic_now();
+        let slot = surface.pacer.slot(now);
+        let delay = slot.start.saturating_sub(now);
+        let timer = self
+            .handle
+            .insert_source(Timer::from_duration(delay), move |_, _, state| {
+                if let Some(surface) = state.udev().surfaces.get_mut(&crtc) {
+                    surface.repaint_timer = None;
+                }
+                state.repaint(crtc, slot);
+                TimeoutAction::Drop
+            });
+        match timer {
+            Ok(timer) => surface.repaint_timer = Some(timer),
+            Err(error) => tracing::error!(%error, "failed to schedule a repaint"),
+        }
+    }
+
+    /// Renders `elements` onto `crtc`'s DRM output with damage tracking.
+    pub(super) fn render_frame(
+        &mut self,
+        crtc: crtc::Handle,
+        elements: &[Element],
+    ) -> Result<Option<RenderedFrame>, SwapBuffersError> {
+        let Some(surface) = self.surfaces.get_mut(&crtc) else {
+            return Ok(None);
+        };
         let frame = surface
             .scanout
-            .render_frame(renderer, &elements, BACKGROUND, FRAME_FLAGS)
+            .render_frame(&mut self.renderer, elements, BACKGROUND, FRAME_FLAGS)
             .map_err(|error| match error {
                 RenderFrameError::PrepareFrame(error) => error.into(),
                 RenderFrameError::RenderFrame(DamageError::Rendering(error)) => error.into(),
@@ -968,52 +872,65 @@ impl State {
                     SwapBuffersError::TemporaryFailure(error.to_string().into())
                 }
             })?;
-        let has_damage = !frame.is_empty;
-
-        // Surfaces whose changes didn't make it into a frame keep their feedback for the next.
-        let feedback =
-            has_damage.then(|| take_presentation_feedback(&self.space, output, &frame.states));
-        // After the feedback is taken, which is what settles the screen each surface goes by.
-        self.held.frame_drawn(output, &frame.states);
-        if let Some(feedback) = feedback {
-            surface.scanout.queue_frame(feedback)?;
-        }
-
-        if self.capture.has_work(&self.space, output) {
-            let mut pointer = capture::Pointer {
-                cursor: &mut self.painters.cursor,
-                status: &cursor_image,
-                location: pointer_location,
-                window: pointed_window,
-                time,
-            };
-            self.capture.serve(
-                renderer,
-                &self.space,
-                output,
-                &elements[scene_start..],
-                &mut pointer,
-            );
-        }
-        Ok(has_damage)
+        Ok(Some(RenderedFrame {
+            states: frame.states,
+            has_damage: !frame.is_empty,
+        }))
     }
 
-    fn recover_from(&mut self, error: SwapBuffersError) {
+    /// Submits the rendered frame for `crtc` to DRM scanout.
+    pub(super) fn submit_frame(
+        &mut self,
+        crtc: crtc::Handle,
+        feedback: OutputPresentationFeedback,
+    ) -> Result<(), SwapBuffersError> {
+        let Some(surface) = self.surfaces.get_mut(&crtc) else {
+            return Ok(());
+        };
+        surface.scanout.queue_frame(feedback)?;
+        Ok(())
+    }
+
+    /// Updates pacing and vblank state after a draw on `crtc`, returning the frame-log plan
+    /// if the surface is still present.
+    pub(super) fn finish_frame(
+        &mut self,
+        crtc: crtc::Handle,
+        slot: Slot,
+        started: Duration,
+        took: Duration,
+        queued: bool,
+    ) -> Option<Option<Plan>> {
+        let surface = self.surfaces.get_mut(&crtc)?;
+        surface.awaiting_vblank = queued;
+        surface.pacer.drew(slot, started, took, queued);
+        let pacing = surface.pacing();
+        Some(Some(Plan {
+            start: slot.start,
+            vblank: slot.vblank,
+            pacing,
+        }))
+    }
+
+    /// Recovers from a DRM render/submit error. Returns `true` when the compositor must stop.
+    pub(super) fn recover_from(&mut self, error: SwapBuffersError) -> bool {
         match error {
-            SwapBuffersError::AlreadySwapped => {}
+            SwapBuffersError::AlreadySwapped => false,
             SwapBuffersError::TemporaryFailure(error) => {
                 tracing::warn!(%error, "failed to show a frame");
+                false
             }
             SwapBuffersError::ContextLost(error) => {
                 if matches!(error.downcast_ref(), Some(DrmError::TestFailed(_))) {
                     tracing::warn!(%error, "the screens rejected a frame, resetting them");
-                    if let Err(error) = self.udev().outputs.device_mut().reset_state() {
+                    if let Err(error) = self.outputs.device_mut().reset_state() {
                         tracing::error!(%error, "failed to reset the DRM device");
-                        self.loop_signal.stop();
+                        return true;
                     }
+                    false
                 } else {
                     tracing::error!(%error, "lost the GPU");
-                    self.loop_signal.stop();
+                    true
                 }
             }
         }
