@@ -62,7 +62,10 @@ impl State {
         if let Some((window, _)) = dragged {
             // It's a window like any other again, and the one in use.
             self.focus_window(&window, SERIAL_COUNTER.next_serial());
-            self.refresh_pointer_focus();
+            // Not `refresh_pointer_focus` from here: Smithay calls this from inside the
+            // drag's grab, with the pointer locked, so asking the pointer anything would
+            // wait for ever. The event loop does it once the grab is over.
+            self.pointer_refresh_owed = true;
         }
     }
 

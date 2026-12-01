@@ -116,6 +116,9 @@ pub struct State {
     /// The keyboard has gone to another surface, and the pointer hasn't yet been freed from
     /// what the one that had it did to it. See [`State::settle_pointer_constraint`].
     pub pointer_release_owed: bool,
+    /// Things have changed under the pointer, from somewhere the pointer was locked, and
+    /// what's under it hasn't been told yet. See [`State::settle_pointer_focus`].
+    pub pointer_refresh_owed: bool,
     pub scroll: Option<Scroll>,
     /// The presses of the pointer's buttons that custco is in the middle of.
     pub presses: Presses,
@@ -238,6 +241,7 @@ impl State {
             idle_inhibitors: Vec::new(),
             pending_popup_grab: None,
             pointer_release_owed: false,
+            pointer_refresh_owed: false,
             scroll: None,
             presses: Presses::default(),
             shell_click: ShellClick::default(),
@@ -574,6 +578,14 @@ impl State {
         if !pointer.is_grabbed() {
             let time = self.start_time.elapsed().as_millis() as u32;
             self.move_pointer(pointer.current_location(), time);
+        }
+    }
+
+    /// Does the [`State::refresh_pointer_focus`] that was put off, if one was. Call from the
+    /// event loop, between events, where the pointer isn't locked.
+    pub fn settle_pointer_focus(&mut self) {
+        if std::mem::take(&mut self.pointer_refresh_owed) {
+            self.refresh_pointer_focus();
         }
     }
 

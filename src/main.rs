@@ -173,6 +173,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // This can't wait for the next frame, since there are none while on another VT.
     let result = event_loop.run(None, &mut state, |state| {
         state.settle_pointer_constraint();
+        state.settle_pointer_focus();
         state.refresh_toplevel_management();
         let _ = state.display_handle.flush_clients();
     });
