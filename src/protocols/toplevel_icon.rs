@@ -118,7 +118,7 @@ impl OwnIcon {
     }
 
     /// The icon `size` pixels across from the buffers the app sent, if any can be read.
-    pub fn from_buffers(&self, size: i32) -> Option<Icon> {
+    pub fn buffer_icon(&self, size: i32) -> Option<Icon> {
         let readable = self.0.buffers.iter().filter(|pixels| pixels.readable());
         let nearest = readable.min_by_key(|pixels| {
             if pixels.size >= size {

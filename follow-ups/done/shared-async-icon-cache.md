@@ -1,6 +1,33 @@
 # Shared async icon cache
 
-Status: idea, not started. Asked for 2026-12-01.
+Status: done 2026-12-01, in commit 264179a. Asked for 2026-12-01.
+
+## What shipped
+
+- `src/ui/icons.rs` (moved from `src/icons.rs` in `3da4883`) now owns `IconCache`, `WindowIcon`,
+  `Lookup`, `LoadedIcon`, and `draw_icon`, removing the icon-lookup cross-imports from
+  `switcher.rs` into `bar.rs`, `layout_switcher.rs`, and `finder.rs`.
+- `Painters` (`src/backend/mod.rs`) holds a single shared `IconCache`, replacing the four
+  separate `Icons` maps that previously lived on `BarPainter`, `SwitcherPainter`,
+  `LayoutSwitcherPainter`, and `FinderPainter`.
+- `.desktop` scanning, theme lookup, PNG decoding, and `resvg` SVG rasterization run on a
+  dedicated `"icons"` background worker thread wired into calloop via `channel_into` in
+  `State::new` (`src/state.rs`).
+- The worker thread indexes `applications/*.desktop` (`Icon=` and `StartupWMClass=`) once in
+  `DesktopIndex` and automatically refreshes the index when any `applications/` directory's
+  mtime changes.
+- Cache hits (and in-memory `xdg-toplevel-icon` shm buffers when no window rule overrides them)
+  return immediately; misses deduplicate in-flight keys, paint the fallback initial tile for the
+  current frame, and track the cache's `revision` on painted buffers so only pending buttons or
+  cards repaint when the worker replies and `State::queue_redraw()` runs.
+- Cache capacity (`ICONS_KEPT = 512`) uses LRU half-eviction instead of full clears, keeping
+  active on-screen icons warm without flickering.
+
+## Left out
+
+- Nothing from the write-up was left out.
+
+## The write-up before the work
 
 ## The problem
 

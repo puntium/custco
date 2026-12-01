@@ -1,6 +1,30 @@
 # Unify per-frame rendering pipeline across backends
 
-Status: idea, not started. Asked for 2026-12-01.
+Status: done 2026-12-01, in commit 29c94e4. Asked for 2026-12-01.
+
+## What shipped
+
+- Added `State::render_output_frame` in `src/backend/mod.rs` as the single per-frame
+  coordinator for both the `udev` session backend and the `wayland` nested backend:
+  - Runs `release_commits_timed_for`, `before_frame`, `marks`, capture-border and cursor setup,
+    and `scene_elements`.
+  - Delegates only damage-tracked rendering and scanout/EGL submission to narrow methods on
+    `Udev` (`render_frame`, `submit_frame`, `finish_frame`, `recover_from`) and `Nested`
+    (`show_cursor`, `render_frame`, `submit_frame`, `finish_frame`).
+  - Runs `take_presentation_feedback`, `held.frame_drawn`, `capture.serve`, `after_frame`,
+    `frame_log.record`, `apply_released_commits`, and idle/animation rescheduling in one place.
+- Moved `CursorImageStatus::Surface` frame callbacks into `State::after_frame` so both nested
+  and session modes send them consistently.
+- Moved `queue_redraw` / `schedule_repaint` / `recover_from` onto `Udev` and `schedule_redraw`
+  onto `Nested`, eliminating backend downcasts in the frame-scheduling and draw paths.
+
+## Left out
+
+- Non-frame event handlers in `src/backend/udev.rs` (DRM/session/connector callbacks) and
+  `src/backend/wayland.rs` (host `Dispatch` callbacks) still use `self.udev()` and
+  `nested(state)` because Smithay/calloop/wayland-client callbacks pass `&mut State`.
+
+## The write-up before the work
 
 ## The problem
 

@@ -135,7 +135,7 @@ impl IconCache {
         // overrides it, so downscaling it inline avoids a one-frame fallback flash when an app
         // updates its dynamic icon (e.g. an unread count).
         if icon.ruled.is_none() {
-            if let Some(decoded) = icon.own.as_ref().and_then(|own| own.from_buffers(size)) {
+            if let Some(decoded) = icon.own.as_ref().and_then(|own| own.buffer_icon(size)) {
                 self.insert(key.clone(), Some(decoded));
                 return Lookup::Ready(self.entries[&key].icon.as_ref());
             }
@@ -234,7 +234,7 @@ fn resolve_request(request: &Request, index: &DesktopIndex, dirs: &[PathBuf]) ->
     ruled
         .or_else(|| {
             request.icon.own.as_ref().and_then(|own| {
-                own.from_buffers(pixels)
+                own.buffer_icon(pixels)
                     .or_else(|| own.name().and_then(|name| named_in(name, pixels, dirs)))
             })
         })

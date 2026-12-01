@@ -1,6 +1,40 @@
 # Reorganize flat module layout and split config.rs
 
-Status: idea, not started. Asked for 2026-12-01.
+Status: done 2026-12-01, in commits 3da4883 and beb7c98. Asked for 2026-12-01.
+
+## What shipped
+
+- Reorganized the flat `src/` modules via `git mv` (`3da4883`) into domain subdirectories,
+  reducing `src/main.rs` from 71 flat `mod` declarations to 11 domain modules (`backend`,
+  `capture`, `config`, `input`, `ipc`, `layers`, `protocols`, `state`, `sys`, `ui`, `wm`):
+  - `src/backend/` — `udev`, `wayland`, `frame_log`, plus private `connectors`, `pacing`,
+    `settle`
+  - `src/protocols/` — `mod.rs` (`Protocols`), `handlers`, `join`, `held_commits`,
+    `toplevel_icon`, `toplevel_management`, `toplevel_drag`, `toplevels`, `pointer_lock`,
+    `globals`, plus private `ime`, `tablet`
+  - `src/wm/` — `layouts/`, `attention`, `fullscreen`, `geometry`, `grabs`, `identity`,
+    `picker`, `resize`, `screen_memory`, `scroll_move`, `snap`, `stack`, `transition`, plus
+    private `arrange`, `claim`, `dialogs`, `fit`, `placement`, `rules`, `squeeze`, `summon`
+  - `src/ui/` — `paint`, `icons`, `notices`, `overlay`, `scene`, `titlebar`, `bar`, `switcher`,
+    `layout_switcher`, `finder`, `handles`, `super_hover`, `screenshot`, `fade` (+ `fade.frag`),
+    `blur` (+ `blur_down.frag`, `blur_up.frag`), `cursor`, `badges`, `drag_icon`
+  - `src/config/` — `mod.rs`, `schema.rs`, `parse.rs`, `validate.rs`, `reload.rs`
+  - `src/sys/` — `brightness`, `lid`, `locale1`, `notify`, `power_key`, `devices`, `launch`,
+    `accel`, `shell_click`, `watchdog`
+  - `src/ipc/` — `socket`, `windows`
+- Tightened visibility for domain-internal modules (`connectors`, `pacing`, `settle`, `ime`,
+  `tablet`, `arrange`, `claim`, `dialogs`, `fit`, `placement`, `rules`, `squeeze`, `summon`)
+  from `pub mod` to private `mod`.
+- Split `src/config/mod.rs` (`beb7c98`) into `schema.rs` (data types, defaults, and query
+  methods), `parse.rs` (KDL decoding and parser tests), `validate.rs` (`Problem`, semantic
+  checks, and validation tests), and a thin `mod.rs` entry point (`path`, `read`, `parse`,
+  re-exports, and `pub mod reload`).
+
+## Left out
+
+- Nothing from the write-up was left out.
+
+## The write-up before the work
 
 ## The problem
 

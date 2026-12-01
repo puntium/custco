@@ -1,6 +1,6 @@
 # Architectural refactoring phases
 
-Status: idea, not started. Asked for 2026-12-01.
+Status: Phase 1 done 2026-12-01; Phases 2–4 not started. Asked for 2026-12-01.
 
 ## The problem
 
@@ -24,24 +24,14 @@ the prerequisites for the next phase.
 
 ## What a fix would involve
 
-### Phase 1: Low-risk hygiene and frame-loop wins
+### Phase 1: Low-risk hygiene and frame-loop wins *(done 2026-12-01)*
 
 Goal: improve 120 Hz smoothness and simplify the backend and directory layout without
 changing any window-management or Wayland protocol semantics.
 
-1. **`shared-async-icon-cache.md`** — Start here. Moving `.desktop` scanning and PNG/SVG
-   decoding off the main render thread delivers an immediate 120 Hz responsiveness win and
-   collapses the four separate per-painter `Icons` caches into one shared cache on `Painters`.
-   No window-management logic has to move.
-2. **`unify-backend-frame-pipeline.md`** — Pull the duplicated frame/post-frame lifecycle out
-   of `src/backend/udev.rs` and `src/backend/wayland.rs` into `src/backend/mod.rs`. Best done
-   before further frame pacing work (`frame-pacing-on-real-hardware.md`) or built-in portal
-   streaming (`portal-backend.md`) so frame-loop changes only happen in one place.
-3. **`module-layout-and-config-split.md`** — Group the 71 flat `src/` modules into domain
-   subdirectories (`backend/`, `protocols/`, `wm/`, `ui/`, `config/`, `sys/`, `ipc/`) and
-   split `src/config.rs`. Doing this early (as pure `git mv` commits) keeps diffs in Phases
-   2–4 clean and enforces module visibility boundaries as code moves. (Alternatively, move
-   directories incrementally as each phase touches them.)
+1. **`done/shared-async-icon-cache.md`** (`264179a`) — Done.
+2. **`done/unify-backend-frame-pipeline.md`** (`29c94e4`) — Done.
+3. **`done/module-layout-and-config-split.md`** (`3da4883`, `beb7c98`) — Done.
 
 ### Phase 2: Centralize per-window state
 
