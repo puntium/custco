@@ -1,7 +1,8 @@
 use smithay::{
     desktop::Window,
+    output::Output,
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
-    utils::{Logical, Point, Rectangle, Serial},
+    utils::{Logical, Point, Raw, Rectangle, Serial, Size},
     wayland::shell::xdg::ToplevelSurface,
 };
 
@@ -11,6 +12,16 @@ use crate::{
     ui::titlebar,
     wm::claim::{self, Claim},
 };
+
+/// Largest diagonal, in millimetres, treated as a laptop display (~18.5 inches). Above this
+/// (21.5"+ external 4K/5K/6K monitors), maximized windows on the desktop keep the configured
+/// margin; at or below it, they fill the usable area edge-to-edge.
+const LAPTOP_MAX_DIAGONAL_MM: f64 = 18.5 * 25.4;
+
+/// Fallback logical screen size for keeping the maximize margin when an output reports no
+/// physical dimensions (for example, nested mode). Matches the big-screen threshold in
+/// `crate::ui::bar`.
+const LARGE_LOGICAL_FROM: (i32, i32) = (2200, 1200);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
@@ -244,12 +255,56 @@ impl State {
         place: Option<Place>,
     ) -> (Rectangle<i32, Logical>, Option<Serial>) {
         let snapped = claim::of(window).snap();
-        let area = self.usable_area_of(window);
+        let output = self.output_of_window(window).cloned();
+        let area = output
+            .as_ref()
+            .map_or_else(Rectangle::default, |output| self.usable_area(output));
         let unsnapped = snapped.map_or(here, |snapped| snapped.unsnapped);
-        let target = self.target_in(window, place, unsnapped, area);
+        let target = self.target_in(window, place, unsnapped, output.as_ref(), area);
+        self.set_bounds_for_place(window, place, output.as_ref(), area);
 
         let snapped = place.map(|place| Snapped { place, unsnapped });
         (target, self.place_window(window, target, snapped))
+    }
+
+    /// Whether `window` is being placed on the desktop workspace.
+    fn is_on_desktop(&self, window: &Window) -> bool {
+        self.desktop_is_up() || self.layouts.is_desktop_window(window)
+    }
+
+    /// The margin, in logical pixels, kept around `window` when maximized on `output`. On the
+    /// desktop workspace, laptop-sized screens maximize without a margin; larger displays
+    /// (4K/5K/6K external monitors) and non-desktop layouts keep `window_margin`.
+    pub fn maximize_margin(&self, window: &Window, output: Option<&Output>) -> i32 {
+        let Some(output) = output.filter(|_| self.is_on_desktop(window)) else {
+            return self.config.window_margin;
+        };
+        let physical_mm = output.physical_properties().size;
+        let logical_size = self
+            .space
+            .output_geometry(output)
+            .map_or_else(Size::default, |geometry| geometry.size);
+        if screen_keeps_maximize_margin(physical_mm, logical_size) {
+            self.config.window_margin
+        } else {
+            0
+        }
+    }
+
+    /// Sets `window`'s configure bounds for `place` in `area` on `output`: the full usable area
+    /// when maximizing without a margin, or the inset room otherwise.
+    fn set_bounds_for_place(
+        &self,
+        window: &Window,
+        place: Option<Place>,
+        output: Option<&Output>,
+        area: Rectangle<i32, Logical>,
+    ) {
+        if place == Some(Place::Maximized) && self.maximize_margin(window, output) == 0 {
+            self.set_bounds_to_all_of(window, area);
+        } else {
+            self.set_bounds(window, area);
+        }
     }
 
     /// Where `window`'s geometry goes for `place` in `area`, which is what panels leave of a
@@ -259,13 +314,17 @@ impl State {
         window: &Window,
         place: Option<Place>,
         unsnapped: Rectangle<i32, Logical>,
+        output: Option<&Output>,
         area: Rectangle<i32, Logical>,
     ) -> Rectangle<i32, Logical> {
         let titlebar = titlebar::height(window);
-        let margin = self.config.window_margin;
         match place {
-            Some(Place::Slot(slot)) => titlebar::contents_of(slot.frame(area, margin), titlebar),
+            Some(Place::Slot(slot)) => {
+                let margin = self.config.window_margin;
+                titlebar::contents_of(slot.frame(area, margin), titlebar)
+            }
             Some(Place::Maximized) => {
+                let margin = self.maximize_margin(window, output);
                 titlebar::contents_of(maximized_frame(area, margin), titlebar)
             }
             // The screen may have less room now than when the window was last there.
@@ -298,19 +357,23 @@ impl State {
         }
     }
 
-    /// Puts `window` back the way `kept` has it, snapped or not, on the screen whose room
-    /// for windows is `area`: in its snap's place there, or where it was, brought within the
-    /// room. A window that's off screen stays off, and comes back there. Returns the
-    /// configure asking for its size.
+    /// Puts `window` back the way `kept` has it, snapped or not, on `output`, whose room for
+    /// windows is `area`: in its snap's place there, or where it was, brought within the room.
+    /// A window that's off screen stays off, and comes back there. Returns the configure asking
+    /// for its size.
     pub fn put_back(
         &mut self,
         window: &Window,
         kept: Kept,
+        output: &Output,
         area: Rectangle<i32, Logical>,
     ) -> Option<Serial> {
         let place = kept.snapped.map(|snapped| snapped.place);
         let unsnapped = kept.snapped.map_or(kept.rect, |snapped| snapped.unsnapped);
-        let target = self.target_in(window, place, unsnapped, area);
+        let target = self.target_in(window, place, unsnapped, Some(output), area);
+        // A client is told how much room it has along with the size it's asked for, and some
+        // won't be made bigger than the room they last heard of.
+        self.set_bounds_for_place(window, place, Some(output), area);
         if self.is_on_screen(window) {
             return self.place_window(window, target, kept.snapped);
         }
@@ -374,6 +437,8 @@ impl State {
     pub fn forget_snap(&mut self, window: &Window) {
         let forgotten = claim::change(window, Claim::forget_snap);
         if forgotten.is_some_and(|snapped| snapped.is_maximized()) {
+            let area = self.usable_area_of(window);
+            self.set_bounds(window, area);
             if let Some(toplevel) = window.toplevel().filter(|toplevel| toplevel.alive()) {
                 toplevel.with_pending_state(|state| {
                     state.states.unset(xdg_toplevel::State::Maximized);
@@ -431,8 +496,23 @@ pub fn is_maximized(window: &Window) -> bool {
         .is_some_and(|snapped| snapped.is_maximized())
 }
 
-/// A maximized window's frame, title bar included, in `area`, with `margin` all round, as
-/// snapped windows have.
+/// Whether a screen with `physical_mm` (from EDID, `(0, 0)` when unknown) and logical
+/// `logical_size` keeps a margin around maximized windows on the desktop workspace.
+fn screen_keeps_maximize_margin(
+    physical_mm: Size<i32, Raw>,
+    logical_size: Size<i32, Logical>,
+) -> bool {
+    if physical_mm.w > 0 && physical_mm.h > 0 {
+        let diagonal_mm = f64::hypot(f64::from(physical_mm.w), f64::from(physical_mm.h));
+        diagonal_mm > LAPTOP_MAX_DIAGONAL_MM
+    } else {
+        let long = logical_size.w.max(logical_size.h);
+        let short = logical_size.w.min(logical_size.h);
+        long >= LARGE_LOGICAL_FROM.0 && short >= LARGE_LOGICAL_FROM.1
+    }
+}
+
+/// A maximized window's frame, title bar included, in `area`, with `margin` all round.
 fn maximized_frame(area: Rectangle<i32, Logical>, margin: i32) -> Rectangle<i32, Logical> {
     Rectangle::new(
         (area.loc.x + margin, area.loc.y + margin).into(),
@@ -588,5 +668,53 @@ mod tests {
         let surface = titlebar::contents_of(frame, TITLEBAR_HEIGHT);
         assert_eq!(surface.loc, (10, 50 + TITLEBAR_HEIGHT).into());
         assert_eq!(surface.size, (485, 640 - TITLEBAR_HEIGHT).into());
+    }
+
+    #[test]
+    fn maximized_windows_with_no_margin_fill_the_area() {
+        assert_eq!(maximized_frame(area(), 0), area());
+    }
+
+    #[test]
+    fn laptop_displays_drop_the_maximize_margin_and_large_external_displays_keep_it() {
+        let keeps = |mm: (i32, i32), logical: (i32, i32)| {
+            screen_keeps_maximize_margin(mm.into(), logical.into())
+        };
+
+        // Laptop displays up to 18" drop the margin regardless of scaling.
+        assert!(!keeps((285, 190), (1440, 960))); // 13.5" laptop @ 2x
+        assert!(!keeps((302, 196), (1512, 982))); // 14.2" laptop @ 2x
+        assert!(!keeps((345, 215), (2560, 1600))); // 16.0" laptop @ 1x
+        assert!(!keeps((345, 223), (1728, 1117))); // 16.2" laptop @ 2x
+        assert!(!keeps((382, 215), (1920, 1080))); // 17.3" laptop @ 1x
+        assert!(!keeps((388, 242), (1920, 1200))); // 18.0" laptop @ 2x
+
+        // 4K/5K/6K external displays keep the margin regardless of scaling or rotation.
+        assert!(keeps((476, 268), (2048, 1152))); // 21.5" 4K @ 2x
+        assert!(keeps((527, 296), (1920, 1080))); // 24" 4K @ 2x
+        assert!(keeps((597, 336), (3840, 2160))); // 27" 4K @ 1x
+        assert!(keeps((597, 336), (1920, 1080))); // 27" 4K @ 2x
+        assert!(keeps((597, 336), (2560, 1440))); // 27" 5K Studio Display @ 2x
+        assert!(keeps((708, 398), (3008, 1692))); // 32" 6K Pro Display XDR @ 2x
+        assert!(keeps((336, 597), (1440, 2560))); // Portrait 27" 5K @ 2x
+    }
+
+    #[test]
+    fn screens_without_physical_dimensions_fall_back_to_logical_size() {
+        let keeps =
+            |logical: (i32, i32)| screen_keeps_maximize_margin((0, 0).into(), logical.into());
+
+        // Laptop logical sizes and default nested window drop the margin.
+        assert!(!keeps((1280, 800)));
+        assert!(!keeps((1440, 960)));
+        assert!(!keeps((1728, 1117)));
+        assert!(!keeps((1920, 1080)));
+        assert!(!keeps((1920, 1200)));
+
+        // Large display logical sizes keep the margin.
+        assert!(keeps((2560, 1440)));
+        assert!(keeps((3008, 1692)));
+        assert!(keeps((3840, 2160)));
+        assert!(keeps((1440, 2560)));
     }
 }

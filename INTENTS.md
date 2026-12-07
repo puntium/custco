@@ -83,7 +83,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### Snapping and maximizing
 
 - Win+Left snaps a window to the left half of the screen and Win+Right snaps it to the right half.
-- Snapped and maximized windows keep a margin from the screen edges, 10px to start with, set in the config file.
+- Snapped windows keep a margin from the screen edges, 10px to start with, set in the config file. Maximized windows keep that margin on large displays (4K/5K/6K external monitors), but on the desktop workspace on smaller, laptop-sized screens, maximized windows have no margin.
 - Snapping is stateful. From the left half, Win+Up snaps to the upper left quarter. Win+Down from there returns to the whole left half, and Win+Down again snaps to the bottom left.
 - A window snapped to the left half goes back to its unsnapped position on Win+Right. Another Win+Right snaps it to the right half.
 - Double-clicking a window's title bar maximizes it, with a transition animation. Win+Up maximizes an unsnapped window. Every move with Win+arrows glides the same way: snapping to halves and quarters, unsnapping, maximizing and unmaximizing.
@@ -581,3 +581,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - Asked for a review of remaining major architectural improvements on `main` and for the ideas and recommended refactoring phases to be written up as follow-up files in `follow-ups/`: a shared async icon cache, unifying the per-frame rendering pipeline across backends, reorganizing the flat module layout and splitting `config.rs`, a central window store, first-class workspace kinds and decoupled window stacking, splitting `Core` and `Shell` layers, a live-reloadable shell architecture, and the phased sequencing plan.
 - Asked for Phase 1 of the architectural refactoring plan to be carried out: the shared async icon cache, the unified per-frame rendering pipeline across backends, and reorganizing the flat `src/` modules into domain directories while splitting `config.rs`.
+
+### 2026-12-07
+
+- Asked that on the desktop workspace, maximizing a window have no margin on screens below a threshold set to the largest reasonable laptop display size (so it happens on laptops), while 4K/5K/6K external displays keep the margin and Super+Left/Right snapping keeps the margin everywhere.

@@ -26,8 +26,9 @@ pub struct Config {
     /// The folder screenshots are saved in, as a full path or one that starts with `~/`, for
     /// the home directory.
     pub screenshot_dir: String,
-    /// The gap, in logical pixels, that snapped and maximized windows keep from the edges of
-    /// the screen and from each other, and that moved windows keep from the sides and bottom.
+    /// The gap, in logical pixels, that snapped windows and large-screen maximized windows keep
+    /// from the edges of the screen and from each other, and that moved windows keep from the
+    /// sides and bottom.
     pub window_margin: i32,
     pub layout_bar: LayoutBar,
     pub cursor: CursorConfig,

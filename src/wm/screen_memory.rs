@@ -251,10 +251,7 @@ impl State {
                 continue;
             }
             let area = self.desktop_area(output);
-            // A client is told how much room it has along with the size it's asked for, and
-            // some won't be made bigger than the room they last heard of.
-            self.set_bounds(window, area);
-            let serial = self.put_back(window, kept, area);
+            let serial = self.put_back(window, kept, output, area);
             // Until the client has drawn at that size, the size it's drawn at says nothing
             // about whether it fits.
             claim::await_restore(window, serial);

@@ -544,7 +544,13 @@ impl State {
             let hidden_at = shown(window).hidden_at.get();
             let location = hidden_at.unwrap_or_else(|| self.next_window_location());
             self.map_window(window, location, false);
-            self.set_bounds(window, self.usable_area_of(window));
+            let output = self.output_of_window(window);
+            let area = output.map_or_else(Rectangle::default, |output| self.usable_area(output));
+            if crate::wm::snap::is_maximized(window) && self.maximize_margin(window, output) == 0 {
+                self.set_bounds_to_all_of(window, area);
+            } else {
+                self.set_bounds(window, area);
+            }
             if fullscreen::is_fullscreen(window) {
                 self.refit_fullscreen(window);
             } else {
