@@ -119,6 +119,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - custco is to become a hybrid. Some apps just expect standard desktop behaviour from the environment, such as dialogs that pop up on the same screen, and Wayland's protocols don't capture those expectations explicitly. The direction below isn't fully defined yet.
 - One special workspace works pretty much like a normal desktop: a task bar at the bottom, freely positioned floating windows, window shortcuts to size things, and new windows just appearing on the same screen, with no custco-style layouts. It's the backwards-compatible home for basic normal desktop apps for now. There is a single desktop workspace.
+- Windows on the desktop workspace have drop shadows, with a more pronounced shadow on the foreground window.
 - Any new window that isn't explicitly a managed one goes to the desktop workspace. Chrome, Slack, Signal and the like all end up there, rather than in layouts of their own.
 - The desktop's task bar is built into custco, for performance, integration and simplicity. It has the same styling as the layout bar had.
 - Minimize on the desktop workspace is a normal minimize.
@@ -585,3 +586,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### 2026-12-07
 
 - Asked that on the desktop workspace, maximizing a window have no margin on screens below a threshold set to the largest reasonable laptop display size (so it happens on laptops), while 4K/5K/6K external displays keep the margin and Super+Left/Right snapping keeps the margin everywhere.
+
+### 2026-12-10
+
+- Asked for drop shadows on windows in the desktop layout, with a more pronounced shadow on the foreground window.

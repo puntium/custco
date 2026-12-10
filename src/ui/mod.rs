@@ -15,6 +15,7 @@ pub mod overlay;
 pub mod paint;
 pub mod scene;
 pub mod screenshot;
+pub mod shadow;
 pub mod super_hover;
 pub mod switcher;
 pub mod titlebar;

@@ -78,6 +78,8 @@ render_elements! {
     Faded=Faded<Element>,
     /// What's behind a surface that asks for it, blurred.
     Backdrop=crate::ui::blur::Backdrop,
+    /// A soft drop shadow behind a window on the desktop.
+    Shadow=crate::ui::shadow::ShadowElement,
 }
 
 /// What draws custco's own graphics, and the shaders they need.
@@ -92,6 +94,7 @@ pub struct Painters {
     pub bar: BarPainter,
     pub fade: FadeProgram,
     pub blur: crate::ui::blur::BlurPainter,
+    pub shadow: crate::ui::shadow::ShadowProgram,
     pub cursor: Cursor,
 }
 
@@ -112,6 +115,8 @@ impl Painters {
             fade: FadeProgram::compile(renderer).expect("the fade shader compiles"),
             blur: crate::ui::blur::BlurPainter::compile(renderer)
                 .expect("the blur shaders compile"),
+            shadow: crate::ui::shadow::ShadowProgram::compile(renderer)
+                .expect("the shadow shader compiles"),
             cursor: Cursor::new(crate::ui::cursor::Look::new(cursor)),
         }
     }

@@ -30,9 +30,11 @@ use crate::{
     ui::fade::{self, Faded},
     ui::handles,
     ui::overlay::{Overlay, View},
+    ui::shadow,
     ui::super_hover::{self, HoverButton, Zone},
     ui::titlebar::{self, ButtonLook, Look, TitleButton},
     wm::fullscreen,
+    wm::snap,
     wm::transition,
 };
 
@@ -96,13 +98,15 @@ enum Piece {
     /// The resize targets round it.
     ResizeTargets,
     Outline,
+    /// The soft drop shadow behind a window on the desktop.
+    Shadow,
     /// The black round a fullscreen window that doesn't fill its screen.
     Backdrop,
 }
 
 impl Piece {
     /// The parts of a window in the order they're drawn in, from the front back.
-    const DRAWN: [Piece; 8] = [
+    const DRAWN: [Piece; 9] = [
         Piece::HoverControls,
         Piece::Snapshot,
         Piece::Popups,
@@ -110,6 +114,7 @@ impl Piece {
         Piece::Titlebar,
         Piece::ResizeTargets,
         Piece::Outline,
+        Piece::Shadow,
         Piece::Backdrop,
     ];
 
@@ -119,9 +124,9 @@ impl Piece {
     /// draw their shadows there too. The targets are drawn behind all that and found ahead of
     /// it, so a drag anywhere on one does what it shows rather than whatever the client makes
     /// of it. They never cover the window itself. Menus still come first.
-    const FOR_POINTER: [Piece; 8] = Self::for_pointer(Self::DRAWN);
+    const FOR_POINTER: [Piece; 9] = Self::for_pointer(Self::DRAWN);
 
-    const fn for_pointer(drawn: [Piece; 8]) -> [Piece; 8] {
+    const fn for_pointer(drawn: [Piece; 9]) -> [Piece; 9] {
         let mut found = drawn;
         let (mut from, mut to) = (0, 0);
         while from < drawn.len() {
@@ -165,8 +170,12 @@ pub struct Marks {
     /// but the ones fading in as their layout comes up.
     opacities: Vec<(Window, f32)>,
     /// The windows fading out after their layout went, from bottom to top, with where each is
-    /// drawn and how opaque.
-    leaving: Vec<(Window, Point<i32, Logical>, f32)>,
+    /// drawn, how opaque, and whether it carries a desktop drop shadow.
+    leaving: Vec<(Window, Point<i32, Logical>, f32, bool)>,
+    /// Whether the desktop workspace is up, where windows carry drop shadows.
+    desktop: bool,
+    /// Desktop windows maximized edge-to-edge with no margin, which go without drop shadows.
+    edge_to_edge: Vec<Window>,
     /// The picture of what's being dragged in a drag and drop, with where its top left goes.
     drag_icon: Option<(WlSurface, Point<f64, Logical>)>,
     /// When this frame is drawn, since custco started.
@@ -195,6 +204,19 @@ impl Marks {
 impl State {
     /// What to show in the frame about to be drawn.
     pub(crate) fn marks(&mut self) -> Marks {
+        let desktop = self.desktop_is_up();
+        let edge_to_edge = if desktop {
+            self.space
+                .elements()
+                .filter(|window| {
+                    snap::is_maximized(window)
+                        && self.maximize_margin(window, self.output_of_window(window)) == 0
+                })
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         Marks {
             scroll_movable: self.scroll_movable_window(),
             title_button: self.title_button_look(),
@@ -207,6 +229,8 @@ impl State {
             bar: self.bar_view(),
             opacities: self.window_opacities(Instant::now()),
             leaving: self.leaving_windows(Instant::now()),
+            desktop,
+            edge_to_edge,
             drag_icon: self.drag_icon_view(),
             time: self.start_time.elapsed(),
         }
@@ -278,7 +302,7 @@ impl State {
             let part = Piece::FOR_POINTER
                 .into_iter()
                 .find_map(|piece| match piece {
-                    Piece::HoverControls | Piece::Snapshot | Piece::Outline => None,
+                    Piece::HoverControls | Piece::Snapshot | Piece::Outline | Piece::Shadow => None,
                     Piece::Popups => {
                         surface_under(WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE)
                     }
@@ -405,8 +429,8 @@ impl<'a> Painting<'a> {
             // From the top one down.
             Stratum::Leaving => {
                 let marks = self.marks;
-                for (window, location, alpha) in marks.leaving.iter().rev() {
-                    self.window(window, *location, *alpha);
+                for (window, location, alpha, shadow) in marks.leaving.iter().rev() {
+                    self.window(window, *location, *alpha, *shadow, false);
                 }
             }
         }
@@ -508,9 +532,11 @@ impl<'a> Painting<'a> {
         let (under, over) = self.order.split_at(self.cover);
         let windows = if over_panels { over } else { under };
         let windows: Vec<&Window> = windows.iter().rev().copied().collect();
+        let desktop = self.marks.desktop;
         for window in windows {
             if let Some((location, alpha)) = self.placed(window) {
-                self.window(window, location, alpha);
+                let foreground = self.is_foreground(window);
+                self.window(window, location, alpha, desktop, foreground);
             }
         }
     }
@@ -524,9 +550,18 @@ impl<'a> Painting<'a> {
             return;
         };
         let scene = std::mem::take(&mut self.elements);
-        self.window(window, location, alpha);
+        self.window(window, location, alpha, marks.desktop, true);
         let lifted = std::mem::replace(&mut self.elements, scene);
         self.elements.splice(self.lift_at..self.lift_at, lifted);
+    }
+
+    /// Whether `window` is the foreground window for visual emphasis such as drop shadows.
+    fn is_foreground(&self, window: &Window) -> bool {
+        if let Some(top) = self.marks.top_window() {
+            top == window
+        } else {
+            is_activated(window)
+        }
     }
 
     /// Where the space has a window, and how opaque it is.
@@ -539,7 +574,14 @@ impl<'a> Painting<'a> {
 
     /// Draws `window` at `location`, `alpha` opaque. That's where the space has it, fully
     /// opaque, but for windows fading in and out as layouts come and go.
-    fn window(&mut self, window: &Window, location: Point<i32, Logical>, alpha: f32) {
+    fn window(
+        &mut self,
+        window: &Window,
+        location: Point<i32, Logical>,
+        alpha: f32,
+        with_shadow: bool,
+        foreground: bool,
+    ) {
         let geometry = window.geometry();
         if geometry.size.w <= 0 || geometry.size.h <= 0 {
             return;
@@ -712,6 +754,28 @@ impl<'a> Painting<'a> {
                         self.elements.extend(outline.into_iter().map(Element::from));
                     }
                 }
+                Piece::Shadow => {
+                    if !with_shadow
+                        || fullscreen::is_fullscreen(window)
+                        || marks.edge_to_edge.contains(window)
+                    {
+                        continue;
+                    }
+                    // Fade the shadow out completely on unselected windows in Alt+Tab, and faster
+                    // than the window body during workspace fades, so a CSD window's interior
+                    // shadow never darkens it while translucent.
+                    let shadow_alpha = (1.0 - fade) * alpha * alpha;
+                    if let Some(shadow) = shadow::element(
+                        window,
+                        frame,
+                        decorated,
+                        foreground,
+                        shadow_alpha,
+                        &self.painters.shadow,
+                    ) {
+                        self.elements.push(shadow.into());
+                    }
+                }
                 // Behind a fullscreen window, the whole output is black.
                 Piece::Backdrop => {
                     let backdrop = self.geometry.and_then(|geometry| {
@@ -847,11 +911,12 @@ mod tests {
                 Piece::Contents,
                 Piece::Titlebar,
                 Piece::Outline,
+                Piece::Shadow,
                 Piece::Backdrop,
             ]
         );
         // Taking the targets out of both leaves the same order.
-        let without_targets = |pieces: [Piece; 8]| -> Vec<Piece> {
+        let without_targets = |pieces: [Piece; 9]| -> Vec<Piece> {
             let pieces = pieces.into_iter();
             pieces
                 .filter(|piece| *piece != Piece::ResizeTargets)

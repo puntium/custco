@@ -1141,16 +1141,18 @@ impl State {
             .collect()
     }
 
-    /// The windows fading out after going off screen, each with where it's drawn and how
-    /// opaque it is at `now`.
-    pub fn leaving_windows(&self, now: Instant) -> Vec<(Window, Point<i32, Logical>, f32)> {
+    /// The windows fading out after going off screen, each with where it's drawn, how opaque
+    /// it is at `now`, and whether it is leaving the desktop workspace (where windows carry drop
+    /// shadows).
+    pub fn leaving_windows(&self, now: Instant) -> Vec<(Window, Point<i32, Logical>, f32, bool)> {
         self.layouts
             .leaving
             .iter()
             .filter(|leaving| leaving.window.alive())
             .map(|leaving| {
                 let opacity = opacity(&leaving.window, now);
-                (leaving.window.clone(), leaving.location, opacity)
+                let shadow = self.home_of_window(&leaving.window) == Some(Workspace::Desktop);
+                (leaving.window.clone(), leaving.location, opacity, shadow)
             })
             .collect()
     }
