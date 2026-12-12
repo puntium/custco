@@ -29,6 +29,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - What the config file controls is kept relatively small, and everything it controls can be changed on the fly by a reload.
 - custco notices when the config file changes and reloads it while running. A changed file is parsed and validated first, and is applied only if parsing and validation both succeed fully. Problems are reported through an appropriate error channel.
 - When a reload succeeds and custco is the root compositor, custco pops up a notification saying so. Nested, it doesn't.
+- There is a system fallback config file, in a standard location under `/etc`. custco looks for it there, and prefers a config file found in the user's directory.
 - The config file can list programs to start when custco starts, with niri's `spawn-at-startup` key.
 - The other things it sets are listed with the features they belong to below.
 
@@ -590,3 +591,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### 2026-12-10
 
 - Asked for drop shadows on windows in the desktop layout, with a more pronounced shadow on the foreground window.
+
+### 2026-12-12
+
+- Asked for a system fallback configuration: custco looks for a fallback config file in a standard location under `/etc`, and prefers one found in the user's directory.
+- Asked for the system fallback configuration to be committed and pushed.

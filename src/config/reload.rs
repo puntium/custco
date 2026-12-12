@@ -6,6 +6,10 @@
 //! is read only once the file has held still for one check, so a save that's half written isn't
 //! read.
 //!
+//! Which file is the config file is worked out afresh at each check, so the user's own file
+//! takes over from the system's as soon as it appears, and the system's takes over again when
+//! the user's goes away.
+//!
 //! A new version goes through `config::read`, which parses and validates it, and only a version
 //! with no problems at all is applied. One with problems leaves the running config as it is, and
 //! says why in the log and on screen. As the root compositor, a version that's applied pops up a
@@ -80,21 +84,12 @@ fn fingerprint(path: &Path) -> Option<Fingerprint> {
 pub struct Startup {
     pub config: Config,
     problems: Option<Vec<Problem>>,
-    path: Option<PathBuf>,
     seen: Option<Fingerprint>,
 }
 
 /// Reads the config file for startup. A file that's turned down leaves the defaults.
 pub fn startup() -> Startup {
-    let Some(path) = config::path() else {
-        tracing::warn!("neither XDG_CONFIG_HOME nor HOME is set, so there's no config file");
-        return Startup {
-            config: Config::default(),
-            problems: None,
-            path: None,
-            seen: None,
-        };
-    };
+    let path = config::path();
     // Before reading, so a change made while reading is still seen as one.
     let seen = fingerprint(&path);
     let (config, problems) = match config::read(&path) {
@@ -114,7 +109,6 @@ pub fn startup() -> Startup {
     Startup {
         config,
         problems,
-        path: Some(path),
         seen,
     }
 }
@@ -143,14 +137,12 @@ impl State {
         if !self.backend.is_session() {
             self.backend.apply_pointer_settings(&self.config);
         }
-        let Some(path) = startup.path else {
-            return;
-        };
 
         // What was last read, and what the last check found, which may not have been read yet.
         let mut read = startup.seen.clone();
         let mut last_check = startup.seen;
         let timer = handle.insert_source(Timer::from_duration(CHECK_EVERY), move |_, _, state| {
+            let path = config::path();
             let now = fingerprint(&path);
             let settled = now == last_check;
             last_check = now.clone();
