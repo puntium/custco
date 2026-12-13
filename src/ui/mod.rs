@@ -19,3 +19,4 @@ pub mod shadow;
 pub mod super_hover;
 pub mod switcher;
 pub mod titlebar;
+pub mod zoom;

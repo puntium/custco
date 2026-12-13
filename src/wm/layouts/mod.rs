@@ -97,19 +97,34 @@ const APP_SIZE: (i32, i32) = (1400, 900);
 /// than not.
 const TERMINAL_SIZE: (i32, i32) = (800, 560);
 
-/// A window's opacity on its way from one value to another.
+/// A window's opacity on its way from one value to another. A window that comes from nothing
+/// zooms into place as it does (`crate::ui::zoom`), and that goes by the same clock.
 #[derive(Clone, Copy)]
 struct Ramp {
     from: f32,
     to: f32,
     since: Instant,
+    /// How far out of place the window was drawn as this began, from 0 for in place to 1 for
+    /// where a window that's appearing starts out. It settles into place from there whichever
+    /// way its opacity is going.
+    adrift: f32,
 }
 
 impl Ramp {
-    fn at(&self, now: Instant) -> f32 {
+    /// How far along it is at `now`, from 0 to 1, eased.
+    fn progress(&self, now: Instant) -> f32 {
         let elapsed = now.saturating_duration_since(self.since);
         let t = (elapsed.as_secs_f32() / FADE.as_secs_f32()).clamp(0.0, 1.0);
-        self.from + (self.to - self.from) * fade::smoothstep(t)
+        fade::smoothstep(t)
+    }
+
+    fn at(&self, now: Instant) -> f32 {
+        self.from + (self.to - self.from) * self.progress(now)
+    }
+
+    /// How far out of place the window is drawn at `now`.
+    fn adrift_at(&self, now: Instant) -> f32 {
+        self.adrift * (1.0 - self.progress(now))
     }
 
     fn is_done(&self, now: Instant) -> bool {
@@ -125,6 +140,9 @@ struct Shown {
     hidden_at: Cell<Option<Point<i32, Logical>>>,
     /// Fading in or out. A window that never has is fully opaque.
     opacity: Cell<Option<Ramp>>,
+    /// Whether it's a new window that has nothing drawn yet. It fades in once it has, and
+    /// not before, or the fade would be over by the time there was anything to see.
+    awaited: Cell<bool>,
     /// Whether it's the window of a full screen view. The model has that too, as the layout
     /// the window is the primary one of. It's noted here as the view is made and unmade, for
     /// `crate::ui::titlebar`, which has only the window to go by.
@@ -139,26 +157,42 @@ fn opacity(window: &Window, now: Instant) -> f32 {
     shown(window).opacity.get().map_or(1.0, |ramp| ramp.at(now))
 }
 
-/// Sends `window` fading towards `target`, from however opaque it is now.
+/// How far out of place `window` is drawn at `now`, from 0 to 1.
+fn adrift(window: &Window, now: Instant) -> f32 {
+    let ramp = shown(window).opacity.get();
+    ramp.map_or(0.0, |ramp| ramp.adrift_at(now))
+}
+
+/// Sends `window` fading towards `target`, from however opaque it is now. One that appears
+/// from nothing zooms into place as it does. Any other carries on from where it's drawn, so
+/// it never jumps.
 fn fade_to(window: &Window, target: f32, now: Instant) {
     let from = opacity(window, now);
+    let appearing = from <= 0.0 && target > 0.0;
+    let adrift = if appearing { 1.0 } else { adrift(window, now) };
     shown(window).opacity.set(Some(Ramp {
         from,
         to: target,
         since: now,
+        adrift,
+    }));
+}
+
+/// Has `window` be see-through until it's sent fading in.
+fn hide(window: &Window) {
+    shown(window).opacity.set(Some(Ramp {
+        from: 0.0,
+        to: 0.0,
+        since: Instant::now(),
+        adrift: 0.0,
     }));
 }
 
 /// Has a window that isn't on screen yet fade in when it gets there, like the windows around
 /// it.
 fn start_hidden(window: &Window, location: Point<i32, Logical>) {
-    let hidden = shown(window);
-    hidden.hidden_at.set(Some(location));
-    hidden.opacity.set(Some(Ramp {
-        from: 0.0,
-        to: 0.0,
-        since: Instant::now(),
-    }));
+    shown(window).hidden_at.set(Some(location));
+    hide(window);
 }
 
 /// Whether `window` is the window of a full screen view. It fills the screen under the panels
@@ -262,6 +296,11 @@ impl State {
         if self.layouts.model.role(window) != Role::New {
             return;
         }
+        // It has nothing to show yet, and fades in when it does (`Self::window_appeared`).
+        if window.geometry().size.is_empty() {
+            shown(window).awaited.set(true);
+            hide(window);
+        }
         let facts = self.new_window_facts(window);
         let screen = self.output_at(self.pointer_location()).cloned();
         let model = &mut self.layouts.model;
@@ -305,9 +344,14 @@ impl State {
     }
 
     /// Call when a window first has something drawn, after the window rules have had their
-    /// say on it. A new window of the desktop's that opened with a layout up brings the
-    /// desktop up now, as a new window in a layout brings that layout up.
+    /// say on it. One that's on screen fades in from here. A new window of the desktop's that
+    /// opened with a layout up brings the desktop up now, as a new window in a layout brings
+    /// that layout up.
     pub fn window_appeared(&mut self, window: &Window) {
+        if shown(window).awaited.replace(false) && self.is_on_screen(window) {
+            self.fade_in(window, Instant::now());
+            self.queue_redraw();
+        }
         let model = &self.layouts.model;
         let waiting = model.role(window) == Role::Desktop && !model.is_minimized(window);
         if waiting && !self.is_on_screen(window) {
@@ -922,11 +966,15 @@ impl State {
         });
     }
 
+    /// Has `window`, which has just come on screen, fade in. A new window that has nothing
+    /// drawn yet waits until it has.
     fn fade_in(&mut self, window: &Window, now: Instant) {
         self.layouts
             .leaving
             .retain(|leaving| leaving.window != *window);
-        fade_to(window, 1.0, now);
+        if !shown(window).awaited.get() {
+            fade_to(window, 1.0, now);
+        }
     }
 
     /// Brings `window` to the front, wherever it is: straight away if it's on screen, and
@@ -1132,6 +1180,19 @@ impl State {
             .collect()
     }
 
+    /// How far out of place each window is drawn at `now`, from 0 to 1, leaving out the ones
+    /// that are in place, which is all of them but the ones zooming in as they appear. A
+    /// window that went off screen before it got there is still on its way as it fades out.
+    pub fn window_zooms(&self, now: Instant) -> Vec<(Window, f32)> {
+        let leaving = self.layouts.leaving.iter().map(|leaving| &leaving.window);
+        self.space
+            .elements()
+            .chain(leaving)
+            .map(|window| (window.clone(), adrift(window, now)))
+            .filter(|(_, adrift)| *adrift > 0.0)
+            .collect()
+    }
+
     /// The windows fading out after going off screen, each with where it's drawn, how opaque
     /// it is at `now`, and whether it is leaving the desktop workspace (where windows carry drop
     /// shadows).
@@ -1168,11 +1229,35 @@ mod tests {
             from: 0.0,
             to: 1.0,
             since: start,
+            adrift: 0.0,
         };
         assert_eq!(ramp.at(start), 0.0);
         assert!((ramp.at(start + FADE / 2) - 0.5).abs() < 1e-5);
         assert_eq!(ramp.at(start + FADE), 1.0);
         assert!(!ramp.is_done(start + FADE / 2));
         assert!(ramp.is_done(start + FADE));
+    }
+
+    #[test]
+    fn a_window_settles_into_place_as_its_fade_runs() {
+        let start = Instant::now();
+        let ramp = Ramp {
+            from: 0.0,
+            to: 1.0,
+            since: start,
+            adrift: 1.0,
+        };
+        assert_eq!(ramp.adrift_at(start), 1.0);
+        assert!((ramp.adrift_at(start + FADE / 2) - 0.5).abs() < 1e-5);
+        assert_eq!(ramp.adrift_at(start + FADE), 0.0);
+        // One that's part of the way there settles from where it is, fading out or in.
+        let leaving = Ramp {
+            from: 0.6,
+            to: 0.0,
+            since: start,
+            adrift: 0.4,
+        };
+        assert_eq!(leaving.adrift_at(start), 0.4);
+        assert_eq!(leaving.adrift_at(start + FADE), 0.0);
     }
 }

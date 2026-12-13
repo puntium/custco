@@ -33,6 +33,7 @@ use crate::{
     ui::shadow,
     ui::super_hover::{self, HoverButton, Zone},
     ui::titlebar::{self, ButtonLook, Look, TitleButton},
+    ui::zoom::{Zoom, Zoomed},
     wm::fullscreen,
     wm::snap,
     wm::transition,
@@ -169,6 +170,9 @@ pub struct Marks {
     /// How opaque each window is, leaving out the ones that fully are, which is all of them
     /// but the ones fading in as their layout comes up.
     opacities: Vec<(Window, f32)>,
+    /// How far out of place each window is, from 0 to 1, leaving out the ones that are in
+    /// place, which is all of them but the ones zooming in as they appear.
+    zooms: Vec<(Window, f32)>,
     /// The windows fading out after their layout went, from bottom to top, with where each is
     /// drawn, how opaque, and whether it carries a desktop drop shadow.
     leaving: Vec<(Window, Point<i32, Logical>, f32, bool)>,
@@ -228,6 +232,7 @@ impl State {
             overlays: self.overlay_views(Instant::now()),
             bar: self.bar_view(),
             opacities: self.window_opacities(Instant::now()),
+            zooms: self.window_zooms(Instant::now()),
             leaving: self.leaving_windows(Instant::now()),
             desktop,
             edge_to_edge,
@@ -573,7 +578,8 @@ impl<'a> Painting<'a> {
     }
 
     /// Draws `window` at `location`, `alpha` opaque. That's where the space has it, fully
-    /// opaque, but for windows fading in and out as layouts come and go.
+    /// opaque, but for windows fading in and out as layouts come and go. One that's appearing
+    /// is drawn a little smaller and higher up than that, on its way into place.
     fn window(
         &mut self,
         window: &Window,
@@ -629,6 +635,14 @@ impl<'a> Painting<'a> {
             (shown.size.w, shown.size.h + bar_height).into(),
         );
         let frame_alpha = fade::outline_alpha(fade) * alpha;
+
+        // A fullscreen window has the whole screen as its place, backdrop and all, and comes
+        // up there without zooming in.
+        let adrift = marks.zooms.iter().find(|(zooming, _)| zooming == window);
+        let zoom = adrift
+            .filter(|_| !fullscreen::is_fullscreen(window))
+            .and_then(|(_, adrift)| Zoom::of(frame, scale, *adrift));
+        let first = self.elements.len();
 
         for piece in Piece::DRAWN {
             match piece {
@@ -705,6 +719,7 @@ impl<'a> Painting<'a> {
                             surface_origin,
                             scale,
                             alpha,
+                            zoom,
                         );
                     }
                 }
@@ -789,6 +804,13 @@ impl<'a> Painting<'a> {
                 }
             }
         }
+
+        // All of it zooms as one thing.
+        if let Some(zoom) = zoom {
+            let parts: Vec<Element> = self.elements.drain(first..).collect();
+            let zoomed = parts.into_iter().map(|part| Zoomed::new(part, zoom).into());
+            self.elements.extend(zoomed);
+        }
     }
 
     /// Adds `element` to the scene, faded by `fade` if that's anything.
@@ -846,7 +868,14 @@ fn layer_elements(
                 1.0,
             ),
         );
-        blurs.note(layer.wl_surface(), elements.last(), origin, scale, 1.0);
+        blurs.note(
+            layer.wl_surface(),
+            elements.last(),
+            origin,
+            scale,
+            1.0,
+            None,
+        );
     }
 
     elements

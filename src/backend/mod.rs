@@ -61,6 +61,7 @@ use crate::{
     ui::overlay::OverlayPainters,
     ui::paint::TextPainter,
     ui::titlebar::TitlebarPainter,
+    ui::zoom::Zoomed,
     wm::transition,
 };
 
@@ -76,6 +77,8 @@ render_elements! {
     Memory=MemoryRenderBufferRenderElement<GlesRenderer>,
     Solid=SolidColorRenderElement,
     Faded=Faded<Element>,
+    /// Part of a window that's zooming into place as it appears.
+    Zoomed=Zoomed<Element>,
     /// What's behind a surface that asks for it, blurred.
     Backdrop=crate::ui::blur::Backdrop,
     /// A soft drop shadow behind a window on the desktop.

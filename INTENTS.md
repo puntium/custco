@@ -103,6 +103,10 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Hovering over a window while holding Super also shows the window's current size.
 - Holding Super over a window doesn't show resize zones along its edges. They were removed, because the layout mechanism needs much less manual sizing.
 
+### How windows appear
+
+- A window that's raised appears with an animation: as it fades in it also zooms into place, starting a little smaller and above its actual position. Newly opened windows appear the same way.
+
 ### Alt+Tab
 
 - Alt+Tab switches between windows, not between apps the way macOS does.
@@ -598,3 +602,9 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for a system fallback configuration: custco looks for a fallback config file in a standard location under `/etc`, and prefers one found in the user's directory.
 - Asked for the system fallback configuration to be committed and pushed.
 - Wanted to use Ghostty on the desktop workspace as well, which had needed an `exec -a` trick to keep the matching from finding the Ghostty process name. Decided that what's managed is determined by the config file: anything is a desktop window unless a window rule specifies it as managed. Agreed to the default `terminal` passing a class and a built-in rule matching it. This replaces keeping a different terminal, like kitty, for the desktop to tell the two apart.
+- Asked for a slight animation on how windows appear when raised: the window starts a little smaller and above its actual position, and zooms into place as it fades in. Asked for it to be built and shown in a nested session.
+- After trying it nested, asked for newly opened windows to zoom into place too, and for the animation to be exaggerated a tad more.
+
+### 2026-12-13
+
+- Asked for the zoom as windows appear to be committed and pushed.

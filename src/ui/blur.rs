@@ -63,6 +63,7 @@ use crate::{
     backend::{Element, BACKGROUND},
     protocols::globals::plain_global,
     state::State,
+    ui::zoom::Zoom,
     wm::geometry::grown,
 };
 
@@ -176,7 +177,8 @@ pub struct Requests(RefCell<Vec<Request>>);
 
 impl Requests {
     /// Notes that `surface`, drawn with its top left at `origin` and `alpha` opaque, with
-    /// `above` the lowest thing drawn for it, may want blur behind it.
+    /// `above` the lowest thing drawn for it, may want blur behind it. `zoom` is for a window
+    /// that's zooming into place, and puts the blur where the window is drawn.
     pub fn note(
         &self,
         surface: &WlSurface,
@@ -184,6 +186,7 @@ impl Requests {
         origin: Point<i32, Physical>,
         scale: f64,
         alpha: f32,
+        zoom: Option<Zoom>,
     ) {
         let Some(above) = above else {
             return;
@@ -192,7 +195,8 @@ impl Requests {
             .into_iter()
             .map(|rect| {
                 let rect: Rectangle<i32, Physical> = rect.to_physical_precise_round(scale);
-                Rectangle::new(rect.loc + origin, rect.size)
+                let rect = Rectangle::new(rect.loc + origin, rect.size);
+                zoom.map_or(rect, |zoom| zoom.place(rect))
             })
             .collect();
         if !rects.is_empty() {
