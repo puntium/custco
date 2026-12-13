@@ -212,7 +212,7 @@ pub struct Facts {
     pub always_on_top: bool,
     /// A window rule makes it a full screen view.
     pub full_screen_view: bool,
-    /// It's a terminal of the kind that goes in managed layouts.
+    /// It's a managed window, by its app ID or a window rule. Only terminals are for now.
     pub terminal: bool,
     /// What its app asked about joining a layout, if it asked.
     pub asked: Option<Joining>,

@@ -196,6 +196,7 @@ fn window_rule(
 
     let mut always_on_top = None;
     let mut full_screen_view = None;
+    let mut managed = None;
     let mut preferred_size = None;
     let mut layout_title = None;
     let mut layout_name = None;
@@ -209,6 +210,7 @@ fn window_rule(
         |setting, _, _| match setting.name().value() {
             "always-on-top" => flag(setting).map(|on| always_on_top = Some(on)),
             "full-screen-view" => flag(setting).map(|on| full_screen_view = Some(on)),
+            "managed" => flag(setting).map(|on| managed = Some(on)),
             "preferred-size" => size(setting).map(|size| preferred_size = Some(size)),
             "layout-title" => string(setting).map(|title| layout_title = Some(title)),
             "layout-name" => string(setting).map(|name| layout_name = Some(name)),
@@ -226,6 +228,7 @@ fn window_rule(
         command,
         always_on_top,
         full_screen_view,
+        managed,
         preferred_size,
         layout_title,
         layout_name,
@@ -850,7 +853,14 @@ mod tests {
     #[test]
     fn the_terminals_and_launcher_are_ghostty_kitty_and_fuzzel_unless_set() {
         let config = Config::default();
-        assert_eq!(config.terminal, ["ghostty", "--gtk-single-instance=false"]);
+        assert_eq!(
+            config.terminal,
+            [
+                "ghostty",
+                "--gtk-single-instance=false",
+                "--class=custco.managed"
+            ]
+        );
         assert_eq!(config.desktop_terminal, ["kitty"]);
         assert_eq!(config.launcher, ["fuzzel"]);
 
@@ -1553,6 +1563,28 @@ mod tests {
             lines("window-rules {\n    window title=\".\" { layout-title 3; }\n}\n"),
             [Some(2)]
         );
+    }
+
+    #[test]
+    fn a_window_is_managed_only_when_its_app_id_or_a_rule_says_so() {
+        let config = Config::default();
+        let managed = |config: &Config, app_id| {
+            config
+                .window_properties(&names("zsh", app_id, "ghostty"))
+                .managed
+        };
+        assert!(!managed(&config, "com.mitchellh.ghostty"));
+        assert!(managed(&config, "custco.managed"));
+
+        let config = ok(r#"
+            window-rules {
+                window title="." app-id="^foot$" { managed; }
+                window title="." app-id="^custco\\.managed$" { managed #false; }
+            }
+        "#);
+        assert!(managed(&config, "foot"));
+        assert!(!managed(&config, "footclient"));
+        assert!(!managed(&config, "custco.managed"));
     }
 
     #[test]

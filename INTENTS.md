@@ -124,7 +124,8 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Any new window that isn't explicitly a managed one goes to the desktop workspace. Chrome, Slack, Signal and the like all end up there, rather than in layouts of their own.
 - The desktop's task bar is built into custco, for performance, integration and simplicity. It has the same styling as the layout bar had.
 - Minimize on the desktop workspace is a normal minimize.
-- Terminals can live on the desktop workspace too. To keep that simple, a different terminal, something like kitty, is installed for it, to tell the two apart.
+- Terminals can live on the desktop workspace too, Ghostty included: the same terminal program can be used on the desktop and in managed layouts.
+- Which windows are managed is determined by the config file rather than by matching a process name: every window is a desktop one unless a window rule specifies it as managed. The default `terminal` passes a class that marks its windows, and a built-in rule makes windows with that class managed.
 - A second kind of layout houses a full screen view into another system, like kagami into a remote Mac, or maybe a full screen VM. There can be many of these. A view covers basically everything, with no task bar and no title bar on its window, but the Quickshell bar stays showing.
 - kagami's windows are full screen views, through a window rule in the config file.
 - A third kind is a more automatically managed system, like what layouts are today. Apps are only admitted to it explicitly, starting with just terminals, and eventually weblet. Each window in it is a single type of thing, with no internal sub-navigation like tabs or list/detail views. custco and its configuration are responsible for managing all these individual objects in the workspace.
@@ -596,3 +597,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - Asked for a system fallback configuration: custco looks for a fallback config file in a standard location under `/etc`, and prefers one found in the user's directory.
 - Asked for the system fallback configuration to be committed and pushed.
+- Wanted to use Ghostty on the desktop workspace as well, which had needed an `exec -a` trick to keep the matching from finding the Ghostty process name. Decided that what's managed is determined by the config file: anything is a desktop window unless a window rule specifies it as managed. Agreed to the default `terminal` passing a class and a built-in rule matching it. This replaces keeping a different terminal, like kitty, for the desktop to tell the two apart.

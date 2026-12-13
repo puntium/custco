@@ -187,9 +187,8 @@ impl State {
         let Config {
             // Only ever run once, at startup.
             spawn_at_startup: _,
-            // Read each time the binding is pressed. It also says which windows are terminals.
-            terminal,
             // Read each time the binding is pressed.
+            terminal: _,
             desktop_terminal: _,
             launcher: _,
             brightness_command: _,
@@ -203,8 +202,8 @@ impl State {
             touchpad,
             mouse,
             devices,
-            // Whether a window is always on top or a full screen view is read as it appears,
-            // and windows already open keep what they got. The sizes windows would like are
+            // Whether a window is always on top, a full screen view or a managed one is read
+            // as it appears, and windows already open keep where they got put. The sizes windows would like are
             // read as they're arranged.
             window_rules,
         } = &self.config;
@@ -215,7 +214,7 @@ impl State {
         let margin_changed = *window_margin != old.window_margin;
         let cursor_changed = *cursor != old.cursor;
         let rules_changed = *window_rules != old.window_rules;
-        let arrangement_changed = margin_changed || rules_changed || *terminal != old.terminal;
+        let arrangement_changed = margin_changed || rules_changed;
         let look = Look::new(cursor);
 
         // What the old rules gave each window is out of date, and has to be before anything

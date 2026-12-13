@@ -93,10 +93,9 @@ const FADE: Duration = Duration::from_millis(180);
 
 /// The size a window would like, title bar included, when no window rule gives one.
 const APP_SIZE: (i32, i32) = (1400, 900);
-/// The same for a terminal, which is a sub window more often than not.
+/// The same for a managed window, which is a terminal for now, and a sub window more often
+/// than not.
 const TERMINAL_SIZE: (i32, i32) = (800, 560);
-/// Ghostty's app ID, which makes a window a terminal whatever the config file's `terminal` is.
-const GHOSTTY: &str = "com.mitchellh.ghostty";
 
 /// A window's opacity on its way from one value to another.
 #[derive(Clone, Copy)]
@@ -293,7 +292,7 @@ impl State {
             modal: dialogs::is_modal(window),
             always_on_top: properties.always_on_top,
             full_screen_view: properties.full_screen_view,
-            terminal: self.is_terminal(window),
+            terminal: properties.managed,
             asked: self.asked_to_join(window),
         }
     }
@@ -345,20 +344,12 @@ impl State {
         self.queue_redraw();
     }
 
-    /// Whether `window` is a terminal of the kind that goes in managed layouts: Ghostty, or
-    /// whatever the config file's `terminal` runs. The desktop's terminal is another program,
-    /// and its windows are the desktop's like any other app's.
-    fn is_terminal(&self, window: &Window) -> bool {
-        let (_, app_id) = identity::toplevel_names(window);
-        if app_id.as_deref() == Some(GHOSTTY) {
-            return true;
-        }
-        let process = identity::process_name_of(window);
-        let terminal = self.config.terminal.first().map(|program| {
-            let name = program.rsplit('/').next().unwrap_or(program);
-            name.to_owned()
-        });
-        !process.is_empty() && terminal.as_deref() == Some(&process)
+    /// Whether `window` is a managed one, which goes in managed layouts: its app ID is the
+    /// one that says so, or a window rule does. Everything else is the desktop's, the same
+    /// program's other windows included. Only terminals are managed for now, so a managed
+    /// window is sized and placed as one.
+    fn is_managed(&self, window: &Window) -> bool {
+        self.window_properties_of(window).managed
     }
 
     /// What `window` asks of its layout, title bar included. The size it would like is what a
@@ -368,7 +359,7 @@ impl State {
         let properties = self.window_properties_of(window);
         let size = properties
             .preferred_size
-            .unwrap_or(if self.is_terminal(window) {
+            .unwrap_or(if properties.managed {
                 TERMINAL_SIZE
             } else {
                 APP_SIZE
@@ -444,7 +435,7 @@ impl State {
         let margin = self.config.window_margin;
         let room = inset_for_moves(area, margin);
 
-        let columns = layout.columns(|window| self.is_terminal(window));
+        let columns = layout.columns(|window| self.is_managed(window));
         let (mains, subs) = (columns.mains, columns.subs);
         let sizes = |windows: &[&Window]| -> Vec<Wanted> {
             windows.iter().map(|w| self.wanted(w)).collect()

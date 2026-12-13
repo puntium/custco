@@ -5,6 +5,11 @@ use std::fmt;
 use regex::Regex;
 use smithay::input::keyboard::{xkb, XkbConfig};
 
+/// The app ID that makes a window a managed one without a window rule saying so. The default
+/// `terminal` gives its windows this one, and any program that can be told its app ID can be
+/// managed the same way.
+pub const MANAGED_APP_ID: &str = "custco.managed";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     /// Commands to run once custco is up, each a program followed by its arguments. These run
@@ -12,9 +17,11 @@ pub struct Config {
     pub spawn_at_startup: Vec<Vec<String>>,
     /// The terminal that goes in managed layouts, a program followed by its arguments.
     /// Win+Enter opens it in a layout, and Win+Shift+Enter opens it with a layout of its own.
+    /// Its windows only go in managed layouts if they're managed ones: their app ID is
+    /// [`MANAGED_APP_ID`], or a window rule says `managed`.
     pub terminal: Vec<String>,
     /// The terminal that Win+Enter opens on the desktop, a program followed by its arguments.
-    /// It's another program than `terminal`, so that its windows are the desktop's.
+    /// It can be the same program as `terminal`, as long as its windows aren't managed ones.
     pub desktop_terminal: Vec<String>,
     /// The launcher that Win+Space opens, a program followed by its arguments.
     pub launcher: Vec<String>,
@@ -49,9 +56,14 @@ impl Default for Config {
             spawn_at_startup: Vec::new(),
             // A plain `ghostty` can hand off to a running single-instance daemon, which opens
             // the window in the host session instead of here.
-            terminal: ["ghostty", "--gtk-single-instance=false"]
-                .map(str::to_owned)
-                .to_vec(),
+            terminal: [
+                "ghostty",
+                "--gtk-single-instance=false",
+                // Its windows' app ID, which is what makes them managed ones.
+                &format!("--class={MANAGED_APP_ID}"),
+            ]
+            .map(str::to_owned)
+            .to_vec(),
             desktop_terminal: vec!["kitty".to_owned()],
             launcher: vec!["fuzzel".to_owned()],
             brightness_command: None,
@@ -117,10 +129,18 @@ impl Config {
     }
 
     /// What the window rules give `window`: the properties of each rule that matches it, laid
-    /// over each other in turn, so a later rule's setting replaces an earlier one's.
+    /// over each other in turn, so a later rule's setting replaces an earlier one's. A window
+    /// whose app ID is [`MANAGED_APP_ID`] starts out managed, as if a rule ahead of the
+    /// file's said so.
     pub fn window_properties(&self, window: &WindowNames) -> WindowProperties {
-        let mut properties = WindowProperties::default();
+        let mut properties = WindowProperties {
+            managed: window.app_id == MANAGED_APP_ID,
+            ..WindowProperties::default()
+        };
         for rule in self.window_rules.iter().filter(|rule| rule.matches(window)) {
+            if let Some(managed) = rule.managed {
+                properties.managed = managed;
+            }
             if let Some(always_on_top) = rule.always_on_top {
                 properties.always_on_top = always_on_top;
             }
@@ -166,6 +186,9 @@ pub struct WindowRule {
     /// Whether the window is a full screen view into another system, which gets a layout to
     /// itself and fills the screen under the panels, when the rule says either way.
     pub full_screen_view: Option<bool>,
+    /// Whether the window is a managed one, which goes in a managed layout rather than on
+    /// the desktop, when the rule says either way.
+    pub managed: Option<bool>,
     /// How wide and tall the window would like to be in a managed layout, title bar included,
     /// in logical pixels, when the rule says. On the desktop a window is the size its client
     /// picks, and a full screen view fills the screen.
@@ -219,6 +242,9 @@ pub struct WindowProperties {
     pub always_on_top: bool,
     /// Whether the window is a full screen view into another system.
     pub full_screen_view: bool,
+    /// Whether the window is a managed one, which goes in a managed layout rather than on
+    /// the desktop.
+    pub managed: bool,
     /// The size the window would like to be in a managed layout, title bar included, if any
     /// rule gives one.
     pub preferred_size: Option<(i32, i32)>,
