@@ -8,6 +8,9 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### Project
 
 - Build a custom Wayland compositor/shell, written in Rust with Smithay.
+- Prepare custco for a public repository with an MIT license and a public-facing README.
+- Build custco as a personal experiment in having AI write the entire desktop without hand-written code. Keep the code small and easy to modify, with minimal configuration for things like per-window tweaks that should not require a restart. Encourage forks for different design directions and welcome patches aligned with custco.
+- Keep a familiar desktop for conventional apps and use managed layouts to experiment with agent-oriented workflows. Keep the taskbar and switchers native for speed and synchronization.
 - The repo is `puntium/custco`, and the git author email is `self@puntium.me`.
 - custco can be the root compositor in a Wayland session. The user wants to use it that way on their own account (`viber`), choosing it as a session in GDM.
 
@@ -608,3 +611,5 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### 2026-12-13
 
 - Asked for the zoom as windows appear to be committed and pushed.
+- Asked for an MIT license and a public-facing README, with the outline up for review before drafting.
+- Explained the motivation for custco and asked for a personal, reflective README with a little irreverence, highlighting unusual design decisions.

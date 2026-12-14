@@ -2,6 +2,7 @@
 name = "custco"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 
 [dependencies]
 calloop-wayland-source = "0.4"
