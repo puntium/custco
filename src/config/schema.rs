@@ -189,9 +189,9 @@ pub struct WindowRule {
     /// Whether the window is a managed one, which goes in a managed layout rather than on
     /// the desktop, when the rule says either way.
     pub managed: Option<bool>,
-    /// How wide and tall the window would like to be in a managed layout, title bar included,
-    /// in logical pixels, when the rule says. On the desktop a window is the size its client
-    /// picks, and a full screen view fills the screen.
+    /// How wide and tall the window would like to be, title bar included, in logical pixels,
+    /// when the rule says. Used in managed layouts and when sizing a desktop window on a screen
+    /// it hasn't been seen on before; a full screen view fills the screen.
     pub preferred_size: Option<(i32, i32)>,
     /// What the task bar and the layout switcher call the window in place of its title, when
     /// the rule says. Each `{title}` in it stands for the window's own title.
@@ -245,8 +245,9 @@ pub struct WindowProperties {
     /// Whether the window is a managed one, which goes in a managed layout rather than on
     /// the desktop.
     pub managed: bool,
-    /// The size the window would like to be in a managed layout, title bar included, if any
-    /// rule gives one.
+    /// The size the window would like to be, title bar included, if any rule gives one. Used
+    /// in managed layouts and when sizing a desktop window on a screen it hasn't been seen on
+    /// before.
     pub preferred_size: Option<(i32, i32)>,
     /// What the task bar and the layout switcher call the window in place of its title, if
     /// any rule says, with `{title}` still to be filled in.

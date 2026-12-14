@@ -163,10 +163,23 @@ pub struct Kept {
 }
 
 impl Kept {
+    /// A free (unsnapped) window with `rect`, title bar left out.
+    pub fn free(rect: Rectangle<i32, Logical>) -> Self {
+        Self {
+            rect,
+            snapped: None,
+        }
+    }
+
     /// The window's geometry, title bar left out, which for a snapped window is where its
     /// snap has it.
     pub fn rect(&self) -> Rectangle<i32, Logical> {
         self.rect
+    }
+
+    /// Whether the window is snapped to a slot or maximized.
+    pub fn is_snapped(&self) -> bool {
+        self.snapped.is_some()
     }
 
     /// The same place `offset` away, along with where the window goes back to when it's

@@ -21,7 +21,11 @@
 //!   clamshell case, where one screen takes over from another.
 //!
 //! A window that has been on that screen before goes back to where it was there. One that
-//! hasn't is left for `State::rescue_window` and `crate::wm::fit` to bring into view.
+//! hasn't is sized for the new screen rather than left to blow up with an old snap: it uses
+//! its configured `preferred-size` if a window rule gives one, capped so it never grows past
+//! the size ratio between the new screen and the previous one; a snapped or maximized window
+//! without a `preferred-size` is unsnapped at its existing size on a larger screen; and the
+//! rest are left for `State::rescue_window` and `crate::wm::fit` to bring into view.
 //!
 //! The memory is the window's, kept in its user data, and goes when it closes. Only the
 //! desktop's windows have one: a layout places its own, and dialogs and windows that are
@@ -32,12 +36,12 @@ use std::cell::RefCell;
 use smithay::{
     desktop::Window,
     output::Output,
-    utils::{Logical, Rectangle},
+    utils::{Logical, Point, Rectangle, Size},
 };
 
 use crate::{
-    state::State, ui::titlebar, wm::claim, wm::fullscreen, wm::geometry::overlap_area,
-    wm::snap::Kept,
+    state::State, ui::titlebar, wm::claim, wm::fit::fitted_frame, wm::fullscreen,
+    wm::geometry::overlap_area, wm::snap::Kept,
 };
 
 /// How many screens a window remembers its place on. A real monitor is one, but a nested
@@ -62,6 +66,18 @@ struct Screen {
     monitor: String,
     /// Its size as windows see it, so with its scale taken out.
     size: (i32, i32),
+}
+
+/// Where a window goes after the screens change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Destination<P> {
+    /// A screen it has been on before, with the place it had there.
+    Remembered { screen: Screen, place: P },
+    /// A screen it has never been on before, with the screen and place it's coming from if any.
+    Unseen {
+        screen: Screen,
+        from: Option<(Screen, P)>,
+    },
 }
 
 /// What a window remembers of the screens it has been on. `P` is a place on a screen.
@@ -99,15 +115,22 @@ impl<P: Clone> Memory<P> {
         self.on = Some(screen);
     }
 
+    fn place_on(&self, screen: &Screen) -> Option<P> {
+        self.places
+            .iter()
+            .find(|(other, _)| other == screen)
+            .map(|(_, place)| place.clone())
+    }
+
     /// Which of the `lit` screens the window is on now that the screens have changed, and
-    /// where it was when it was last on that one, if it ever was. `lands_on` says which
-    /// screen a window ends up on when the one it was on has gone. Nothing when there's no
-    /// screen for it to be on.
+    /// either where it was when it was last on that one or where it's coming from if it has
+    /// never been on that screen before. `lands_on` says which screen a window ends up on
+    /// when the one it was on has gone. Nothing when there's no screen for it to be on.
     fn goes_to(
         &mut self,
         lit: &[Screen],
         lands_on: impl FnOnce() -> Option<Screen>,
-    ) -> Option<(Screen, Option<P>)> {
+    ) -> Option<Destination<P>> {
         let is_lit = |screen: &Option<Screen>| screen.as_ref().is_some_and(|s| lit.contains(s));
         let on_is_lit = is_lit(&self.on);
         let screen = if is_lit(&self.home) {
@@ -117,17 +140,95 @@ impl<P: Clone> Memory<P> {
         } else {
             lands_on()
         }?;
+        let previous = self.on.clone();
         if !on_is_lit && self.on.is_some() {
             self.home = self.on.take();
         }
         self.on = Some(screen.clone());
-        let place = self
-            .places
-            .iter()
-            .find(|(other, _)| *other == screen)
-            .map(|(_, place)| place.clone());
-        Some((screen, place))
+        match self.place_on(&screen) {
+            Some(place) => Some(Destination::Remembered { screen, place }),
+            None => {
+                let from = previous.and_then(|old| {
+                    let old_place = self.place_on(&old)?;
+                    Some((old, old_place))
+                });
+                Some(Destination::Unseen { screen, from })
+            }
+        }
     }
+}
+
+/// Maximum frame size `current` may grow to when moving from `old_screen` to an unseen
+/// `new_screen`: never exceeding the ratio of the two screens on either axis, and never
+/// shrinking on an axis where the new screen is no bigger.
+fn max_grown_size(
+    current: Size<i32, Logical>,
+    old_screen: (i32, i32),
+    new_screen: (i32, i32),
+) -> Size<i32, Logical> {
+    let cap = |length: i32, old_len: i32, new_len: i32| -> i32 {
+        if old_len <= 0 || new_len <= old_len {
+            return length;
+        }
+        let scaled = i64::from(length) * i64::from(new_len) / i64::from(old_len);
+        (scaled as i32).max(length)
+    };
+    (
+        cap(current.w, old_screen.0, new_screen.0),
+        cap(current.h, old_screen.1, new_screen.1),
+    )
+        .into()
+}
+
+/// The frame to give a desktop window moving from `old_screen` to a `new_screen` it has never
+/// been on before, or `None` to leave its current place and snap for rescuing and fitting.
+///
+/// `old_frame` is the window's frame in `old_screen`-local coordinates (title bar included),
+/// and `new_room` is the room for windows on `new_screen` in global coordinates.
+fn unseen_screen_frame(
+    old_frame: Rectangle<i32, Logical>,
+    was_snapped: bool,
+    old_screen: (i32, i32),
+    new_screen: (i32, i32),
+    new_room: Rectangle<i32, Logical>,
+    preferred_size: Option<(i32, i32)>,
+    min_frame: Size<i32, Logical>,
+) -> Option<Rectangle<i32, Logical>> {
+    if old_frame.size.is_empty()
+        || new_room.size.is_empty()
+        || old_screen.0 <= 0
+        || old_screen.1 <= 0
+    {
+        return None;
+    }
+    let grew = new_screen.0 > old_screen.0 || new_screen.1 > old_screen.1;
+    let max_size = max_grown_size(old_frame.size, old_screen, new_screen);
+
+    let target_size: Size<i32, Logical> = match preferred_size {
+        Some((w, h)) => (w.min(max_size.w), h.min(max_size.h)).into(),
+        // A snapped or maximized window moving to a larger unseen screen shouldn't be blown up
+        // to fill it; unsnap it at its existing size instead. Moving to a smaller or equal
+        // screen keeps the snap so it shrinks to fit.
+        None if was_snapped && grew => old_frame.size,
+        None => return None,
+    };
+
+    // Keep the window's centre at the same relative position in `new_room` as it had on
+    // `old_screen`, so a maximized window centres itself and a side-snapped one stays on its
+    // side.
+    let old_center_x = i64::from(old_frame.loc.x) * 2 + i64::from(old_frame.size.w);
+    let old_center_y = i64::from(old_frame.loc.y) * 2 + i64::from(old_frame.size.h);
+    let new_center_x = i64::from(new_room.loc.x)
+        + old_center_x * i64::from(new_room.size.w) / (2 * i64::from(old_screen.0));
+    let new_center_y = i64::from(new_room.loc.y)
+        + old_center_y * i64::from(new_room.size.h) / (2 * i64::from(old_screen.1));
+
+    let loc = Point::from((
+        (new_center_x - i64::from(target_size.w) / 2) as i32,
+        (new_center_y - i64::from(target_size.h) / 2) as i32,
+    ));
+    let frame = Rectangle::new(loc, target_size);
+    Some(fitted_frame(frame, new_room, min_frame))
 }
 
 /// A window's memory, kept in its user data.
@@ -239,18 +340,51 @@ impl State {
                     .or(under_pointer.clone())
             };
             let went = remembered(window).borrow_mut().goes_to(&lit, lands_on);
-            let Some((screen, Some(place))) = went else {
+            let Some(destination) = went else {
                 continue;
             };
-            let Some((_, output, geometry)) = screens.iter().find(|(other, ..)| *other == screen)
+            let screen = match &destination {
+                Destination::Remembered { screen, .. } | Destination::Unseen { screen, .. } => {
+                    screen
+                }
+            };
+            let Some((_, output, geometry)) = screens.iter().find(|(other, ..)| other == screen)
             else {
                 continue;
             };
-            let kept = place.moved_by(geometry.loc);
+            let area = self.desktop_area(output);
+            let kept = match destination {
+                Destination::Remembered { place, .. } => place.moved_by(geometry.loc),
+                Destination::Unseen { screen, from } => {
+                    let Some((old_screen, old_place)) = from else {
+                        continue;
+                    };
+                    let Some(room) = self.room_in(area) else {
+                        continue;
+                    };
+                    let old_frame = titlebar::framed(window, old_place.rect());
+                    let preferred = self.window_properties_of(window).preferred_size;
+                    let min = self.smallest_frame(window);
+                    let Some(target_frame) = unseen_screen_frame(
+                        old_frame,
+                        old_place.is_snapped(),
+                        old_screen.size,
+                        screen.size,
+                        room,
+                        preferred,
+                        min,
+                    ) else {
+                        continue;
+                    };
+                    Kept::free(titlebar::contents_of(
+                        target_frame,
+                        titlebar::height(window),
+                    ))
+                }
+            };
             if kept == here {
                 continue;
             }
-            let area = self.desktop_area(output);
             let serial = self.put_back(window, kept, output, area);
             // Until the client has drawn at that size, the size it's drawn at says nothing
             // about whether it fits.
@@ -291,8 +425,23 @@ mod tests {
     fn change(
         memory: &mut Memory<&'static str>,
         lit: &[Screen],
-    ) -> Option<(Screen, Option<&'static str>)> {
+    ) -> Option<Destination<&'static str>> {
         memory.goes_to(lit, || lit.first().cloned())
+    }
+
+    fn remembered_at(screen: Screen, place: &'static str) -> Option<Destination<&'static str>> {
+        Some(Destination::Remembered { screen, place })
+    }
+
+    fn unseen_from(
+        screen: Screen,
+        old_screen: Screen,
+        old_place: &'static str,
+    ) -> Option<Destination<&'static str>> {
+        Some(Destination::Unseen {
+            screen,
+            from: Some((old_screen, old_place)),
+        })
     }
 
     #[test]
@@ -300,30 +449,33 @@ mod tests {
         let (home, office) = (screen("xdr"), screen("studio"));
         let mut memory = Memory::default();
         memory.saw(home.clone(), "on the right at home");
-        assert_eq!(change(&mut memory, &[laptop()]), Some((laptop(), None)));
+        assert_eq!(
+            change(&mut memory, &[laptop()]),
+            unseen_from(laptop(), home.clone(), "on the right at home")
+        );
         memory.saw(laptop(), "squashed onto the laptop");
 
-        // The office's monitor is new to it, so it's left for fitting to deal with.
+        // The office's monitor is new to it, so it gets sized from the laptop it just came from.
         assert_eq!(
             change(&mut memory, std::slice::from_ref(&office)),
-            Some((office.clone(), None))
+            unseen_from(office.clone(), laptop(), "squashed onto the laptop")
         );
         memory.saw(office.clone(), "on the left at the office");
         assert_eq!(
             change(&mut memory, &[laptop()]),
-            Some((laptop(), Some("squashed onto the laptop")))
+            remembered_at(laptop(), "squashed onto the laptop")
         );
 
         memory.saw(laptop(), "squashed onto the laptop");
         assert_eq!(
             change(&mut memory, std::slice::from_ref(&home)),
-            Some((home.clone(), Some("on the right at home")))
+            remembered_at(home.clone(), "on the right at home")
         );
         memory.saw(home, "on the right at home");
         change(&mut memory, &[laptop()]);
         assert_eq!(
             change(&mut memory, std::slice::from_ref(&office)),
-            Some((office, Some("on the left at the office")))
+            remembered_at(office, "on the left at the office")
         );
     }
 
@@ -333,11 +485,11 @@ mod tests {
         memory.saw(laptop(), "here");
         assert_eq!(
             change(&mut memory, &[screen("xdr"), laptop()]),
-            Some((laptop(), Some("here")))
+            remembered_at(laptop(), "here")
         );
         assert_eq!(
             change(&mut memory, &[laptop()]),
-            Some((laptop(), Some("here")))
+            remembered_at(laptop(), "here")
         );
     }
 
@@ -346,17 +498,20 @@ mod tests {
         let xdr = screen("xdr");
         let mut memory = Memory::default();
         memory.saw(xdr.clone(), "big");
-        assert_eq!(change(&mut memory, &[laptop()]), Some((laptop(), None)));
+        assert_eq!(
+            change(&mut memory, &[laptop()]),
+            unseen_from(laptop(), xdr.clone(), "big")
+        );
         memory.saw(laptop(), "small");
         assert_eq!(
             change(&mut memory, &[laptop(), xdr.clone()]),
-            Some((xdr.clone(), Some("big")))
+            remembered_at(xdr.clone(), "big")
         );
         // Once back it's settled there, and isn't waiting to go anywhere else.
         memory.saw(xdr.clone(), "big");
         assert_eq!(
             change(&mut memory, &[laptop(), xdr.clone()]),
-            Some((xdr, Some("big")))
+            remembered_at(xdr, "big")
         );
     }
 
@@ -370,7 +525,7 @@ mod tests {
         memory.saw(other.clone(), "dragged over");
         assert_eq!(
             change(&mut memory, &[laptop(), other.clone(), xdr]),
-            Some((other, Some("dragged over")))
+            remembered_at(other, "dragged over")
         );
     }
 
@@ -382,12 +537,12 @@ mod tests {
         memory.saw(screen("xdr"), "big");
         assert_eq!(
             change(&mut memory, std::slice::from_ref(&smaller)),
-            Some((smaller.clone(), None))
+            unseen_from(smaller.clone(), screen("xdr"), "big")
         );
         memory.saw(smaller, "shrunk");
         assert_eq!(
             change(&mut memory, &[screen("xdr")]),
-            Some((screen("xdr"), Some("big")))
+            remembered_at(screen("xdr"), "big")
         );
     }
 
@@ -399,7 +554,19 @@ mod tests {
         assert_eq!(change(&mut memory, &[]), None);
         assert_eq!(
             change(&mut memory, std::slice::from_ref(&xdr)),
-            Some((xdr, Some("big")))
+            remembered_at(xdr, "big")
+        );
+    }
+
+    #[test]
+    fn with_no_screens_in_between_an_unseen_screen_still_knows_the_old_screen() {
+        let xdr = screen("xdr");
+        let mut memory = Memory::default();
+        memory.saw(laptop(), "on laptop");
+        assert_eq!(change(&mut memory, &[]), None);
+        assert_eq!(
+            change(&mut memory, std::slice::from_ref(&xdr)),
+            unseen_from(xdr, laptop(), "on laptop")
         );
     }
 
@@ -413,5 +580,173 @@ mod tests {
         }
         assert_eq!(memory.places.len(), SCREENS_REMEMBERED);
         assert_eq!(memory.places[0].0.size.0, 1001);
+    }
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    fn xdr_room() -> Rectangle<i32, Logical> {
+        rect(10, 40, 2988, 1570)
+    }
+
+    #[test]
+    fn maximized_window_with_preferred_size_uses_it_on_unseen_xdr() {
+        // Maximized on a 1728x1117 laptop, moving to an unseen 3008x1692 XDR.
+        let frame = unseen_screen_frame(
+            rect(0, 30, 1728, 1050),
+            true,
+            (1728, 1117),
+            (3008, 1692),
+            xdr_room(),
+            Some((1700, 1300)),
+            (100, 100).into(),
+        )
+        .expect("should size for unseen screen");
+        assert_eq!(frame.size, (1700, 1300).into());
+        // Centered on the XDR room.
+        assert!((frame.loc.x - 654).abs() <= 2);
+        assert!((frame.loc.y - 167).abs() <= 20);
+    }
+
+    #[test]
+    fn unseen_screen_never_grows_a_window_past_the_screen_ratio() {
+        // New screen is exactly 2x the laptop screen in both dimensions.
+        let frame = unseen_screen_frame(
+            rect(100, 100, 600, 400),
+            false,
+            (1500, 1000),
+            (3000, 2000),
+            rect(10, 40, 2980, 1900),
+            Some((1700, 1300)),
+            (100, 100).into(),
+        )
+        .expect("should size for unseen screen");
+        // Never more than 2x the existing 600x400 window.
+        assert_eq!(frame.size, (1200, 800).into());
+    }
+
+    #[test]
+    fn ratio_cap_applies_per_axis_and_never_grows_on_a_smaller_axis() {
+        // Landscape laptop -> portrait external (narrower, taller).
+        let cap = max_grown_size((1000, 800).into(), (1728, 1117), (1440, 2560));
+        assert_eq!(cap.w, 1000);
+        assert_eq!(cap.h, 800 * 2560 / 1117);
+
+        let frame = unseen_screen_frame(
+            rect(100, 100, 1000, 800),
+            false,
+            (1728, 1117),
+            (1440, 2560),
+            rect(10, 40, 1420, 2460),
+            Some((1400, 1400)),
+            (100, 100).into(),
+        )
+        .expect("should size for unseen screen");
+        // Width cannot grow on a narrower screen; height can grow to preferred 1400.
+        assert_eq!(frame.size, (1000, 1400).into());
+    }
+
+    #[test]
+    fn maximized_window_without_preferred_size_unsnaps_at_existing_size_on_larger_screen() {
+        let frame = unseen_screen_frame(
+            rect(0, 30, 1440, 890),
+            true,
+            (1440, 960),
+            (3008, 1692),
+            xdr_room(),
+            None,
+            (100, 100).into(),
+        )
+        .expect("should unsnap on larger unseen screen");
+        // Keeps its existing size instead of blowing up to 2988x1570.
+        assert_eq!(frame.size, (1440, 890).into());
+    }
+
+    #[test]
+    fn side_snapped_windows_keep_their_side_when_unsnapped_on_larger_screen() {
+        let left = unseen_screen_frame(
+            rect(10, 40, 705, 870),
+            true,
+            (1440, 960),
+            (3008, 1692),
+            xdr_room(),
+            None,
+            (100, 100).into(),
+        )
+        .expect("should unsnap left half");
+        let right = unseen_screen_frame(
+            rect(725, 40, 705, 870),
+            true,
+            (1440, 960),
+            (3008, 1692),
+            xdr_room(),
+            None,
+            (100, 100).into(),
+        )
+        .expect("should unsnap right half");
+        assert_eq!(left.size, (705, 870).into());
+        assert_eq!(right.size, (705, 870).into());
+        assert!(left.loc.x + left.size.w < right.loc.x);
+    }
+
+    #[test]
+    fn maximized_window_without_preferred_size_stays_snapped_on_smaller_screen() {
+        let frame = unseen_screen_frame(
+            rect(10, 40, 2988, 1570),
+            true,
+            (3008, 1692),
+            (1728, 1117),
+            rect(10, 40, 1708, 1040),
+            None,
+            (100, 100).into(),
+        );
+        assert_eq!(frame, None);
+    }
+
+    #[test]
+    fn free_window_without_preferred_size_is_left_alone_on_unseen_screen() {
+        let frame = unseen_screen_frame(
+            rect(100, 100, 800, 560),
+            false,
+            (1728, 1117),
+            (3008, 1692),
+            xdr_room(),
+            None,
+            (100, 100).into(),
+        );
+        assert_eq!(frame, None);
+    }
+
+    #[test]
+    fn preferred_size_bigger_than_new_room_is_fitted_inside_it() {
+        let frame = unseen_screen_frame(
+            rect(0, 30, 1728, 1050),
+            true,
+            (1728, 1117),
+            (3008, 1692),
+            xdr_room(),
+            Some((4000, 2000)),
+            (100, 100).into(),
+        )
+        .expect("should size for unseen screen");
+        // Ratio cap is (3008, 1590), then fitted to room (2988, 1570).
+        assert_eq!(frame, xdr_room());
+    }
+
+    #[test]
+    fn free_window_with_preferred_size_does_not_grow_when_moving_to_smaller_screen() {
+        let frame = unseen_screen_frame(
+            rect(100, 100, 1000, 700),
+            false,
+            (3008, 1692),
+            (1728, 1117),
+            rect(10, 40, 1708, 1040),
+            Some((1700, 1300)),
+            (100, 100).into(),
+        )
+        .expect("should size for unseen screen");
+        // Screen shrunk, so ratio cap keeps it at most 1000x700.
+        assert_eq!(frame.size, (1000, 700).into());
     }
 }

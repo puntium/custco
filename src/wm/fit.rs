@@ -193,12 +193,12 @@ impl State {
 
     /// The part of `area`, which is what panels leave of a screen, that windows keep to.
     /// `None` when there's no screen to have any room on.
-    fn room_in(&self, area: Rectangle<i32, Logical>) -> Option<Rectangle<i32, Logical>> {
+    pub(crate) fn room_in(&self, area: Rectangle<i32, Logical>) -> Option<Rectangle<i32, Logical>> {
         (!area.size.is_empty()).then(|| inset_for_moves(area, self.config.window_margin))
     }
 
     /// The smallest frame `window` can have, title bar included.
-    fn smallest_frame(&self, window: &Window) -> Size<i32, Logical> {
+    pub(crate) fn smallest_frame(&self, window: &Window) -> Size<i32, Logical> {
         let titlebar = titlebar::height(window);
         let (min, _) = window
             .toplevel()
@@ -211,7 +211,7 @@ impl State {
 /// below `min`, and then moved the least it takes to be wholly inside. A frame that `min`
 /// keeps too big for the room starts at the room's top left, where its title bar can be
 /// reached. Nothing here ever makes a frame bigger.
-fn fitted_frame(
+pub(crate) fn fitted_frame(
     frame: Rectangle<i32, Logical>,
     room: Rectangle<i32, Logical>,
     min: Size<i32, Logical>,

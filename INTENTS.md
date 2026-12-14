@@ -241,6 +241,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - The log shows what custco sees of monitor changes, not only what it does about them: a line whenever a connector's state changes, with the connector's name and whether it's connected, the monitor's make, model and serial from its EDID, the modes on offer and which is preferred, and its tile group and position if it has one. Every line for a screen turning off gives the reason.
 - A newly plugged-in screen isn't announced to apps until it has stayed connected for a short settle time, so a screen that appears and is gone again a moment later is never seen by any app.
 - On the desktop workspace, custco remembers how windows were positioned on each monitor, so that when monitors are plugged and unplugged, windows go back to their remembered positions and sizes. For each screen it remembers the last size and position each window had on that screen, assuming screens can be identified in a stable manner. The main use case is plugging the laptop, in clamshell mode, into the XDR at home and an Apple Studio Display in the office.
+- When sizing an existing window on a screen that hasn't been seen before in the current session (such as plugging an external Pro Display XDR into a fresh laptop session), custco doesn't blow it up huge: it uses the window's configured preferred size, and never resizes the window to exceed the size ratio between the new screen and the previous one (for example, plugging in a screen twice the size never more than doubles an existing window).
 
 ### Clients and protocols
 
@@ -613,3 +614,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for the zoom as windows appear to be committed and pushed.
 - Asked for an MIT license and a public-facing README, with the outline up for review before drafting.
 - Explained the motivation for custco and asked for a personal, reflective README with a little irreverence, highlighting unusual design decisions.
+
+### 2026-12-14
+
+- Reported that plugging an external Pro Display XDR into a fresh custco session started on the laptop blows a lot of windows up really huge. Asked that when sizing a window on a screen custco has never seen before in the session, it use the window's configured preferred size rather than blowing it up, along with a heuristic that never resizes an existing window to exceed the size ratio between the new screen and the previous one (for example, a screen twice the size never more than doubles an existing window).
