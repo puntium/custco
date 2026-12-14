@@ -13,6 +13,10 @@ with how I want to work with a bunch of terminals and AI agents.
 The name is short for **cust**om **co**mpositor. It sounded like Costco and
 I thought that was funny.
 
+![The custco desktop with Firefox showing this README, Vim editing the compositor’s Rust code, and btop monitoring the system](docs/images/custco-desktop.png)
+
+*Wallpaper by [Andrei Castanha on Unsplash](https://unsplash.com/photos/qTZr2TEUNBo).*
+
 ## Why custco?
 
 I was using macOS and, on Linux, GNOME. I still like macOS quite a bit, but
