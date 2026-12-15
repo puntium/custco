@@ -59,6 +59,9 @@ pub(super) fn parse_document(text: &str) -> Result<(Parsed, Vec<Problem>), Vec<P
             "brightness-command" => {
                 command(node).map(|command| parsed.config.brightness_command = Some(command))
             }
+            "volume-command" => {
+                command(node).map(|command| parsed.config.volume_command = Some(command))
+            }
             "screenshot-dir" => folder(node).map(|dir| parsed.config.screenshot_dir = dir),
             "window-margin" => margin(node).map(|margin| parsed.config.window_margin = margin),
             "layout-bar" => layout_bar(node, text, &mut parsed.config.layout_bar, problems),
@@ -1013,6 +1016,20 @@ mod tests {
         assert_eq!(
             config.brightness_command.unwrap(),
             ["ddc-brightness", "{output}", "{change}"]
+        );
+    }
+
+    #[test]
+    fn the_volume_command_is_unset_unless_given() {
+        assert_eq!(Config::default().volume_command, None);
+        let config = ok(r#"volume-command "set-volume" "--change={change}""#);
+        assert_eq!(
+            config.volume_command.unwrap(),
+            ["set-volume", "--change={change}"]
+        );
+        assert_eq!(
+            lines("volume-command\nvolume-command \"vol\" 10"),
+            [Some(1), Some(2)]
         );
     }
 

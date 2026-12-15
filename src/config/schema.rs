@@ -33,6 +33,9 @@ pub struct Config {
     /// `{change}` for how far to move its brightness, in percent, like `+5` or `-5`. Without one,
     /// custco sets the backlight itself.
     pub brightness_command: Option<Vec<String>>,
+    /// What the volume keys run. `{change}` is a signed percentage (`+10` or `-10`) or a mute
+    /// toggle (`mute` for the speakers, `mic-mute` for the microphone). Defaults to `wpctl`.
+    pub volume_command: Option<Vec<String>>,
     /// The folder screenshots are saved in, as a full path or one that starts with `~/`, for
     /// the home directory.
     pub screenshot_dir: String,
@@ -72,6 +75,7 @@ impl Default for Config {
             desktop_terminal: vec!["kitty".to_owned()],
             launcher: vec!["fuzzel".to_owned()],
             brightness_command: None,
+            volume_command: None,
             screenshot_dir: "~/Screenshots".to_owned(),
             window_margin: 10,
             layout_bar: LayoutBar::default(),

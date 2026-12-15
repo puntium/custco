@@ -193,6 +193,7 @@ impl State {
             launcher: _,
             group_shortcuts: _,
             brightness_command: _,
+            volume_command: _,
             // Read each time a screenshot is saved.
             screenshot_dir: _,
             window_margin,

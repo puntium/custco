@@ -41,6 +41,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Win+Enter opens a new terminal window. The terminal command is set with a `terminal` option, and defaults to Ghostty.
 - Win+Space opens the system launcher. The launcher command is set with a `launcher` option, and defaults to fuzzel.
 - The volume keys and screen brightness keys work (see Brightness).
+- The config file can set a single `volume-command` for the volume keys, like `brightness-command` for the brightness keys.
 - The power key does nothing in a custco session, rather than shutting the machine down. Fn+Escape on the user's HHKB sends it.
 - Quitting custco with Ctrl+Alt+Backspace asks for confirmation when custco is the root compositor.
 - When custco runs nested inside another compositor, it asks the outer compositor to inhibit its keyboard shortcuts, so they go to custco instead.
@@ -623,3 +624,4 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked to focus and cycle through groups of windows with Super+letter, including Super+K for kagami and Super+C for work Chrome. Proposed tagging windows through window rules and mapping letters to groups separately, and asked for a review of the design and its edge cases.
 - Asked to build the group shortcuts, have them respect shortcut inhibition and remove the old summon picker along with its code and tests.
 - Confirmed that the letter bindings should be configurable and asked for the changes to be committed and pushed.
+- Asked for a `volume-command` setting like `brightness-command`, then asked for the change to be committed and pushed.

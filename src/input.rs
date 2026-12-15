@@ -55,26 +55,51 @@ enum Action {
     GoToLayout(usize),
     SwitchVt(i32),
     Quit,
-    Run(&'static [&'static str]),
+    Volume(VolumeKey),
     Brightness(i32),
 }
 
-/// What the volume keys run, a program followed by its arguments, which go through WirePlumber.
-fn volume_key_command(keysym: u32) -> Option<&'static [&'static str]> {
+/// What a volume key asks for and how to do it through WirePlumber without a configured command.
+#[derive(Debug, PartialEq)]
+struct VolumeKey {
+    change: &'static str,
+    default_command: &'static [&'static str],
+}
+
+impl VolumeKey {
+    fn fill_in(&self, template: &[String]) -> Vec<String> {
+        template
+            .iter()
+            .map(|argument| argument.replace("{change}", self.change))
+            .collect()
+    }
+}
+
+fn volume_key(keysym: u32) -> Option<VolumeKey> {
     Some(match keysym {
-        keysyms::KEY_XF86AudioRaiseVolume => &[
-            "wpctl",
-            "set-volume",
-            "@DEFAULT_AUDIO_SINK@",
-            "0.1+",
-            "-l",
-            "1.0",
-        ],
-        keysyms::KEY_XF86AudioLowerVolume => {
-            &["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "0.1-"]
-        }
-        keysyms::KEY_XF86AudioMute => &["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"],
-        keysyms::KEY_XF86AudioMicMute => &["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"],
+        keysyms::KEY_XF86AudioRaiseVolume => VolumeKey {
+            change: "+10",
+            default_command: &[
+                "wpctl",
+                "set-volume",
+                "@DEFAULT_AUDIO_SINK@",
+                "0.1+",
+                "-l",
+                "1.0",
+            ],
+        },
+        keysyms::KEY_XF86AudioLowerVolume => VolumeKey {
+            change: "-10",
+            default_command: &["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "0.1-"],
+        },
+        keysyms::KEY_XF86AudioMute => VolumeKey {
+            change: "mute",
+            default_command: &["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"],
+        },
+        keysyms::KEY_XF86AudioMicMute => VolumeKey {
+            change: "mic-mute",
+            default_command: &["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"],
+        },
         _ => return None,
     })
 }
@@ -259,8 +284,8 @@ fn shortcut(modifiers: &ModifiersState, keysym: Keysym) -> Option<Action> {
     if modifiers.ctrl && modifiers.alt && sym == keysyms::KEY_BackSpace {
         return Some(Action::Quit);
     }
-    if let Some(command) = volume_key_command(sym) {
-        return Some(Action::Run(command));
+    if let Some(key) = volume_key(sym) {
+        return Some(Action::Volume(key));
     }
     if let Some(change) = brightness_key_change(sym) {
         return Some(Action::Brightness(change));
@@ -553,7 +578,13 @@ impl State {
             Some(Action::GoToLayout(number)) => self.go_to_numbered(number),
             Some(Action::SwitchVt(vt)) => self.backend.change_vt(vt),
             Some(Action::Quit) => self.request_quit(),
-            Some(Action::Run(argv)) => self.spawn_argv(argv),
+            Some(Action::Volume(key)) => {
+                if let Some(template) = &self.config.volume_command {
+                    self.spawn_argv(&key.fill_in(template));
+                } else {
+                    self.spawn_argv(key.default_command);
+                }
+            }
             Some(Action::Brightness(change)) => self.change_brightness(change),
             None => {}
         }
@@ -872,10 +903,50 @@ mod tests {
     }
 
     #[test]
-    fn volume_and_brightness_keys_are_caught() {
-        let raise = volume_key_command(keysyms::KEY_XF86AudioRaiseVolume).unwrap();
-        assert_eq!(raise[..2], ["wpctl", "set-volume"]);
-        assert_eq!(volume_key_command(keysyms::KEY_a), None);
+    fn volume_keys_pass_the_requested_change_to_the_command() {
+        let template = ["set-volume", "--change={change}", "one argument"].map(str::to_owned);
+        for (sym, change) in [
+            (keysyms::KEY_XF86AudioRaiseVolume, "--change=+10"),
+            (keysyms::KEY_XF86AudioLowerVolume, "--change=-10"),
+            (keysyms::KEY_XF86AudioMute, "--change=mute"),
+            (keysyms::KEY_XF86AudioMicMute, "--change=mic-mute"),
+        ] {
+            let Some(Action::Volume(key)) = route(&[], Inhibitor::None, DOWN, &none(), sym) else {
+                panic!("missed volume key {sym}");
+            };
+            assert_eq!(
+                key.fill_in(&template),
+                ["set-volume", change, "one argument"]
+            );
+            assert_eq!(route(&[], Inhibitor::On, DOWN, &none(), sym), None);
+            assert_eq!(route(&[], Inhibitor::None, UP, &none(), sym), None);
+        }
+        assert_eq!(volume_key(keysyms::KEY_a), None);
+    }
+
+    #[test]
+    fn volume_keys_default_to_wpctl() {
+        let raise = volume_key(keysyms::KEY_XF86AudioRaiseVolume).unwrap();
+        assert_eq!(
+            raise.default_command,
+            [
+                "wpctl",
+                "set-volume",
+                "@DEFAULT_AUDIO_SINK@",
+                "0.1+",
+                "-l",
+                "1.0"
+            ]
+        );
+        let mic = volume_key(keysyms::KEY_XF86AudioMicMute).unwrap();
+        assert_eq!(
+            mic.default_command,
+            ["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"]
+        );
+    }
+
+    #[test]
+    fn brightness_keys_are_caught() {
         assert_eq!(
             brightness_key_change(keysyms::KEY_XF86MonBrightnessDown),
             Some(-brightness::STEP)

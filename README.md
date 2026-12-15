@@ -169,6 +169,20 @@ custco reloads the file when you save it. If parsing or validation fails,
 the previous configuration stays active. See the [config schema](src/config/schema.rs)
 for the available settings.
 
+### Volume keys
+
+By default, custco runs `wpctl` for volume and mute. To use your own script,
+give its name or full path followed by its arguments, just as you would
+with `brightness-command`.
+
+```kdl
+volume-command "my-volume" "{change}"
+```
+
+For volume up and down, custco replaces `{change}` with `+10` or `-10`
+(in percent). The mute keys pass `mute` for the audio output and `mic-mute`
+for the microphone.
+
 ### Window groups
 
 Give windows a group in `window-rules` and bind a letter to that group in
