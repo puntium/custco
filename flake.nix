@@ -105,6 +105,8 @@
             '';
 
             passthru.providedSessions = [ "custco" ];
+            # Only wrap builds that drop the session wrapper's capabilities at startup.
+            passthru.custcoDropsCapabilities = true;
 
             meta.mainProgram = "custco";
           };

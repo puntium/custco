@@ -412,6 +412,7 @@ dependencies = [
  "png",
  "regex",
  "resvg",
+ "rustix 1.1.6",
  "smithay",
  "smithay-drm-extras",
  "tracing",

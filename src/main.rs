@@ -126,6 +126,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let inside_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
     let mode = parse_mode(std::env::args().skip(1), inside_wayland)?;
+    sys::realtime::setup(matches!(mode, Mode::Nested | Mode::Session))?;
     if mode == Mode::ListDevices {
         print!("{}", sys::devices::describe(&sys::devices::list()?));
         return Ok(());

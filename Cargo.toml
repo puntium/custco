@@ -16,6 +16,7 @@ png = "0.17"
 regex = "1"
 # Without text, which app icons don't need, and which would bring in font loading.
 resvg = { version = "0.45", default-features = false }
+rustix = { version = "1.1", features = ["thread"] }
 smithay-drm-extras = { version = "0.1", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

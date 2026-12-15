@@ -25,6 +25,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### Rendering
 
 - Use the GLES renderer for now.
+- custco requests real-time scheduling directly from the kernel when supported, with special privileges for custco itself.
 
 ### Config file
 
@@ -625,3 +626,6 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked to build the group shortcuts, have them respect shortcut inhibition and remove the old summon picker along with its code and tests.
 - Confirmed that the letter bindings should be configurable and asked for the changes to be committed and pushed.
 - Asked for a `volume-command` setting like `brightness-command`, then asked for the change to be committed and pushed.
+- Asked for custco to request real-time scheduling for itself when the kernel supports it.
+- Asked for a more direct way than RealtimeKit and said custco should have special privileges for it.
+- Asked for the real-time scheduling changes to be committed and pushed.

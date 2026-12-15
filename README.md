@@ -130,6 +130,17 @@ Rebuild your system and select custco in your display manager. The
 [NixOS module](nix/module.nix) also sets up portal support for screenshots
 and screen sharing.
 
+### Real-time scheduling
+
+At startup, custco asks Linux for round-robin real-time scheduling
+(`SCHED_RR`, priority 1) for the thread that handles input and draws frames.
+The NixOS module gives the login session launcher `CAP_SYS_NICE` for this
+request. custco drops the capability before reading your config or starting
+other programs. Worker threads and apps keep normal scheduling.
+
+Running `custco` nested makes the same request with your usual permissions.
+If the kernel declines, custco logs the reason and keeps running.
+
 ## Keyboard shortcuts
 
 | Shortcut | Action |

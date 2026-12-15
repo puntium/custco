@@ -10,6 +10,17 @@ self:
 let
   cfg = config.programs.custco;
 
+  # A replacement package, such as the VM's session script, needn't even ship a
+  # custco binary. Only grant the capability to a build that knows to drop it.
+  canWrap = config.security.enableWrappers && (cfg.package.custcoDropsCapabilities or false);
+  wrapper = config.security.wrappers.custco-session;
+  session = pkgs.runCommand "custco-session" { passthru.providedSessions = [ "custco" ]; } ''
+    mkdir -p "$out/share/wayland-sessions"
+    substitute ${cfg.package}/share/wayland-sessions/custco.desktop \
+      "$out/share/wayland-sessions/custco.desktop" \
+      --replace-fail 'Exec=custco --session' 'Exec=${config.security.wrapperDir}/${wrapper.program} --session'
+  '';
+
   # What xdg-desktop-portal-wlr runs for the user to pick what to share.
   sharePicker = pkgs.writeShellApplication {
     name = "custco-share-picker";
@@ -39,7 +50,16 @@ in
 
   config = lib.mkIf cfg.enable {
     environment.systemPackages = [ cfg.package ];
-    services.displayManager.sessionPackages = [ cfg.package ];
+    services.displayManager.sessionPackages = [
+      (if canWrap && wrapper.enable then session else cfg.package)
+    ];
+    # Use a separate name so the ordinary custco command stays unprivileged.
+    security.wrappers.custco-session = lib.mkIf canWrap {
+      source = "${cfg.package}/bin/custco";
+      owner = "root";
+      group = "root";
+      capabilities = "cap_sys_nice+ep";
+    };
     # custco-session.target, which custco starts and stops to bring graphical-session.target
     # up and down with each session.
     systemd.packages = [ cfg.package ];
