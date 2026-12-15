@@ -449,12 +449,10 @@ impl XdgShellHandler for State {
         }
     }
 
-    /// Minimizing does what the minimize button in custco's own title bars does: a window on
-    /// the desktop is minimized, and one that was summoned into the current layout goes back
-    /// to its own. A window in the layout it lives in stays.
+    /// Only the desktop's windows minimize, as with custco's own minimize button.
     fn minimize_request(&mut self, surface: ToplevelSurface) {
         if let Some(window) = self.window_for_surface(surface.wl_surface()) {
-            self.minimize_or_dismiss(&window);
+            self.minimize(&window);
         }
     }
 

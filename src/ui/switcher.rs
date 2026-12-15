@@ -2,10 +2,12 @@
 //! a strip of their icons across the screen and every window but the chosen one faded, and
 //! letting go of Alt lands on the chosen one. Which layout a window is in makes no difference
 //! to the order, so Alt+Tab goes back and forth between two windows in different layouts.
+//! A configured Super+letter focuses the last used member of its group. From within the
+//! group it runs this same switcher, with just those windows, until Super is released.
 //!
 //! The chosen window is always there to look at. When the layout that's up doesn't show it,
 //! the layout it lives in comes up for as long as it's chosen, without anything being focused
-//! or either layout counting as used. Letting go of Alt keeps that layout, and Escape goes
+//! or either layout counting as used. Releasing the modifier keeps that layout, and Escape goes
 //! back to the one the switcher started in.
 //!
 //! The strip takes up to `WIDEST` of the screen's width, and with more icons than fit across
@@ -23,7 +25,7 @@ use smithay::{
         element::memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
         gles::{GlesError, GlesRenderer},
     },
-    desktop::Window,
+    desktop::{find_popup_root_surface, Window},
     input::keyboard::{keysyms, ModifiersState},
     utils::{Logical, Point, Rectangle, Size},
 };
@@ -59,7 +61,6 @@ const CAPTION_HEIGHT: i32 = 14;
 const CAPTION_SIZE: f32 = 12.0;
 /// The letter on a tile standing in for an icon that couldn't be found.
 const INITIAL_SIZE: f32 = 24.0;
-/// The slab's colour.
 /// How far the pointer has to get from where it was resting before it chooses windows, so
 /// that a nudge too small to be meant doesn't.
 const POINTER_SLOP: f64 = 6.0;
@@ -67,16 +68,17 @@ const POINTER_SLOP: f64 = 6.0;
 /// Which windows are being switched between, most recently used first, and which one the
 /// cursor is on.
 pub struct Switcher {
+    /// The letter to tap while holding Super, or None for Alt+Tab.
+    group_key: Option<char>,
     windows: Vec<Window>,
     cursor: usize,
     /// Where the pointer was when the keyboard last moved the cursor. Until it gets away from
     /// there it chooses nothing, however it's nudged, so the strip coming up under the pointer
     /// leaves the choice with the keyboard.
     pointer_rest: Option<Point<f64, Logical>>,
-    /// What was up when the switcher came up, the desktop or a layout, and the windows it had
-    /// on screen. Choosing one of those shows it again, and so does calling the switcher off.
+    /// What was up before the first preview, to go back to on Escape.
     origin: Workspace,
-    here: Vec<Window>,
+    original_focus: Option<Window>,
 }
 
 /// The part of the strip at some point.
@@ -103,6 +105,11 @@ impl StripPart {
 pub enum Key {
     /// Alt+Tab, or Alt+Shift+Tab going backwards.
     Switch {
+        backwards: bool,
+    },
+    /// A configured Super+letter, with Shift going backwards.
+    Group {
+        letter: char,
         backwards: bool,
     },
     /// Move the cursor this many windows along.
@@ -259,6 +266,46 @@ pub(crate) fn most_recent_first<T>(windows: &mut [T], last_used: impl Fn(&T) -> 
     windows.sort_by_key(|window| Reverse(last_used(window)));
 }
 
+/// Collapse dialogs into their parent after sorting so a recently used dialog counts
+/// as recent use of its parent. Each root is tested against the rules only once.
+fn group_members<W: PartialEq>(
+    recent: impl IntoIterator<Item = W>,
+    mut belongs: impl FnMut(&W) -> bool,
+) -> Vec<W> {
+    let mut roots = Vec::new();
+    for root in recent {
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    roots.retain(|root| belongs(root));
+    roots
+}
+
+#[derive(Debug, PartialEq)]
+enum GroupAction {
+    Nothing,
+    RevealFirst,
+    CycleFrom(usize),
+}
+
+fn group_action<W: PartialEq>(members: &[W], focused: Option<&W>) -> GroupAction {
+    let current = members.iter().position(|window| Some(window) == focused);
+    match (members.len(), current) {
+        (0, _) | (1, Some(_)) => GroupAction::Nothing,
+        (_, None) => GroupAction::RevealFirst,
+        (_, Some(index)) => GroupAction::CycleFrom(index),
+    }
+}
+
+fn held(group_key: Option<char>, modifiers: &ModifiersState) -> bool {
+    if group_key.is_some() {
+        modifiers.logo
+    } else {
+        modifiers.alt
+    }
+}
+
 impl SwitcherView {
     /// The window under the cursor.
     pub fn chosen(&self) -> Option<&Window> {
@@ -271,28 +318,89 @@ impl State {
     pub fn switcher_key(&mut self, key: Key) {
         match key {
             Key::Switch { backwards } => self.switch_window(backwards),
+            Key::Group { letter, backwards } => self.switch_group(letter, backwards),
             Key::Move(by) => self.move_switch_cursor(by),
             Key::Cancel => self.cancel_switch(),
             Key::Nothing => {}
         }
     }
 
+    /// The never-used windows come last, on screen from the top of the stack down
+    /// followed by the rest in opening order.
+    fn recent_windows(&self) -> Vec<Window> {
+        let on_screen = self.space.elements().rev();
+        let others = self
+            .known_windows()
+            .filter(|window| !self.is_on_screen(window));
+        let mut windows: Vec<_> = on_screen.chain(others).cloned().collect();
+        most_recent_first(&mut windows, last_focused);
+        windows
+    }
+
+    /// Set for the duration of a group preview, independent of the live bindings.
+    pub fn switching_group(&self) -> Option<char> {
+        self.overlays.switcher.as_ref()?.group_key
+    }
+
+    pub fn switch_modifier_changed(&mut self, modifiers: &ModifiersState) {
+        if self
+            .overlays
+            .switcher
+            .as_ref()
+            .is_some_and(|s| !held(s.group_key, modifiers))
+        {
+            self.finish_switch();
+        }
+    }
+
+    fn switch_group(&mut self, letter: char, backwards: bool) {
+        if self.overlays.switcher.is_none() {
+            let Some(group) = self.config.group_shortcuts.get(&letter) else {
+                return;
+            };
+            let recent = self.recent_windows();
+            let windows = group_members(recent.iter().map(|window| self.root_of(window)), |root| {
+                self.window_properties_of(root).groups.contains(group)
+            });
+            let focused = self.focused_toplevel().map(|window| self.root_of(&window));
+            match group_action(&windows, focused.as_ref()) {
+                GroupAction::Nothing => return,
+                GroupAction::RevealFirst => {
+                    self.reveal_window(&windows[0]);
+                    return;
+                }
+                GroupAction::CycleFrom(cursor) => self.start_switch(windows, cursor, Some(letter)),
+            }
+        }
+        self.move_switch_cursor(if backwards { -1 } else { 1 });
+    }
+
+    fn focused_toplevel(&self) -> Option<Window> {
+        let surface = self.keyboard().current_focus()?;
+        let root = match self.popups.find_popup(&surface) {
+            Some(popup) => find_popup_root_surface(&popup).ok()?,
+            None => surface,
+        };
+        self.window_for_surface(&root)
+    }
+
+    fn start_switch(&mut self, windows: Vec<Window>, cursor: usize, group_key: Option<char>) {
+        self.overlays.switcher = Some(Switcher {
+            group_key,
+            windows,
+            cursor,
+            pointer_rest: None,
+            origin: self.workspace_up(),
+            original_focus: self.focused_toplevel(),
+        });
+        self.refresh_pointer_focus();
+    }
+
     /// Alt+Tab: starts switching with the cursor on the next most recently used window, or
     /// moves the cursor along if already switching. Shift+Tab goes the other way.
     fn switch_window(&mut self, backwards: bool) {
         if self.overlays.switcher.is_none() {
-            // Every window, whichever layout shows it. The ones never used keep this order
-            // at the end: the ones on screen from the top of the stack down, then the rest.
-            let mut windows: Vec<Window> = self.space.elements().rev().cloned().collect();
-            let others = self.layouts.windows();
-            let others: Vec<Window> = others
-                .filter(|window| !self.is_on_screen(window))
-                .cloned()
-                .collect();
-            windows.extend(others);
-            // The stack can't say which was used last, because a window that's always on top
-            // is above the rest whether it was or not.
-            most_recent_first(&mut windows, last_focused);
+            let windows = self.recent_windows();
             let Some(first) = windows.first() else {
                 return;
             };
@@ -304,15 +412,7 @@ impl State {
             } else {
                 0
             };
-            self.overlays.switcher = Some(Switcher {
-                windows,
-                cursor,
-                pointer_rest: None,
-                origin: self.workspace_up(),
-                here: self.space.elements().cloned().collect(),
-            });
-            // The strip is over whatever the pointer was on.
-            self.refresh_pointer_focus();
+            self.start_switch(windows, cursor, None);
         }
         self.move_switch_cursor(if backwards { -1 } else { 1 });
     }
@@ -329,20 +429,14 @@ impl State {
         self.preview_chosen();
     }
 
-    /// Has the chosen window on screen to look at: brings up the desktop or the layout it
-    /// lives in, unless what the switcher started in shows it, which comes back up instead. A
-    /// minimized window is put on screen for as long as it's the one chosen. Nothing is
-    /// focused, and nothing counts as used for it.
+    /// Preview a window where it lives. A window shown everywhere is previewed in the
+    /// original workspace. A minimized window stays on screen only while selected.
     fn preview_chosen(&mut self) {
         let Some(switcher) = &self.overlays.switcher else {
             return;
         };
         let chosen = &switcher.windows[switcher.cursor];
-        let target = if switcher.here.contains(chosen) {
-            switcher.origin
-        } else {
-            self.home_of_window(chosen).unwrap_or(switcher.origin)
-        };
+        let target = self.home_of_window(chosen).unwrap_or(switcher.origin);
         self.preview_workspace(target);
     }
 
@@ -387,7 +481,7 @@ impl State {
     }
 
     /// A click on the strip: on the cell of the window this far along, it lands on that window,
-    /// as letting go of Alt with the cursor there would. Anywhere else on the strip it does
+    /// as releasing the modifier there would. Anywhere else on the strip it does
     /// nothing.
     pub fn click_switcher(&mut self, cell: Option<usize>) {
         let Some(index) = cell else {
@@ -414,8 +508,14 @@ impl State {
         let Some(switcher) = self.overlays.switcher.take() else {
             return;
         };
-        if self.preview_workspace(switcher.origin) {
-            // Going off screen took the focused look off the window in use.
+        let changed = self.preview_workspace(switcher.origin);
+        // The preview may already have wrapped back to the original workspace, but
+        // going off screen took activation away from the window in use there.
+        if let Some(window) = switcher.original_focus.filter(|w| self.is_on_screen(w)) {
+            if !crate::backend::is_activated(&window) {
+                self.focus_window(&window, SERIAL_COUNTER.next_serial());
+            }
+        } else if changed {
             self.focus_topmost_window(SERIAL_COUNTER.next_serial());
         }
         // The strip was over whatever the pointer is on now.
@@ -442,8 +542,7 @@ impl State {
         self.overlays.switcher = None;
     }
 
-    /// Letting go of Alt: focuses the window under the cursor, bringing up a layout that shows
-    /// it if this one doesn't.
+    /// Releasing the modifier commits the preview and focuses the selected window.
     pub fn finish_switch(&mut self) {
         self.prune_switcher();
         if let Some(switcher) = self.overlays.switcher.take() {
@@ -470,8 +569,7 @@ impl State {
         let open: Vec<&Window> = self.layouts.windows().collect();
         switcher.windows.retain(|window| open.contains(&window));
         if switcher.windows.is_empty() {
-            self.overlays.switcher = None;
-            self.refresh_pointer_focus();
+            self.cancel_switch();
             return;
         }
         switcher.cursor = switcher
@@ -479,6 +577,9 @@ impl State {
             .iter()
             .position(|window| *window == chosen)
             .unwrap_or_else(|| switcher.cursor.min(switcher.windows.len() - 1));
+        if switcher.windows[switcher.cursor] != chosen {
+            self.preview_chosen();
+        }
     }
 
     /// Call each frame: keeps the switcher's list current, and sends every window fading
@@ -777,6 +878,41 @@ mod tests {
         assert_eq!(key(true, &alt, keysyms::KEY_Right), Some(Key::Move(1)));
         assert_eq!(key(true, &alt, keysyms::KEY_a), Some(Key::Nothing));
         assert_eq!(key(false, &alt, keysyms::KEY_Escape), None);
+    }
+
+    #[test]
+    fn a_group_has_one_entry_per_parent_including_a_recently_used_dialog() {
+        let recent = ["b-dialog", "personal", "a", "other", "b", "c"];
+        let roots = recent
+            .into_iter()
+            .map(|w| w.strip_suffix("-dialog").unwrap_or(w));
+        let group = group_members(roots, |root| ["a", "b", "c"].contains(root));
+        assert_eq!(group, ["b", "a", "c"]);
+        assert_eq!(
+            group_action(&group, Some(&"other")),
+            GroupAction::RevealFirst
+        );
+        assert_eq!(group_action(&group, None), GroupAction::RevealFirst);
+        assert_eq!(group_action(&group, Some(&"b")), GroupAction::CycleFrom(0));
+        assert_eq!(group_action(&group, Some(&"a")), GroupAction::CycleFrom(1));
+    }
+
+    #[test]
+    fn empty_and_single_window_groups_never_open_the_switcher() {
+        assert_eq!(group_action(&[], Some(&1)), GroupAction::Nothing);
+        assert_eq!(group_action(&[1], Some(&1)), GroupAction::Nothing);
+        assert_eq!(group_action(&[1], Some(&2)), GroupAction::RevealFirst);
+    }
+
+    #[test]
+    fn each_switcher_waits_for_its_own_modifier_to_be_released() {
+        for logo in [false, true] {
+            for alt in [false, true] {
+                let mods = modifiers(logo, false, true, alt);
+                assert_eq!(held(Some('k'), &mods), logo);
+                assert_eq!(held(None, &mods), alt);
+            }
+        }
     }
 
     #[test]

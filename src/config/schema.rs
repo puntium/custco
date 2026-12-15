@@ -1,6 +1,9 @@
 //! Config schema: data types, defaults, and query helpers.
 
-use std::fmt;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use regex::Regex;
 use smithay::input::keyboard::{xkb, XkbConfig};
@@ -48,6 +51,8 @@ pub struct Config {
     /// What particular windows get as they appear, from `window-rules { window ... { ... } }`,
     /// in the order they're in the file.
     pub window_rules: Vec<WindowRule>,
+    /// The window group for each configured Super+letter, keyed by lowercase letter.
+    pub group_shortcuts: BTreeMap<char, String>,
 }
 
 impl Default for Config {
@@ -76,6 +81,7 @@ impl Default for Config {
             mouse: Mouse::default(),
             devices: Vec::new(),
             window_rules: Vec::new(),
+            group_shortcuts: BTreeMap::new(),
         }
     }
 }
@@ -129,15 +135,16 @@ impl Config {
     }
 
     /// What the window rules give `window`: the properties of each rule that matches it, laid
-    /// over each other in turn, so a later rule's setting replaces an earlier one's. A window
-    /// whose app ID is [`MANAGED_APP_ID`] starts out managed, as if a rule ahead of the
-    /// file's said so.
+    /// over each other in turn. Group memberships accumulate, while a later setting for
+    /// any other property replaces an earlier one. A window whose app ID is
+    /// [`MANAGED_APP_ID`] starts out managed, as if a rule ahead of the file's said so.
     pub fn window_properties(&self, window: &WindowNames) -> WindowProperties {
         let mut properties = WindowProperties {
             managed: window.app_id == MANAGED_APP_ID,
             ..WindowProperties::default()
         };
         for rule in self.window_rules.iter().filter(|rule| rule.matches(window)) {
+            properties.groups.extend(rule.groups.iter().cloned());
             if let Some(managed) = rule.managed {
                 properties.managed = managed;
             }
@@ -181,6 +188,8 @@ pub struct WindowRule {
     pub app_id: Option<Pattern>,
     /// For the command line of the program that opened the window.
     pub command: Option<Pattern>,
+    /// Each `group "name"` adds the window to a group.
+    pub groups: BTreeSet<String>,
     /// Whether the window is always on top, when the rule says either way.
     pub always_on_top: Option<bool>,
     /// Whether the window is a full screen view into another system, which gets a layout to
@@ -239,6 +248,7 @@ pub struct WindowNames<'a> {
 /// What the window rules give one window.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct WindowProperties {
+    pub groups: BTreeSet<String>,
     pub always_on_top: bool,
     /// Whether the window is a full screen view into another system.
     pub full_screen_view: bool,

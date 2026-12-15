@@ -51,7 +51,6 @@ use crate::{
     wm::geometry::overlap_area,
     wm::identity,
     wm::layouts::Layouts,
-    wm::picker::{Picked, Picker},
     wm::resize::Resizing,
     wm::scroll_move::Scroll,
 };
@@ -105,10 +104,6 @@ pub struct State {
     pub layouts: Layouts,
     /// The picture of what's being dragged, while a drag and drop that has one is going.
     pub drag_icon: Option<DragIcon>,
-    /// The list of windows to summon, while Win+S has it up.
-    pub summoning: Picker<Window>,
-    /// Where a list of windows to summon sends what was picked from it.
-    pub summon_sender: channel::Sender<Picked>,
     /// The resize that's going on or just ended, and the targets for starting one.
     pub resizing: Resizing,
     pub idle_inhibitors: Vec<WlSurface>,
@@ -189,7 +184,6 @@ impl State {
             }
         });
         seat.add_pointer();
-        let summon_sender = channel_into(event_loop, Self::summon_picked);
 
         // Clients are told of the protocols in the order they're put on offer here, and none
         // of the apps in daily use has been tried with any other. So the order stays what it
@@ -235,8 +229,6 @@ impl State {
             screenshots_taken,
             layouts: Layouts::new(),
             drag_icon: None,
-            summoning: Picker::default(),
-            summon_sender,
             resizing: Resizing::new(),
             idle_inhibitors: Vec::new(),
             pending_popup_grab: None,
@@ -355,8 +347,8 @@ impl State {
             return;
         }
         match pressed {
-            (window, TitleButton::Close) => self.close_or_dismiss(&window),
-            (window, TitleButton::Minimize) => self.minimize_or_dismiss(&window),
+            (window, TitleButton::Close) => self.close_window(&window),
+            (window, TitleButton::Minimize) => self.minimize(&window),
         }
     }
 
@@ -679,7 +671,7 @@ impl State {
     }
 
     /// Sets `command` up to run as one of custco's clients.
-    pub fn as_client(&self, command: &mut Command) {
+    fn as_client(&self, command: &mut Command) {
         command.env("WAYLAND_DISPLAY", &self.socket_name);
 
         // These describe the session custco was started from, not custco's own. The dev shell's

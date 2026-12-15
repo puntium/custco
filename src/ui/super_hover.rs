@@ -112,7 +112,7 @@ impl State {
     /// the pointer while Win is held, unless something has hold of the pointer or of a window
     /// already.
     pub fn super_hover(&self) -> Option<(Window, Zone)> {
-        if !self.win_held() || self.scroll_has_window() {
+        if self.switching_group().is_some() || !self.win_held() || self.scroll_has_window() {
             return None;
         }
         let pointer = self.pointer();

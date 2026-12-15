@@ -191,6 +191,7 @@ impl State {
             terminal: _,
             desktop_terminal: _,
             launcher: _,
+            group_shortcuts: _,
             brightness_command: _,
             // Read each time a screenshot is saved.
             screenshot_dir: _,

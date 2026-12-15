@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    collections::{BTreeMap, HashSet},
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::input::{
@@ -9,7 +12,7 @@ use smithay::{
     },
     desktop::Window,
     input::{
-        keyboard::{keysyms, FilterResult, Keysym, ModifiersState},
+        keyboard::{keysyms, FilterResult, Keycode, Keysym, ModifiersState},
         pointer::{
             AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent,
             GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
@@ -30,6 +33,7 @@ use crate::{
     ui::bar::BarPart,
     ui::overlay::{Claim, Command, Overlay},
     ui::super_hover::{HoverButton, Zone},
+    ui::switcher,
     ui::titlebar::TitleButton,
     wm::grabs::BTN_LEFT,
     wm::scroll_move,
@@ -45,8 +49,6 @@ enum Action {
     OpenTerminal,
     /// Win+Shift+Enter: a terminal with a layout of its own.
     OpenTerminalLayout,
-    /// Win+S: the list of windows to summon.
-    Summon,
     OpenLauncher,
     Snap(Direction),
     /// Win+1 and so on.
@@ -155,6 +157,22 @@ enum Inhibitor {
     On,
 }
 
+/// An active group keeps its letter even if the config changes during a preview.
+struct GroupKeys<'a> {
+    bindings: &'a BTreeMap<char, String>,
+    active: Option<char>,
+}
+
+fn group_letter(modifiers: &ModifiersState, sym: u32) -> Option<char> {
+    if !modifiers.logo || modifiers.alt || modifiers.ctrl {
+        return None;
+    }
+    let letter = char::from_u32(sym)?;
+    letter
+        .is_ascii_alphabetic()
+        .then(|| letter.to_ascii_lowercase())
+}
+
 /// What a key going down or coming up does, if custco keeps it from the client. `None` is a
 /// key that goes to the client. `is_up` says which overlays are up, and `goes_elsewhere`
 /// whether Win and a number would bring up something other than what's up.
@@ -162,7 +180,7 @@ enum Inhibitor {
 /// The key goes to the first of these that has a use for it:
 /// - the overlays in the first run of `Overlay::KEY_ORDER`, which have their keys whatever
 ///   the client inhibits, a screenshot being set up even keys coming back up;
-/// - Win+Escape, which turns the client's inhibitor off and on;
+/// - the active group's letter and Escape, or Win+Escape to toggle the client's inhibitor;
 /// - the overlays in the second run, which the client can't inhibit either;
 /// - for a client that's inhibiting, Win and a number that has something else to bring up,
 ///   as the way out of a full screen view whose client inhibits, like kagami while it has the
@@ -175,6 +193,7 @@ fn route_key(
     is_up: impl Fn(Overlay) -> bool,
     inhibitor: Inhibitor,
     goes_elsewhere: impl Fn(usize) -> bool,
+    groups: GroupKeys<'_>,
 ) -> Option<Action> {
     let sym = keysym.raw();
     let ask = |overlay: Overlay| overlay.key(is_up(overlay), key_state, modifiers, keysym);
@@ -190,7 +209,19 @@ fn route_key(
     if key_state != KeyState::Pressed {
         return None;
     }
-    if inhibitor != Inhibitor::None && toggles_shortcuts_inhibitor(modifiers, sym) {
+    let letter = group_letter(modifiers, sym);
+    let group = |letter| {
+        Action::Overlay(Command::Switcher(switcher::Key::Group {
+            letter,
+            backwards: modifiers.shift,
+        }))
+    };
+    // The switcher owns Escape and its initiating letter until Super comes up.
+    if let Some(active) = groups.active {
+        if letter == Some(active) && inhibitor != Inhibitor::On {
+            return Some(group(active));
+        }
+    } else if inhibitor != Inhibitor::None && toggles_shortcuts_inhibitor(modifiers, sym) {
         return Some(Action::ToggleShortcutsInhibitor);
     }
     if let Some(claim) = second.into_iter().find_map(ask) {
@@ -199,6 +230,12 @@ fn route_key(
     if inhibitor == Inhibitor::On {
         let layout = layout_key(modifiers, sym).filter(|layout| goes_elsewhere(*layout));
         return layout.map(Action::GoToLayout);
+    }
+    if let Some(letter) = letter.filter(|c| groups.bindings.contains_key(c)) {
+        // Only one switcher can own the release of Super.
+        if !is_up(Overlay::LayoutSwitcher) {
+            return Some(group(letter));
+        }
     }
     shortcut(modifiers, keysym)
 }
@@ -211,9 +248,6 @@ fn shortcut(modifiers: &ModifiersState, keysym: Keysym) -> Option<Action> {
     }
     if win_shift(modifiers) && sym == keysyms::KEY_Return {
         return Some(Action::OpenTerminalLayout);
-    }
-    if win_alone(modifiers) && sym == keysyms::KEY_s {
-        return Some(Action::Summon);
     }
     if win_alone(modifiers) && sym == keysyms::KEY_space {
         return Some(Action::OpenLauncher);
@@ -254,10 +288,11 @@ const DOUBLE_CLICK_TIME_MS: u32 = 400;
 /// How far the pointer can stray between the presses of a double click.
 const DOUBLE_CLICK_DISTANCE: f64 = 6.0;
 
-/// The presses of the pointer's buttons that custco is in the middle of, each until its
-/// button comes back up or something else is pressed.
+/// Presses custco is tracking until the key or button comes back up.
 #[derive(Default)]
 pub struct Presses {
+    /// Direct jumps can change keyboard focus before the shortcut key comes back up.
+    group_keys: HashSet<Keycode>,
     /// The title bar button the left button went down on, and its window, until it comes back
     /// up.
     pub title_button: Option<(Window, TitleButton)>,
@@ -453,6 +488,7 @@ impl State {
     fn on_key<I: InputBackend>(&mut self, event: I::KeyboardKeyEvent) {
         let keyboard = self.keyboard();
         let key_state = event.state();
+        let code = event.key_code();
         let inhibitor = keyboard
             .current_focus()
             .and_then(|surface| self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface));
@@ -464,12 +500,14 @@ impl State {
 
         let action = keyboard.input(
             self,
-            event.key_code(),
+            code,
             key_state,
             SERIAL_COUNTER.next_serial(),
             event.time_msec(),
             |state, modifiers, keysym| {
-                let state: &Self = state;
+                if key_state == KeyState::Released && state.presses.group_keys.remove(&code) {
+                    return FilterResult::Intercept(None);
+                }
                 let action = route_key(
                     key_state,
                     modifiers,
@@ -477,12 +515,27 @@ impl State {
                     |overlay| overlay.is_up(state),
                     inhibiting,
                     |layout| state.goes_elsewhere(layout),
+                    GroupKeys {
+                        bindings: &state.config.group_shortcuts,
+                        active: state.switching_group(),
+                    },
                 );
-                action.map_or(FilterResult::Forward, FilterResult::Intercept)
+                if matches!(
+                    action,
+                    Some(Action::Overlay(Command::Switcher(
+                        switcher::Key::Group { .. }
+                    )))
+                ) {
+                    state.presses.group_keys.insert(code);
+                }
+                match action {
+                    Some(action) => FilterResult::Intercept(Some(action)),
+                    None => FilterResult::Forward,
+                }
             },
         );
 
-        match action {
+        match action.flatten() {
             Some(Action::ToggleShortcutsInhibitor) => {
                 if let Some(inhibitor) = inhibitor {
                     if inhibitor.is_active() {
@@ -495,7 +548,6 @@ impl State {
             Some(Action::Overlay(command)) => command.run(self),
             Some(Action::OpenTerminal) => self.spawn_terminal(),
             Some(Action::OpenTerminalLayout) => self.spawn_terminal_layout(),
-            Some(Action::Summon) => self.open_summon_picker(),
             Some(Action::OpenLauncher) => self.spawn_launcher(),
             Some(Action::Snap(direction)) => self.snap_focused_window(direction),
             Some(Action::GoToLayout(number)) => self.go_to_numbered(number),
@@ -621,6 +673,7 @@ impl State {
                 Some(Under::Overlay(hit)) => Some(hit.overlay),
                 _ => None,
             };
+            let switching_group = self.switching_group().is_some();
             self.overlays_pressed_past(on_overlay);
             match under {
                 // A click on an overlay is the overlay's, and goes no further.
@@ -644,14 +697,16 @@ impl State {
                     // With Win held, the left button is for the zone of the window it's in.
                     let zone = self
                         .super_hover()
-                        .filter(|(hovered, _)| button == BTN_LEFT && *hovered == window)
+                        .filter(|(hovered, _)| {
+                            !switching_group && button == BTN_LEFT && *hovered == window
+                        })
                         .map(|(_, zone)| zone);
                     self.focus_window(&window, serial);
                     match (zone, part) {
                         (Some(Zone::Button(pressed)), _) => {
                             match pressed {
                                 HoverButton::OnTop => self.toggle_always_on_top(&window),
-                                HoverButton::Remove => self.minimize_or_dismiss(&window),
+                                HoverButton::Remove => self.minimize(&window),
                             }
                             self.presses.swallowed.push(button);
                             return;
@@ -888,7 +943,7 @@ mod tests {
         assert!(!toggles_shortcuts_inhibitor(&none, keysyms::KEY_Escape));
     }
 
-    use crate::{ui::finder, ui::layout_switcher, ui::screenshot, ui::switcher};
+    use crate::{ui::finder, ui::layout_switcher, ui::screenshot};
 
     const DOWN: KeyState = KeyState::Pressed;
     const UP: KeyState = KeyState::Released;
@@ -909,6 +964,10 @@ mod tests {
             |overlay| up.contains(&overlay),
             inhibitor,
             |_| false,
+            GroupKeys {
+                bindings: &BTreeMap::new(),
+                active: None,
+            },
         )
     }
 
@@ -922,6 +981,106 @@ mod tests {
 
     fn alt() -> ModifiersState {
         modifiers(false, false, false, true)
+    }
+
+    #[test]
+    fn group_shortcuts_use_only_configured_letters_and_respect_inhibition() {
+        let bindings = BTreeMap::from([('c', "work".to_owned()), ('s', "slack".to_owned())]);
+        let press = |inhibitor, mods: &ModifiersState, sym, up: Option<Overlay>| {
+            route_key(
+                DOWN,
+                mods,
+                Keysym::new(sym),
+                |o| Some(o) == up,
+                inhibitor,
+                |_| false,
+                GroupKeys {
+                    bindings: &bindings,
+                    active: None,
+                },
+            )
+        };
+        let group = |letter, backwards| {
+            Some(Action::Overlay(Command::Switcher(switcher::Key::Group {
+                letter,
+                backwards,
+            })))
+        };
+        use Inhibitor::{Off, On};
+        assert_eq!(press(On, &win(), keysyms::KEY_c, None), None);
+        assert_eq!(press(Off, &win(), keysyms::KEY_c, None), group('c', false));
+        assert_eq!(press(Off, &win(), keysyms::KEY_C, None), group('c', false));
+        assert_eq!(press(Off, &win(), keysyms::KEY_s, None), group('s', false));
+        assert_eq!(route(&[], Off, DOWN, &win(), keysyms::KEY_s), None);
+        assert_eq!(press(Off, &win(), keysyms::KEY_d, None), None);
+        assert_eq!(press(Off, &none(), keysyms::KEY_c, None), None);
+        assert_eq!(
+            press(
+                Off,
+                &modifiers(true, true, false, false),
+                keysyms::KEY_c,
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            press(
+                Off,
+                &modifiers(true, false, false, true),
+                keysyms::KEY_c,
+                None
+            ),
+            None
+        );
+        let shift = modifiers(true, false, true, false);
+        assert_eq!(press(Off, &shift, keysyms::KEY_C, None), group('c', true));
+        assert_eq!(
+            press(Off, &win(), keysyms::KEY_c, Some(Overlay::LayoutSwitcher)),
+            None
+        );
+        for overlay in [Overlay::Finder, Overlay::Switcher, Overlay::Screenshot] {
+            assert_eq!(
+                press(Off, &win(), keysyms::KEY_c, Some(overlay)),
+                route(&[overlay], Off, DOWN, &win(), keysyms::KEY_c)
+            );
+        }
+    }
+
+    #[test]
+    fn cycling_keeps_its_original_letter_across_reload_and_owns_escape() {
+        let keys = BTreeMap::from([('k', "new".to_owned())]);
+        let press = |state, sym| {
+            route_key(
+                state,
+                &win(),
+                Keysym::new(sym),
+                |o| o == Overlay::Switcher,
+                Inhibitor::Off,
+                |_| false,
+                GroupKeys {
+                    bindings: &keys,
+                    active: Some('c'),
+                },
+            )
+        };
+        let switch = |key| Some(Action::Overlay(Command::Switcher(key)));
+        assert_eq!(
+            press(DOWN, keysyms::KEY_c),
+            switch(switcher::Key::Group {
+                letter: 'c',
+                backwards: false
+            })
+        );
+        assert_eq!(press(DOWN, keysyms::KEY_k), switch(switcher::Key::Nothing));
+        assert_eq!(
+            press(DOWN, keysyms::KEY_Tab),
+            switch(switcher::Key::Nothing)
+        );
+        assert_eq!(
+            press(DOWN, keysyms::KEY_Escape),
+            switch(switcher::Key::Cancel)
+        );
+        assert_eq!(press(UP, keysyms::KEY_Super_L), None);
     }
 
     #[test]
@@ -1083,6 +1242,10 @@ mod tests {
                 |_| false,
                 Inhibitor::On,
                 |layout| goes_elsewhere && layout == 1,
+                GroupKeys {
+                    bindings: &BTreeMap::new(),
+                    active: None,
+                },
             )
         };
         assert_eq!(numbered(true), Some(Action::GoToLayout(1)));

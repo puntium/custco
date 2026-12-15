@@ -89,7 +89,7 @@ impl State {
         })?;
         let sibling = ask.sibling.and_then(|sibling| sibling.upgrade().ok());
         let sibling = sibling.and_then(|sibling| self.window_for_surface(&sibling));
-        let beside = sibling.and_then(|sibling| self.layout_showing(&sibling));
+        let beside = sibling.and_then(|sibling| self.home_of_window(&sibling)?.layout());
         tracing::info!(
             layout = ?beside,
             "a window asked to join a layout as it opened"

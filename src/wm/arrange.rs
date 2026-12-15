@@ -1,8 +1,7 @@
 //! Where a layout's windows go, which is worked out for them rather than left to the user.
 //!
-//! A layout has its primary window, the windows beside it, which are the ones summoned in and
-//! the tabs pulled out of its windows, and the terminals that were opened in it. The primary
-//! and each window beside it get a column of their own, and the terminals go after them,
+//! A layout has its primary window, the windows that joined it, and the terminals opened
+//! in it. The primary and each non-terminal beside it get their own columns. Terminals follow,
 //! stacked down one more column while they fit down it at the heights
 //! they'd like. When they don't, and the room is wide enough, they spread over as many columns
 //! as it takes, so a wide screen has its terminals side by side rather than squashed into a
@@ -407,7 +406,7 @@ mod tests {
     }
 
     #[test]
-    fn a_summoned_window_gets_a_column_of_its_own() {
+    fn a_second_main_window_gets_a_column_of_its_own() {
         let arranged = arrange(
             rect(0, 0, 3000, 1600),
             10,

@@ -364,7 +364,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ZwlrForeignToplevelManagerV1> for Sta
             // As a click on the window's icon in the Alt+Tab strip does: its layout comes up
             // if the window isn't on screen, and it's raised and focused.
             Request::Activate { .. } => state.reveal_window(&window),
-            Request::Close => state.close_or_dismiss(&window),
+            Request::Close => state.close_window(&window),
             Request::SetMaximized => {
                 state.set_maximized(&window, true);
             }
@@ -372,7 +372,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ZwlrForeignToplevelManagerV1> for Sta
                 state.set_maximized(&window, false);
             }
             // As the window's own minimize request is taken.
-            Request::SetMinimized => state.minimize_or_dismiss(&window),
+            Request::SetMinimized => state.minimize(&window),
             Request::UnsetMinimized => {
                 if state.layouts.is_minimized(&window) {
                     state.reveal_window(&window);

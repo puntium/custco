@@ -47,6 +47,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Shortcuts aren't special-cased for nested mode. They're the same nested as in a session.
 - custco honours keyboard shortcut inhibition from its own clients, so a custco nested inside custco gets its shortcuts too. Win+Escape is the escape switch from a client that's inhibiting custco's shortcuts.
 - Super+number is handled by custco even while a client is inhibiting its shortcuts, as kagami does in grab mode, so there's a way back out of a full screen view. When there's nothing for the number to switch to, the key goes to the app.
+- Window rules can tag windows with a group and a separate setting maps letters to groups. Super+letter focuses a window in that group. With one of those windows already up, the same shortcut brings up an Alt+Tab switcher limited to that group. These shortcuts respect keyboard shortcut inhibition. In the user's current profile, Super+K is for kagami and Super+C is for the work (default) Chrome windows.
 - The keyboard's xkb settings come from systemd-localed, the ones `localectl set-x11-keymap` sets, the way niri does it, so the user's Caps Lock to Ctrl remap works with custco as the root compositor.
 
 ### Title bars
@@ -161,13 +162,11 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - While a window is being resized, its size is displayed, so the user can read off sizes to give as preferred sizes.
 - When a layout's primary window closes while other windows remain in it, one of them is promoted to primary. Fine for now.
 - Super+1 to 9 call up the first nine layouts, and Super+0 is one more slot after them. The rest are reached by click and Super+Tab, and reordering decides which ones have numbers.
-- Windows from other layouts can be "summoned" into the current one, for when the user needs a side by side. A summoned window still lives in its own dedicated layout too.
-- Super+S brings up a type-ahead for summoning a window. Super+clicking an entry in the layout list summons too.
-- Super+/ brings up a window finder of custco's own, not fuzzel: a grid of thumbnails of the windows, most recently used first. Typing hides the windows that don't match, and the grid collapses around the ones that do. A window that appears in multiple layouts appears once for each, and the one for the most recently used layout takes precedence.
+- Retire the Super+S summon picker from the earlier layout design.
+- Super+/ brings up custco's own window finder with a grid of thumbnails of the windows, most recently used first. Typing hides the windows that don't match, and the grid collapses around the ones that do.
 - Terminals are a special case, optimized around Ghostty for now. Starting a terminal with Super+Enter in a non-terminal app's layout doesn't create a new layout for it, for now: the terminal's window is added to the current layout, and the windows are rearranged automatically. Terminals are treated as "sub" windows, which tend to get a smaller allocated size and placement.
 - On a large, wide screen with room for a layout's terminals side by side at their preferred sizes, they go side by side, rather than being stacked in one column and squashed.
 - Super+Shift+Enter creates a new layout where a terminal can be the primary app.
-- Closing a window in a layout that isn't its primary one shouldn't kill it, since it also lives in another layout. Closing a window in its primary layout actually closes the app's window. The user doesn't know whether this is possible, or how it interacts with apps that draw their own title bar, where the question is whether the close click can be intercepted.
 - Switching layouts makes the windows that aren't in the target layout disappear and the windows that are in it appear, and windows that were already visible move to their place in the target layout, animated.
 - Super+1, 2, 3 and so on switch layouts. Super+Tab switches layouts in most-recently-used order.
 - Super+Tab has a layout switcher UI, like Alt+Tab's. It shows each layout's icon and title, with a zoomed-out preview of its windows, in most-recently-used order. As Tab is pressed again and again, the strip slides leftwards under the current selection to show the new layout being selected.
@@ -618,3 +617,9 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 ### 2026-12-14
 
 - Reported that plugging an external Pro Display XDR into a fresh custco session started on the laptop blows a lot of windows up really huge. Asked that when sizing a window on a screen custco has never seen before in the session, it use the window's configured preferred size rather than blowing it up, along with a heuristic that never resizes an existing window to exceed the size ratio between the new screen and the previous one (for example, a screen twice the size never more than doubles an existing window).
+
+### 2026-12-15
+
+- Asked to focus and cycle through groups of windows with Super+letter, including Super+K for kagami and Super+C for work Chrome. Proposed tagging windows through window rules and mapping letters to groups separately, and asked for a review of the design and its edge cases.
+- Asked to build the group shortcuts, have them respect shortcut inhibition and remove the old summon picker along with its code and tests.
+- Confirmed that the letter bindings should be configurable and asked for the changes to be committed and pushed.

@@ -1,5 +1,7 @@
 //! KDL decoding for custco's config file.
 
+use std::collections::BTreeSet;
+
 use kdl::{KdlDocument, KdlNode};
 use regex::Regex;
 
@@ -18,6 +20,7 @@ pub(super) fn parse_document(text: &str) -> Result<(Parsed, Vec<Problem>), Vec<P
         config: Config::default(),
         xkb_line: None,
         curves: Vec::new(),
+        group_shortcut_lines: Vec::new(),
     };
     let mut problems = Vec::new();
 
@@ -62,6 +65,7 @@ pub(super) fn parse_document(text: &str) -> Result<(Parsed, Vec<Problem>), Vec<P
             "cursor" => cursor(node, text, &mut parsed.config.cursor, problems),
             "input" => input(node, text, &mut parsed, problems),
             "window-rules" => window_rules(node, text, &mut parsed.config.window_rules, problems),
+            "group-shortcuts" => group_shortcuts(node, text, &mut parsed, problems),
             name => Err(format!("custco doesn't know `{name}`")),
         },
     );
@@ -140,6 +144,40 @@ fn color(node: &KdlNode) -> Result<Color, String> {
     })
 }
 
+fn group_name(node: &KdlNode) -> Result<String, String> {
+    let name = string(node)?;
+    if name.trim().is_empty() {
+        return Err("a window group needs a non-empty name".to_owned());
+    }
+    Ok(name)
+}
+
+/// Each binding, e.g. `c "work-chrome"`, assigns one Super+letter.
+fn group_shortcuts(
+    node: &KdlNode,
+    text: &str,
+    parsed: &mut Parsed,
+    problems: &mut Vec<Problem>,
+) -> Result<(), String> {
+    each_node(children(node)?, text, problems, |binding, line, _| {
+        let name = binding.name().value();
+        let letter = name
+            .parse::<char>()
+            .ok()
+            .filter(char::is_ascii_alphabetic)
+            .ok_or_else(|| format!("expected a letter A-Z in `group-shortcuts`, got `{name}`"))?
+            .to_ascii_lowercase();
+        let group = group_name(binding)?;
+        if parsed.config.group_shortcuts.contains_key(&letter) {
+            return Err(format!("Super+{letter} is bound more than once"));
+        }
+        parsed.config.group_shortcuts.insert(letter, group);
+        parsed.group_shortcut_lines.push((line, letter));
+        Ok(())
+    });
+    Ok(())
+}
+
 /// The `window-rules` block, which holds a `window` node for each rule.
 fn window_rules(
     node: &KdlNode,
@@ -194,6 +232,7 @@ fn window_rule(
          `title=\"^Picture in picture$\"`, or `title=\".\"` for any title",
     )?;
 
+    let mut groups = BTreeSet::new();
     let mut always_on_top = None;
     let mut full_screen_view = None;
     let mut managed = None;
@@ -208,6 +247,9 @@ fn window_rule(
         text,
         problems,
         |setting, _, _| match setting.name().value() {
+            "group" => group_name(setting).map(|name| {
+                groups.insert(name);
+            }),
             "always-on-top" => flag(setting).map(|on| always_on_top = Some(on)),
             "full-screen-view" => flag(setting).map(|on| full_screen_view = Some(on)),
             "managed" => flag(setting).map(|on| managed = Some(on)),
@@ -223,6 +265,7 @@ fn window_rule(
         },
     );
     Ok(WindowRule {
+        groups,
         title,
         app_id,
         command,
@@ -825,6 +868,69 @@ mod tests {
     fn an_empty_file_is_the_default_config() {
         assert_eq!(parse(""), Ok(Config::default()));
         assert_eq!(parse("// nothing here\n"), Ok(Config::default()));
+    }
+
+    #[test]
+    fn groups_accumulate_across_rules_and_shortcuts_can_come_first() {
+        let config = ok(r#"
+            group-shortcuts {
+                C "work"
+                s "browsers"
+            }
+            window-rules {
+                window title=".*" app-id="^google-chrome(-personal)?$" {
+                    group "browsers"
+                    preferred-size 1700 1418
+                }
+                window title=".*" app-id="^google-chrome$" {
+                    group "work"
+                    group "browsers"
+                }
+                window title="^Inbox" { group "mail"; }
+            }
+        "#);
+        assert_eq!(config.group_shortcuts[&'c'], "work");
+        assert_eq!(config.group_shortcuts[&'s'], "browsers");
+        let work = config.window_properties(&names("Inbox", "google-chrome", ""));
+        assert_eq!(work.preferred_size, Some((1700, 1418)));
+        assert_eq!(
+            work.groups.into_iter().collect::<Vec<_>>(),
+            ["browsers", "mail", "work"]
+        );
+        let personal = config.window_properties(&names("", "google-chrome-personal", ""));
+        assert_eq!(
+            personal.groups.into_iter().collect::<Vec<_>>(),
+            ["browsers"]
+        );
+        assert!(config
+            .window_properties(&names("App", "chrome-xyz-Default", ""))
+            .groups
+            .is_empty());
+    }
+
+    #[test]
+    fn invalid_group_bindings_turn_the_whole_file_down_at_the_offending_line() {
+        let rules = r#"window-rules { window title="." { group "test"; }; }"#;
+        for invalid in [
+            r#"c "test""#,
+            r#"xy "test""#,
+            r#"é "test""#,
+            r#""2" "test""#,
+            r#"a "missing""#,
+            r#"b "  ""#,
+            r#"k "test" "extra""#,
+            "k 1",
+            "k",
+        ] {
+            let text = format!(
+                "{rules}\ngroup-shortcuts {{ C \"test\"; }}\ngroup-shortcuts {{\n {invalid}\n}}"
+            );
+            assert_eq!(lines(&text), [Some(4)], "{invalid}");
+        }
+        assert_eq!(
+            lines("window-rules {\n window title=\".\" {\n group \"\"\n }\n}"),
+            [Some(3)]
+        );
     }
 
     #[test]

@@ -140,7 +140,7 @@ and screen sharing.
 | Super+1 | Return to the desktop |
 | Super+2 through Super+9, Super+0 | Jump to a managed layout by position |
 | Super+Tab | Cycle through the desktop and layouts |
-| Super+S | Pick a window to bring into the current layout |
+| Super+letter | Focus or cycle through a configured window group |
 | Super+/ | Search all windows |
 | Alt+Tab | Switch windows |
 | Super+Arrow keys | Snap, maximize, or restore a window |
@@ -168,6 +168,43 @@ window-rules {
 custco reloads the file when you save it. If parsing or validation fails,
 the previous configuration stays active. See the [config schema](src/config/schema.rs)
 for the available settings.
+
+### Window groups
+
+Give windows a group in `window-rules` and bind a letter to that group in
+`group-shortcuts`. For example, if your personal Chrome uses a different
+app ID, this keeps it out of Super+C. Run `custco --list-windows` to see
+the app IDs in your session.
+
+```kdl
+window-rules {
+    window title=".*" app-id="^google-chrome$" {
+        group "work-chrome"
+    }
+    window title=".*" app-id="^kagami$" {
+        group "kagami"
+    }
+}
+
+group-shortcuts {
+    c "work-chrome"
+    k "kagami"
+}
+```
+
+Press Super+C to go straight to your last used work Chrome window, even
+if it's minimized or on another workspace. If a work Chrome window already
+has focus and there's another one, the switcher opens with the next one
+selected. Hold Super and tap C again to keep cycling. Shift reverses
+direction. Release Super to commit or press Escape to cancel. With no
+matching windows, the shortcut does nothing.
+
+Each letter A–Z can be bound once, regardless of case. Group names are
+case-sensitive. Repeat `group` to put a window in several groups. All
+matching rules contribute, and each window appears once in a group, with
+its dialogs counted together. The list stays in the same order until you
+finish switching, even if the rules change. A client that inhibits keyboard
+shortcuts keeps Super+letter for itself.
 
 ## Hacking on custco
 

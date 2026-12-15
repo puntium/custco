@@ -43,12 +43,27 @@ pub(super) struct Parsed {
     pub(super) xkb_line: Option<usize>,
     /// Each acceleration curve, with its line.
     pub(super) curves: Vec<(usize, Movement, Curve)>,
+    /// Bindings can come before the rules that name their groups.
+    pub(super) group_shortcut_lines: Vec<(usize, char)>,
 }
 
-/// Checks what parsing alone can't, which is whether the settings work once they're handed to
-/// the libraries that use them.
+/// Checks references across the file and settings that depend on other libraries.
 pub(super) fn validate(parsed: &Parsed) -> Vec<Problem> {
     let mut problems = Vec::new();
+    for &(line, letter) in &parsed.group_shortcut_lines {
+        let name = &parsed.config.group_shortcuts[&letter];
+        if !parsed
+            .config
+            .window_rules
+            .iter()
+            .any(|rule| rule.groups.contains(name))
+        {
+            problems.push(Problem::at(
+                line,
+                format!("no window rule defines group {name:?}"),
+            ));
+        }
+    }
     let xkb = &parsed.config.keyboard.xkb;
     if *xkb != Xkb::default() && !xkb.compiles() {
         let message = format!(

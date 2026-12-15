@@ -59,8 +59,6 @@ pub struct Layout<W, S> {
     /// The other windows that live here, in the order they joined: the terminals opened here,
     /// the tabs pulled out of windows here and the windows that asked to join.
     subs: Vec<W>,
-    /// The windows summoned here from the layouts they live in.
-    guests: Vec<W>,
     /// The windows on screen from bottom to top, as they were when this was last up.
     stack: Vec<W>,
     /// The screen it was made on, which is where its windows go while that screen is there.
@@ -68,10 +66,6 @@ pub struct Layout<W, S> {
 }
 
 impl<W: PartialEq, S> Layout<W, S> {
-    pub fn id(&self) -> LayoutId {
-        self.id
-    }
-
     pub fn kind(&self) -> Kind {
         self.kind
     }
@@ -89,19 +83,10 @@ impl<W: PartialEq, S> Layout<W, S> {
         self.primary == *window || self.subs.contains(window)
     }
 
-    pub fn shows(&self, window: &W) -> bool {
-        self.lives_here(window) || self.guests.contains(window)
-    }
-
-    /// Its windows as they're arranged, given which of them are terminals. A sub window that
-    /// isn't a terminal is as much of a window as the primary one, and gets a column of its
-    /// own as that does, and as a guest does, rather than a place in the terminals' stack.
+    /// Each non-terminal gets its own column alongside the primary window.
     pub fn columns(&self, is_terminal: impl Fn(&W) -> bool) -> Columns<'_, W> {
         let (subs, beside): (Vec<&W>, Vec<&W>) = self.subs.iter().partition(|sub| is_terminal(sub));
-        let mains = std::iter::once(&self.primary)
-            .chain(beside)
-            .chain(&self.guests)
-            .collect();
+        let mains = std::iter::once(&self.primary).chain(beside).collect();
         Columns { mains, subs }
     }
 }
@@ -112,33 +97,6 @@ pub struct Columns<'a, W> {
     pub mains: Vec<&'a W>,
     /// The terminals that share what's left, stacked.
     pub subs: Vec<&'a W>,
-}
-
-/// A layout that shows a window, as the window finder (`crate::ui::finder`) shows it.
-pub struct Place<W> {
-    pub layout: LayoutId,
-    /// The layout's number, counting from 1.
-    pub number: usize,
-    /// The layout's primary window, when the window is a guest there rather than living there.
-    pub host: Option<W>,
-}
-
-/// Sorts `layouts` into the most recently up first: the one that's up, then the rest as
-/// `recent` has them, and last any that have never been up, in the order they came.
-fn most_recently_up_first<T>(
-    layouts: &mut [T],
-    id: impl Fn(&T) -> LayoutId,
-    current: Workspace,
-    recent: &[Workspace],
-) {
-    layouts.sort_by_key(|layout| {
-        let workspace = Workspace::Layout(id(layout));
-        if workspace == current {
-            return 0;
-        }
-        let rank = recent.iter().position(|other| *other == workspace);
-        rank.map_or(usize::MAX, |rank| rank + 1)
-    });
 }
 
 /// The number of the layout `index` along the order, counting from 1. The desktop is the
@@ -563,7 +521,6 @@ impl<W: Clone + PartialEq, S> Model<W, S> {
             kind,
             primary: window.clone(),
             subs: Vec::new(),
-            guests: Vec::new(),
             stack: Vec::new(),
             screen,
         });
@@ -672,7 +629,7 @@ impl<W: Clone + PartialEq, S> Model<W, S> {
                 Role::Everywhere => return true,
                 Role::Tiled => {
                     let current = self.current_layout();
-                    return current.is_some_and(|layout| layout.shows(&window));
+                    return current.is_some_and(|layout| layout.lives_here(&window));
                 }
                 Role::Desktop => {
                     let shown = !self.is_minimized(&window) || looked_at(&window);
@@ -701,20 +658,6 @@ impl<W: Clone + PartialEq, S> Model<W, S> {
         root
     }
 
-    /// The layout to look for `window` in: the one that's up if it shows there, as a guest
-    /// even, since that's where the user has it in front of them, and otherwise the one it
-    /// lives in. A dialog goes by the window it belongs to.
-    pub fn layout_showing(
-        &self,
-        window: &W,
-        parent_of: impl Fn(&W) -> Option<W>,
-    ) -> Option<LayoutId> {
-        let root = self.root_of(window, parent_of);
-        let up = self.current_layout();
-        let up = up.filter(|layout| layout.shows(&root));
-        up.map(|layout| layout.id).or_else(|| self.home_of(&root))
-    }
-
     /// Where `window` lives: on the desktop or in a layout. A dialog goes by the window it
     /// belongs to. A window that's shown whatever is up lives nowhere.
     pub fn home_of_window(
@@ -741,37 +684,14 @@ impl<W: Clone + PartialEq, S> Model<W, S> {
         Some(number_of_layout(index))
     }
 
-    /// The layouts that show `window`, the most recently up first.
-    pub fn places_of(&self, window: &W) -> Vec<Place<W>> {
-        let layouts = self.order.iter().enumerate();
-        let mut places: Vec<Place<W>> = layouts
-            .filter(|(_, layout)| layout.shows(window))
-            .map(|(index, layout)| Place {
-                layout: layout.id,
-                number: number_of_layout(index),
-                host: (!layout.lives_here(window)).then(|| layout.primary.clone()),
-            })
-            .collect();
-        most_recently_up_first(
-            &mut places,
-            |place| place.layout,
-            self.current,
-            &self.recent,
-        );
-        places
-    }
-
-    /// Takes `window` out of the desktop and every layout. A layout it was the primary window
-    /// of gets the first of its sub windows as its primary instead, and with none, goes, and
-    /// its guests go on living where they did. If that was the layout that's up, this returns
-    /// what's to come up in its place, which is what was up before it.
+    /// When a primary window goes, promote its first sub window or remove the empty
+    /// layout. If that layout was up, return the workspace to bring back.
     pub fn evict(&mut self, window: &W) -> Option<Workspace> {
         self.desktop.retain(|other| other != window);
         self.desktop_stack.retain(|other| other != window);
         let mut gone = Vec::new();
         for layout in &mut self.order {
             layout.subs.retain(|other| other != window);
-            layout.guests.retain(|other| other != window);
             layout.stack.retain(|other| other != window);
             if layout.primary == *window {
                 if layout.subs.is_empty() {
@@ -796,40 +716,6 @@ impl<W: Clone + PartialEq, S> Model<W, S> {
     pub fn forget(&mut self, window: &W) -> Option<Workspace> {
         self.windows.retain(|known| known.window != *window);
         self.evict(window)
-    }
-
-    /// Whether `window` could be summoned into the layout that's up: both are managed, and
-    /// this layout doesn't show the window already. A view keeps to its one window, and so
-    /// does that window to its view.
-    pub fn can_summon(&self, window: &W) -> bool {
-        let managed = |layout: &&Layout<W, S>| layout.kind == Kind::Managed;
-        let home = self.home_of(window).and_then(|id| self.layout(id));
-        let current = self.current_layout().filter(managed);
-        self.role(window) == Role::Tiled
-            && home.filter(managed).is_some()
-            && current.is_some_and(|layout| !layout.shows(window))
-    }
-
-    /// Has the layout that's up show `window` as well, as a guest, beside what it has. The
-    /// window goes on living in its own layout. Call only when `can_summon` says it can be.
-    pub fn summon(&mut self, window: &W) {
-        let current = self.current.layout();
-        if let Some(layout) = current.and_then(|id| self.layout_mut(id)) {
-            layout.guests.push(window.clone());
-        }
-    }
-
-    /// Sends `window` back from the layout that's up, if it's only a guest there. Returns
-    /// whether it was. A window in the layout it lives in stays, and closing or minimizing it
-    /// there is meant for the window itself.
-    pub fn dismiss(&mut self, window: &W) -> bool {
-        let current = self.current.layout();
-        let current = current.and_then(|id| self.layout_mut(id));
-        let Some(layout) = current.filter(|layout| layout.guests.contains(window)) else {
-            return false;
-        };
-        layout.guests.retain(|other| other != window);
-        true
     }
 
     /// Puts `window` at `index` along the task bar, which moves along the ones it passes.
@@ -1078,24 +964,6 @@ mod tests {
         assert_eq!(rules.numbered(3), None);
         assert_eq!(rules.home_number(&3), Some(3));
         assert_eq!(rules.home_number(&1), Some(2));
-    }
-
-    #[test]
-    fn a_windows_layouts_go_by_when_each_was_last_up() {
-        use Workspace::Layout;
-        // In the order they're numbered. 7 is up, and 3 has never been.
-        let recent = [Layout(9), Desktop, Layout(7), Layout(5)];
-        let mut layouts = [3, 5, 7, 9];
-        most_recently_up_first(&mut layouts, |id| *id, Layout(7), &recent);
-        assert_eq!(layouts, [7, 9, 5, 3]);
-        // Mid Win+Tab, what's up isn't the first of the recent ones yet.
-        let mut layouts = [3, 5, 7, 9];
-        most_recently_up_first(&mut layouts, |id| *id, Layout(5), &recent);
-        assert_eq!(layouts, [5, 9, 7, 3]);
-        // With the desktop up, they go by the recent ones alone.
-        let mut layouts = [3, 5, 7, 9];
-        most_recently_up_first(&mut layouts, |id| *id, Desktop, &recent);
-        assert_eq!(layouts, [9, 7, 5, 3]);
     }
 
     #[test]
@@ -1567,126 +1435,12 @@ mod tests {
     #[test]
     fn a_view_keeps_to_its_one_window() {
         let mut rules = Rules::new();
-        let managed = open_layout(&mut rules, 1, terminal());
-        open(&mut rules, 2, terminal());
         let view = open_layout(&mut rules, 3, view());
-        // Nothing is summoned into a view, and with one up a terminal doesn't join it.
-        assert!(!rules.can_summon(&2));
         assert!(matches!(
             open(&mut rules, 4, terminal()),
             Some(Admission::OwnLayout(_, Kind::Managed))
         ));
-        // Nor is a view's window summoned anywhere else.
-        go_to(&mut rules, Workspace::Layout(managed));
-        assert!(!rules.can_summon(&3));
         assert_eq!(rules.layout(view).unwrap().subs, [] as [u32; 0]);
-    }
-
-    // Summoning a window into another layout, and sending it back.
-
-    #[test]
-    fn a_window_can_be_summoned_into_another_managed_layout() {
-        let mut rules = Rules::new();
-        let first = open_layout(&mut rules, 1, terminal());
-        open(&mut rules, 2, terminal());
-        go_to(&mut rules, Desktop);
-        open(&mut rules, 3, app());
-        // Nothing is summoned to the desktop.
-        assert!(!rules.can_summon(&1));
-        let second = open_layout(&mut rules, 4, terminal());
-        // Into the second layout: the first one's windows, primary or not. Not the window
-        // that lives here, nor one of the desktop's, nor one that was never heard of.
-        assert!(rules.can_summon(&1));
-        assert!(rules.can_summon(&2));
-        assert!(!rules.can_summon(&4));
-        assert!(!rules.can_summon(&3));
-        assert!(!rules.can_summon(&9));
-
-        rules.summon(&2);
-        let here = rules.layout(second).unwrap();
-        assert!(here.shows(&2));
-        assert!(!here.lives_here(&2));
-        assert!(on_screen(&rules, 2));
-        // It's here already, so it can't be summoned again.
-        assert!(!rules.can_summon(&2));
-        // It goes on living in its own layout, which is what its number is.
-        assert!(rules.layout(first).unwrap().lives_here(&2));
-        assert_eq!(rules.home_number(&2), Some(2));
-        assert_eq!(
-            rules.home_of_window(&2, no_parents),
-            Some(Workspace::Layout(first))
-        );
-    }
-
-    #[test]
-    fn a_summoned_window_is_found_where_its_in_front_of_the_user() {
-        let mut rules = Rules::new();
-        let first = open_layout(&mut rules, 1, terminal());
-        open(&mut rules, 2, terminal());
-        go_to(&mut rules, Desktop);
-        let second = open_layout(&mut rules, 3, terminal());
-        rules.summon(&2);
-        // With the layout it's a guest in up, that's where it's looked for.
-        assert_eq!(rules.layout_showing(&2, no_parents), Some(second));
-        // The finder lists both, the one that's up first, with whose guest it is there.
-        let places = rules.places_of(&2);
-        let listed: Vec<_> = places
-            .iter()
-            .map(|place| (place.layout, place.number, place.host))
-            .collect();
-        assert_eq!(listed, [(second, 3, Some(3)), (first, 2, None)]);
-        // From anywhere else, it's looked for where it lives.
-        go_to(&mut rules, Desktop);
-        assert_eq!(rules.layout_showing(&2, no_parents), Some(first));
-        // And the finder lists the one that was up last first.
-        go_to(&mut rules, Workspace::Layout(first));
-        go_to(&mut rules, Desktop);
-        let places = rules.places_of(&2);
-        let listed: Vec<_> = places.iter().map(|place| place.layout).collect();
-        assert_eq!(listed, [first, second]);
-        // A window on the desktop is in no layout.
-        open(&mut rules, 4, app());
-        assert!(rules.places_of(&4).is_empty());
-        assert_eq!(rules.layout_showing(&4, no_parents), None);
-    }
-
-    #[test]
-    fn closing_or_minimizing_a_guest_sends_it_back_and_leaves_it_open() {
-        let mut rules = Rules::new();
-        let first = open_layout(&mut rules, 1, terminal());
-        open(&mut rules, 2, terminal());
-        go_to(&mut rules, Desktop);
-        let second = open_layout(&mut rules, 3, terminal());
-        rules.summon(&2);
-        // As a guest in what's up, it's sent back, and that's all there is to do.
-        assert!(rules.dismiss(&2));
-        assert!(!rules.layout(second).unwrap().shows(&2));
-        assert!(rules.layout(first).unwrap().lives_here(&2));
-        assert!(!on_screen(&rules, 2));
-        assert_eq!(rules.role(&2), Role::Tiled);
-        // It can be summoned again.
-        assert!(rules.can_summon(&2));
-    }
-
-    #[test]
-    fn closing_or_minimizing_a_window_where_it_lives_is_meant_for_the_window() {
-        let mut rules = Rules::new();
-        let first = open_layout(&mut rules, 1, terminal());
-        open(&mut rules, 2, terminal());
-        // In the layout it lives in there's nothing to send back, primary or sub.
-        assert!(!rules.dismiss(&1));
-        assert!(!rules.dismiss(&2));
-        assert!(rules.layout(first).unwrap().lives_here(&2));
-        // Nor on the desktop.
-        go_to(&mut rules, Desktop);
-        open(&mut rules, 3, app());
-        assert!(!rules.dismiss(&3));
-        // A guest somewhere that isn't up isn't sent back from there either.
-        let second = open_layout(&mut rules, 4, terminal());
-        rules.summon(&2);
-        go_to(&mut rules, Workspace::Layout(first));
-        assert!(!rules.dismiss(&2));
-        assert!(rules.layout(second).unwrap().shows(&2));
     }
 
     // Windows closing.
@@ -1738,34 +1492,12 @@ mod tests {
     }
 
     #[test]
-    fn a_layout_left_with_only_guests_goes_and_they_go_on_living_where_they_did() {
+    fn closing_a_window_removes_it_from_its_layout_or_the_desktop() {
         let mut rules = Rules::new();
         let first = open_layout(&mut rules, 1, terminal());
         open(&mut rules, 2, terminal());
-        go_to(&mut rules, Desktop);
-        let second = open_layout(&mut rules, 3, terminal());
-        rules.summon(&2);
-        // Guests aren't promoted: the layout goes, and the desktop, which was up before
-        // it, comes back up.
-        assert_eq!(rules.forget(&3), Some(Desktop));
-        assert!(!rules.has(Workspace::Layout(second)));
-        assert!(rules.layout(first).unwrap().lives_here(&2));
-        assert_eq!(rules.places_of(&2).len(), 1);
-        assert_eq!(rules.role(&2), Role::Tiled);
-    }
-
-    #[test]
-    fn a_window_that_closes_is_gone_from_everywhere_it_was_shown() {
-        let mut rules = Rules::new();
-        let first = open_layout(&mut rules, 1, terminal());
-        open(&mut rules, 2, terminal());
-        go_to(&mut rules, Desktop);
-        let second = open_layout(&mut rules, 3, terminal());
-        rules.summon(&2);
-        // A sub window that's a guest elsewhere.
         assert_eq!(rules.forget(&2), None);
-        assert!(!rules.layout(first).unwrap().shows(&2));
-        assert!(!rules.layout(second).unwrap().shows(&2));
+        assert!(!rules.layout(first).unwrap().lives_here(&2));
         assert_eq!(rules.role(&2), Role::New);
         // One of the desktop's, minimized and on top there.
         go_to(&mut rules, Desktop);
@@ -1862,7 +1594,6 @@ mod tests {
         };
         open(&mut rules, 2, child);
         let parent_of = |window: &u32| (*window == 2).then_some(1);
-        assert_eq!(rules.layout_showing(&2, parent_of), Some(layout));
         assert_eq!(
             rules.home_of_window(&2, parent_of),
             Some(Workspace::Layout(layout))
@@ -1937,17 +1668,12 @@ mod tests {
         open(&mut rules, 2, terminal());
         go_to(&mut rules, Desktop);
         let second = open_layout(&mut rules, 3, terminal());
-        rules.summon(&2);
-        // On top in the layout it's a guest in, and not in the one it lives in.
-        assert!(rules.toggle_on_top(&2));
-        assert!(rules.is_on_top_in(&2, Workspace::Layout(second)));
-        assert!(!rules.is_on_top_in(&2, Workspace::Layout(first)));
-        assert!(!rules.is_on_top_in(&2, Desktop));
-        // In the other it's made so separately, and each is undone separately.
         go_to(&mut rules, Workspace::Layout(first));
         assert!(rules.toggle_on_top(&2));
+        assert!(rules.is_on_top_in(&2, Workspace::Layout(first)));
+        assert!(!rules.is_on_top_in(&2, Workspace::Layout(second)));
+        assert!(!rules.is_on_top_in(&2, Desktop));
         assert!(!rules.toggle_on_top(&2));
-        assert!(rules.is_on_top_in(&2, Workspace::Layout(second)));
         // One of the desktop's is on top on the desktop.
         go_to(&mut rules, Desktop);
         open(&mut rules, 4, app());
@@ -2110,19 +1836,13 @@ mod tests {
     #[test]
     fn terminals_share_a_stack_and_every_other_window_gets_a_column() {
         let mut rules = Rules::new();
-        let first = open_layout(&mut rules, 1, terminal());
-        go_to(&mut rules, Desktop);
         let layout = open_layout(&mut rules, 2, terminal());
         open(&mut rules, 3, terminal());
         open(&mut rules, 4, asking(Joining::Wherever));
         open(&mut rules, 5, terminal());
-        rules.summon(&1);
-        assert_ne!(first, layout);
-        // 4 isn't a terminal. The primary window has a column whatever it is, and so has a
-        // guest.
         let is_terminal = |window: &u32| *window != 4;
         let columns = rules.layout(layout).unwrap().columns(is_terminal);
-        assert_eq!(columns.mains, [&2, &4, &1]);
+        assert_eq!(columns.mains, [&2, &4]);
         assert_eq!(columns.subs, [&3, &5]);
     }
 }

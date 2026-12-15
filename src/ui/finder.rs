@@ -3,9 +3,7 @@
 //!
 //! The screen it's called up on dims, and a grid of cards comes up over it, one for every
 //! window there is, the desktop's and the layouts', the most recently used first. A card is
-//! a small picture of its window, with the window's icon, app and title under it. A window
-//! that's in more than one layout, because it was summoned into another, has a card for each,
-//! and the card for whichever of those layouts was up most recently comes first.
+//! a small picture of its window, with the window's icon, app and title under it.
 //!
 //! Typing narrows the grid down. Every word typed has to be somewhere in a window's app or
 //! title, in any case. The cards that don't match fade away and the ones left close up round
@@ -51,7 +49,6 @@ use crate::{
     ui::titlebar,
     wm::geometry::{border_rects, grown},
     wm::identity,
-    wm::layouts::LayoutId,
 };
 
 // Sizes are in logical pixels.
@@ -136,13 +133,11 @@ fn matches(haystack: &str, query: &str) -> bool {
     query.split_whitespace().all(|word| haystack.contains(word))
 }
 
-/// A card: a window, and the layout to show it in.
+/// One card per window.
 struct Entry {
     /// Which card this is, for the painter to keep its picture by.
     id: usize,
     window: Window,
-    /// A window that no layout places, like one of the desktop's or a dialog, has none.
-    layout: Option<LayoutId>,
     /// What the card says: the app, after the number of the layout the card is for if it's
     /// for one, and the window's title.
     name: String,
@@ -338,71 +333,50 @@ impl State {
     /// Brings the finder up on the screen the pointer is on, unless something else that
     /// takes the keyboard is up or there are no windows.
     fn open_window_finder(&mut self) {
-        if self.is_finding() || self.picker_is_open() || self.is_cycling_layouts() {
+        if self.is_finding() || self.is_cycling_layouts() {
             return;
         }
         let pointer = self.pointer_location();
         let Some(output) = self.output_at(pointer).cloned() else {
             return;
         };
-        let mut windows = self.findable_windows();
-        switcher::most_recent_first(&mut windows, |(window, _)| switcher::last_focused(window));
-
+        let mut windows: Vec<_> = self.known_windows().cloned().collect();
+        switcher::most_recent_first(&mut windows, switcher::last_focused);
         let mut entries = Vec::new();
-        for (window, places) in windows {
-            let places: Vec<Option<_>> = if places.is_empty() {
-                vec![None]
-            } else {
-                places.into_iter().map(Some).collect()
+        for window in windows {
+            let (title, app_id) = identity::toplevel_names(&window);
+            let process = identity::process_name_of(&window);
+            let properties = self.window_properties_of(&window);
+            let app = match &properties.layout_name {
+                Some(name) => name.clone(),
+                None if process.is_empty() => app_id.clone().unwrap_or_default(),
+                None => process.clone(),
             };
-            for place in places {
-                let (title, app_id) = identity::toplevel_names(&window);
-                let process = identity::process_name_of(&window);
-                let properties = self.window_properties_of(&window);
-                let app = match &properties.layout_name {
-                    Some(name) => name.clone(),
-                    None if process.is_empty() => app_id.clone().unwrap_or_default(),
-                    None => process.clone(),
-                };
-                let number = place.as_ref().map(|place| place.number);
-                let name = match number {
-                    Some(number) => format!("{number}  {app}"),
-                    None => app.clone(),
-                };
-                let mut title = properties.title_in_layout_list(&title);
-                // Where it's a guest in the layout, whose layout that is.
-                if let Some(host) = place.as_ref().and_then(|place| place.host.as_ref()) {
-                    let host_process = identity::process_name_of(host);
-                    let (host_title, host_app_id) = identity::toplevel_names(host);
-                    let host = [host_process, host_app_id.unwrap_or_default(), host_title]
-                        .into_iter()
-                        .find(|name| !name.is_empty());
-                    title.push_str(&match host {
-                        Some(host) => format!("  (beside {host})"),
-                        None => "  (summoned)".to_owned(),
-                    });
-                }
-                let haystack = [
-                    &app,
-                    &process,
-                    app_id.as_deref().unwrap_or_default(),
-                    &title,
-                ]
-                .join(" ")
-                .to_lowercase();
-                entries.push(Entry {
-                    id: entries.len(),
-                    window: window.clone(),
-                    layout: place.map(|place| place.layout),
-                    name,
-                    title,
-                    icon: properties.icon,
-                    haystack,
-                    matches: true,
-                    at: None,
-                    shown: 0.0,
-                });
-            }
+            let number = self.home_number(&window).filter(|&number| number != 1);
+            let name = match number {
+                Some(number) => format!("{number}  {app}"),
+                None => app.clone(),
+            };
+            let title = properties.title_in_layout_list(&title);
+            let haystack = [
+                &app,
+                &process,
+                app_id.as_deref().unwrap_or_default(),
+                &title,
+            ]
+            .join(" ")
+            .to_lowercase();
+            entries.push(Entry {
+                id: entries.len(),
+                window,
+                name,
+                title,
+                icon: properties.icon,
+                haystack,
+                matches: true,
+                at: None,
+                shown: 0.0,
+            });
         }
         if entries.is_empty() {
             return;
@@ -485,9 +459,9 @@ impl State {
         let Some(chosen) = matched.nth(finder.cursor) else {
             return;
         };
-        let (window, layout) = (chosen.window.clone(), chosen.layout);
+        let window = chosen.window.clone();
         self.overlays.finder = None;
-        self.show_window_in(&window, layout);
+        self.reveal_window(&window);
         // The finder has gone from over the pointer, and the windows under it have changed.
         self.refresh_pointer_focus();
         self.queue_redraw();

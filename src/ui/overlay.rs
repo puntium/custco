@@ -14,8 +14,7 @@
 //! [`Overlays`] and what paints it in [`OverlayPainters`].
 //!
 //! The task bar isn't one of these: it's there for as long as the desktop is up, and takes
-//! nothing from the keyboard. Nor is the list of windows to summon, which is another
-//! program's window.
+//! nothing from the keyboard.
 
 use std::time::Instant;
 
@@ -65,7 +64,7 @@ pub struct Overlays {
     pub screenshot: Option<Screenshot>,
     /// The window finder, while Win+/ has it up.
     pub finder: Option<Finder>,
-    /// The window switcher, while Alt+Tab has it up.
+    /// The window switcher, while Alt+Tab or a group shortcut has it up.
     pub switcher: Option<Switcher>,
 }
 
@@ -251,12 +250,11 @@ impl Overlay {
     /// stuck down.
     pub fn modifiers_changed(self, state: &mut State, modifiers: &ModifiersState) {
         match self {
-            Overlay::Switcher if state.is_switching() && !modifiers.alt => state.finish_switch(),
+            Overlay::Switcher => state.switch_modifier_changed(modifiers),
             Overlay::LayoutSwitcher if state.is_cycling_layouts() && !modifiers.logo => {
                 state.finish_layout_cycle()
             }
-            Overlay::Screenshot | Overlay::Finder | Overlay::Switcher | Overlay::LayoutSwitcher => {
-            }
+            Overlay::Screenshot | Overlay::Finder | Overlay::LayoutSwitcher => {}
         }
     }
 

@@ -19,9 +19,7 @@
 //! up, as a sub window of it, and gets a layout of its own when it's asked for one with
 //! Win+Shift+Enter or there's no managed layout up for it to join. A window that asked to
 //! join goes in the layout of the window its app named, or with none named, the one a
-//! terminal would, and with no layout to join it goes on the desktop. A window can also be
-//! summoned into other managed layouts, as a guest, to have it side by side with what's
-//! there, and it goes on living in its own.
+//! terminal would, and with no layout to join it goes on the desktop.
 //!
 //! Where a layout's windows go isn't the user's to say: `crate::wm::arrange` works it out from
 //! the sizes the windows would like, whenever the layout comes up and whenever what it shows
@@ -34,7 +32,7 @@
 //! where they open.
 //!
 //! When a layout's primary window closes, the first of its sub windows becomes the primary
-//! one. With none, the layout goes, and its guests go on living where they did.
+//! one. With none, the layout goes.
 //!
 //! The desktop is numbered 1, and the layouts follow in the order they were made.
 //!
@@ -84,9 +82,6 @@ use crate::{
 
 /// A layout of custco's windows, on one of its screens.
 type Layout = model::Layout<Window, Output>;
-
-/// A layout that shows a window, as the window finder (`crate::ui::finder`) shows it.
-pub type Place = model::Place<Window>;
 
 /// How long a window takes to fade in as its layout comes up, or out as it goes.
 const FADE: Duration = Duration::from_millis(180);
@@ -339,7 +334,7 @@ impl State {
     /// Brings up the layout that was just made for `window` to be the primary window of.
     fn bring_up_new_layout(&mut self, window: &Window, id: LayoutId, kind: Kind) {
         shown(window).view.set(kind == Kind::View);
-        self.show_workspace(Workspace::Layout(id), true);
+        self.show_workspace(Workspace::Layout(id), true, None);
         self.layouts.model.touch(Workspace::Layout(id));
     }
 
@@ -401,13 +396,11 @@ impl State {
     /// and the least it should be is what a rule's `minimum-width` and `minimum-height` give.
     fn wanted(&self, window: &Window) -> Wanted {
         let properties = self.window_properties_of(window);
-        let size = properties
-            .preferred_size
-            .unwrap_or(if properties.managed {
-                TERMINAL_SIZE
-            } else {
-                APP_SIZE
-            });
+        let size = properties.preferred_size.unwrap_or(if properties.managed {
+            TERMINAL_SIZE
+        } else {
+            APP_SIZE
+        });
         let least = (
             properties.minimum_width.unwrap_or(0),
             properties.minimum_height.unwrap_or(0),
@@ -435,17 +428,9 @@ impl State {
 
     /// The window that `window` goes with: itself, or for a dialog, the window at the top of
     /// its line of parents.
-    fn root_of(&self, window: &Window) -> Window {
+    pub(crate) fn root_of(&self, window: &Window) -> Window {
         let model = &self.layouts.model;
         model.root_of(window, |window| self.parent_of(window))
-    }
-
-    /// The layout to look for `window` in: the one that's up if it shows there, as a guest
-    /// even, since that's where the user has it in front of them, and otherwise the one it
-    /// lives in. A dialog goes by the window it belongs to.
-    pub fn layout_showing(&self, window: &Window) -> Option<LayoutId> {
-        let model = &self.layouts.model;
-        model.layout_showing(window, |window| self.parent_of(window))
     }
 
     /// Where the windows the current layout puts in place go, each with its frame, in the
@@ -618,9 +603,9 @@ impl State {
         self.queue_redraw();
     }
 
-    /// Takes whatever is up down and brings `target` up. Returns whether it did, which it
-    /// doesn't in the middle of a drag unless it's made to with `force`.
-    fn show_workspace(&mut self, target: Workspace, force: bool) -> bool {
+    /// Brings up `target` and focuses the requested window or, by default, the top one.
+    /// Focusing the top one on the way to another would put it into the Alt+Tab history.
+    fn show_workspace(&mut self, target: Workspace, force: bool, focus: Option<&Window>) -> bool {
         if !self.bring_up(target, force) {
             return false;
         }
@@ -629,7 +614,11 @@ impl State {
             self.drop_switch();
             self.sync_minimized();
         }
-        self.focus_topmost_window(SERIAL_COUNTER.next_serial());
+        let serial = SERIAL_COUNTER.next_serial();
+        match focus.filter(|window| self.is_on_screen(window)) {
+            Some(window) => self.focus_window(window, serial),
+            None => self.focus_topmost_window(serial),
+        }
         self.refresh_pointer_focus();
         true
     }
@@ -712,22 +701,14 @@ impl State {
         model.touch(model.current());
     }
 
-    /// Brings `workspace` up, as what's in use from now on.
-    fn go_to(&mut self, workspace: Workspace) {
-        if !self.layouts.model.has(workspace) {
-            return;
-        }
-        self.layouts.model.end_cycle();
-        if self.show_workspace(workspace, false) {
-            self.layouts.model.touch(workspace);
-        }
-    }
-
     /// Super+1 and so on: brings up whatever has that number, counting from 0, if anything
     /// has. The desktop is the first, and the layouts follow in the order they were made.
     pub fn go_to_numbered(&mut self, index: usize) {
         if let Some(workspace) = self.layouts.model.numbered(index) {
-            self.go_to(workspace);
+            self.layouts.model.end_cycle();
+            if self.show_workspace(workspace, false, None) {
+                self.settle_on_workspace();
+            }
         }
     }
 
@@ -753,7 +734,7 @@ impl State {
         }
         let slid = self.layouts.slide.position(cycle.index(), now);
         let (index, target) = cycle.next(backwards);
-        if self.show_workspace(target, false) {
+        if self.show_workspace(target, false, None) {
             self.layouts.model.cycle_to(index);
             self.layouts.slide = Slide {
                 from: slid,
@@ -787,7 +768,7 @@ impl State {
             return;
         };
         if self.layouts.model.has(cycle.origin()) {
-            self.show_workspace(cycle.origin(), false);
+            self.show_workspace(cycle.origin(), false, None);
         }
         self.settle_on_workspace();
         self.refresh_pointer_focus();
@@ -802,7 +783,7 @@ impl State {
         let Some(target) = cycle.and_then(|cycle| cycle.order().get(card?).copied()) else {
             return;
         };
-        self.show_workspace(target, false);
+        self.show_workspace(target, false, None);
         self.finish_layout_cycle();
     }
 
@@ -899,7 +880,7 @@ impl State {
         shown(window).view.set(false);
         match next {
             Some(next) => {
-                self.show_workspace(next, true);
+                self.show_workspace(next, true, None);
                 self.layouts.model.touch(next);
             }
             None => self.sync_screen(None),
@@ -985,14 +966,17 @@ impl State {
         // Whether or not the window switcher had it on screen to look at.
         self.layouts.model.unminimize(&root);
         if !self.is_on_screen(window) {
-            match self.home_of_window(&root) {
-                Some(Workspace::Desktop) => {
-                    self.go_to(Workspace::Desktop);
-                    // For when the desktop was up already.
-                    self.sync_minimized();
-                }
-                Some(home) => self.go_to(home),
-                None => {}
+            let Some(home) = self.home_of_window(&root) else {
+                return;
+            };
+            self.layouts.model.end_cycle();
+            if self.show_workspace(home, false, Some(window)) {
+                self.settle_on_workspace();
+                return;
+            }
+            // A minimized window on a desktop that was already up.
+            if home == Workspace::Desktop {
+                self.sync_minimized();
             }
         }
         if self.is_on_screen(window) {
@@ -1000,32 +984,12 @@ impl State {
         }
     }
 
-    /// Minimizes `window`, if it's one of the desktop's: it goes off the screen, with its
-    /// dialogs, and stays on the task bar, which brings it back. Returns whether it did.
-    pub fn minimize(&mut self, window: &Window) -> bool {
-        if !self.layouts.model.minimize(window) {
-            return false;
+    /// A desktop window goes off screen with its dialogs and stays on the task bar.
+    pub fn minimize(&mut self, window: &Window) {
+        if self.layouts.model.minimize(window) {
+            self.sync_minimized();
+            self.focus_topmost_window(SERIAL_COUNTER.next_serial());
         }
-        self.sync_minimized();
-        self.focus_topmost_window(SERIAL_COUNTER.next_serial());
-        true
-    }
-
-    /// What minimizing a window does: one of the desktop's is minimized, and one that's a
-    /// guest in the layout that's up goes back to its own. A window in the layout it lives in
-    /// stays.
-    pub fn minimize_or_dismiss(&mut self, window: &Window) {
-        if !self.minimize(window) {
-            self.dismiss(window);
-        }
-    }
-
-    /// Every window there is to go to, in the order they opened, each with the layouts that
-    /// show it, the most recently up first. A window that no layout places has none.
-    pub fn findable_windows(&self) -> Vec<(Window, Vec<Place>)> {
-        self.known_windows()
-            .map(|window| (window.clone(), self.layouts.model.places_of(window)))
-            .collect()
     }
 
     /// Every window that has got as far as being shown somewhere, in the order they opened,
@@ -1035,62 +999,7 @@ impl State {
         windows.filter(|window| window.alive())
     }
 
-    /// Brings `window` to the front in `layout`, bringing that layout up if it isn't. When
-    /// the layout no longer shows it, or none is named, it's brought to the front wherever
-    /// it is.
-    pub fn show_window_in(&mut self, window: &Window, layout: Option<LayoutId>) {
-        let layout = layout.and_then(|id| self.layouts.model.layout(id));
-        match layout.filter(|layout| layout.shows(window)).map(Layout::id) {
-            Some(id) => {
-                self.go_to(Workspace::Layout(id));
-                if self.is_on_screen(window) {
-                    self.focus_window(window, SERIAL_COUNTER.next_serial());
-                }
-            }
-            None => self.reveal_window(window),
-        }
-    }
-
-    /// Whether `window` could be summoned into the layout that's up: both are managed, and
-    /// this layout doesn't show the window already. A view keeps to its one window, and so
-    /// does that window to its view.
-    pub fn can_summon(&self, window: &Window) -> bool {
-        window.alive() && self.layouts.model.can_summon(window)
-    }
-
-    /// Has the layout that's up show `window` as well, beside what it has, and focuses it. It
-    /// goes on living in its own layout. When it can't be summoned here, it's brought to the
-    /// front where it lives instead.
-    pub fn summon(&mut self, window: &Window) {
-        if !self.can_summon(window) {
-            self.reveal_window(window);
-            return;
-        }
-        self.layouts.model.summon(window);
-        self.sync_screen(None);
-        self.focus_window(window, SERIAL_COUNTER.next_serial());
-    }
-
-    /// Sends `window` back from the layout that's up, if it's only a guest there. Returns
-    /// whether it was. A window in the layout it lives in stays.
-    pub fn dismiss(&mut self, window: &Window) -> bool {
-        if !self.layouts.model.dismiss(window) {
-            return false;
-        }
-        let was_focused = is_activated(window);
-        self.sync_screen(None);
-        if was_focused {
-            self.focus_topmost_window(SERIAL_COUNTER.next_serial());
-        }
-        true
-    }
-
-    /// What the X in custco's title bars does: a window that's a guest in the layout that's
-    /// up goes back to its own, and any other is asked to close.
-    pub fn close_or_dismiss(&mut self, window: &Window) {
-        if self.dismiss(window) {
-            return;
-        }
+    pub fn close_window(&mut self, window: &Window) {
         if let Some(toplevel) = window.toplevel() {
             toplevel.send_close();
         }
