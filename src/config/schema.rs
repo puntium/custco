@@ -43,6 +43,8 @@ pub struct Config {
     /// from the edges of the screen and from each other, and that moved windows keep from the
     /// sides and bottom.
     pub window_margin: i32,
+    /// When screens run at a variable refresh rate, from `vrr "on-demand"`.
+    pub vrr: Vrr,
     pub layout_bar: LayoutBar,
     pub cursor: CursorConfig,
     pub keyboard: Keyboard,
@@ -78,6 +80,7 @@ impl Default for Config {
             volume_command: None,
             screenshot_dir: "~/Screenshots".to_owned(),
             window_margin: 10,
+            vrr: Vrr::default(),
             layout_bar: LayoutBar::default(),
             cursor: CursorConfig::default(),
             keyboard: Keyboard::default(),
@@ -178,6 +181,52 @@ impl Config {
             }
         }
         properties
+    }
+}
+
+/// When screens that can run at a variable refresh rate (VRR, or adaptive sync) do, from
+/// `vrr "off"`, `vrr "on"` or `vrr "on-demand"`. With VRR on, a screen shows each frame when
+/// it's ready rather than at its next fixed refresh, and refreshes as slowly as it can while
+/// nothing changes. It only does anything with custco as the root compositor.
+///
+/// It's off unless the file says otherwise, because having it on can cost power: on some
+/// laptop panels it rules out the panel refreshing itself while the picture stands still.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Vrr {
+    /// Every screen refreshes at a fixed rate.
+    #[default]
+    Off,
+    /// Every screen that can do VRR does.
+    On,
+    /// A screen that can do VRR does only while a fullscreen window or a full screen view is
+    /// on it, and refreshes at a fixed rate the rest of the time.
+    OnDemand,
+}
+
+impl Vrr {
+    /// The setting as the config file writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+            Self::OnDemand => "on-demand",
+        }
+    }
+
+    pub(super) fn parse(text: &str) -> Option<Self> {
+        [Self::Off, Self::On, Self::OnDemand]
+            .into_iter()
+            .find(|vrr| vrr.name() == text)
+    }
+
+    /// Whether a screen that can do VRR should, `occupied` being whether a fullscreen window
+    /// or a full screen view is on it.
+    pub fn wants(self, occupied: bool) -> bool {
+        match self {
+            Self::Off => false,
+            Self::On => true,
+            Self::OnDemand => occupied,
+        }
     }
 }
 

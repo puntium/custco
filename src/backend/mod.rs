@@ -51,7 +51,7 @@ use smithay::{
 pub use crate::ui::scene::elements as scene_elements;
 use crate::{
     capture,
-    config::{Config, CursorConfig},
+    config::{Config, CursorConfig, Vrr},
     state::State,
     ui::bar::BarPainter,
     ui::cursor::Cursor,
@@ -215,6 +215,22 @@ impl State {
         }
     }
 
+    /// Brings each screen's VRR into line with the config file. Nested, how the host's screens
+    /// refresh is up to the host, so all that's left is to say the setting does nothing.
+    pub fn apply_vrr_setting(&mut self) {
+        match &self.backend {
+            Backend::Session(_) => self.apply_vrr_to_screens(),
+            Backend::Nested(_) => {
+                if self.config.vrr != Vrr::Off {
+                    tracing::warn!(
+                        "the config file turns VRR on, which only works with custco as the \
+                         root compositor. Nested, the host decides how its screens refresh"
+                    );
+                }
+            }
+        }
+    }
+
     /// Orchestrates one frame for `output`: releases timed commits, runs pre-frame updates,
     /// builds the capture border, cursor and scene elements, delegates surface rendering and
     /// submission to the active backend, serves screen captures, sends frame callbacks,
@@ -288,7 +304,9 @@ impl State {
         let submitted = match rendered {
             Ok(Some(frame)) => {
                 // Surfaces whose changes didn't make it into a frame keep their feedback for
-                // the next.
+                // the next. A frame with nothing new in it isn't sent to the screen at all,
+                // which is also what lets a screen with VRR on refresh as slowly as it can
+                // while nothing changes.
                 let feedback = frame
                     .has_damage
                     .then(|| take_presentation_feedback(&self.space, output, &frame.states));
@@ -336,7 +354,15 @@ impl State {
         };
 
         let took = monotonic_now().saturating_sub(started);
-        self.after_frame(output);
+        // With VRR on, draws that find nothing new can come closer together than frames can,
+        // and clients are let draw their next frame only as often as frames can come.
+        let lets_clients_draw = match (&mut self.backend, target) {
+            (Backend::Session(udev), FrameTarget::Session { crtc, .. }) => {
+                udev.lets_clients_draw(crtc, started, matches!(submitted, Ok(true)))
+            }
+            _ => true,
+        };
+        self.after_frame(output, lets_clients_draw);
 
         let (queued, failed) = match submitted {
             Ok(queued) => (queued, false),
@@ -374,16 +400,17 @@ impl State {
         }
 
         // The commits this frame let through go into the next one, which has to be drawn even
-        // if this one had nothing new in it, as does one for a commit whose time is coming.
+        // if this one had nothing new in it, as does one for a commit whose time is coming,
+        // and one to let the clients draw that this one left waiting.
         let released = self.apply_released_commits();
-        let more = failed || released || self.held.due_soon(Some(output));
+        let more = failed || released || !lets_clients_draw || self.held.due_soon(Some(output));
         // With no frame on its way, nothing will come back to set up the next draw. Until
         // something asks for one, nothing needs drawing, unless something is moving by itself
         // or this draw went wrong and has to be tried again.
         if !queued && (more || self.animating(output)) {
             match (&mut self.backend, target) {
                 (Backend::Session(udev), FrameTarget::Session { crtc, .. }) => {
-                    udev.schedule_repaint(crtc);
+                    udev.schedule_repaint(crtc, udev::Wake::Tick);
                 }
                 (Backend::Nested(nested), FrameTarget::Nested) => {
                     nested.schedule_redraw();
@@ -448,20 +475,23 @@ impl State {
         self.drop_dead_drag_icon();
     }
 
-    /// Call after drawing `output`, to let the clients on it draw their next frame.
-    fn after_frame(&mut self, output: &Output) {
+    /// Call after drawing `output`, to let the clients on it draw their next frame, unless
+    /// `lets_clients_draw` says this draw leaves that to a later one, and to tidy up.
+    fn after_frame(&mut self, output: &Output, lets_clients_draw: bool) {
         for window in self.space.elements() {
             // A window that isn't on any output yet still has to draw its first frame.
             let outputs = self.space.outputs_for_element(window);
             if !outputs.is_empty() && !outputs.contains(output) {
                 continue;
             }
-            window.send_frame(
-                output,
-                self.start_time.elapsed(),
-                Some(Duration::ZERO),
-                |_, _| Some(output.clone()),
-            );
+            if lets_clients_draw {
+                window.send_frame(
+                    output,
+                    self.start_time.elapsed(),
+                    Some(Duration::ZERO),
+                    |_, _| Some(output.clone()),
+                );
+            }
             // A window on two screens draws for the sharper one.
             let scale = outputs
                 .iter()
@@ -473,15 +503,17 @@ impl State {
         let scale = output.current_scale().fractional_scale();
         for layer in layer_map_for_output(output).layers() {
             layer.with_surfaces(|surface, states| send_scale(surface, states, scale));
-            layer.send_frame(
-                output,
-                self.start_time.elapsed(),
-                Some(Duration::ZERO),
-                |_, _| Some(output.clone()),
-            );
+            if lets_clients_draw {
+                layer.send_frame(
+                    output,
+                    self.start_time.elapsed(),
+                    Some(Duration::ZERO),
+                    |_, _| Some(output.clone()),
+                );
+            }
         }
 
-        if let Some(icon) = self.drag_icon_surface() {
+        if let Some(icon) = self.drag_icon_surface().filter(|_| lets_clients_draw) {
             send_frames_surface_tree(
                 icon,
                 output,
@@ -491,13 +523,15 @@ impl State {
             );
         }
         if let CursorImageStatus::Surface(surface) = &self.cursor_status {
-            send_frames_surface_tree(
-                surface,
-                output,
-                self.start_time.elapsed(),
-                Some(Duration::ZERO),
-                |_, _| Some(output.clone()),
-            );
+            if lets_clients_draw {
+                send_frames_surface_tree(
+                    surface,
+                    output,
+                    self.start_time.elapsed(),
+                    Some(Duration::ZERO),
+                    |_, _| Some(output.clone()),
+                );
+            }
         }
 
         self.space.refresh();

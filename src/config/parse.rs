@@ -8,7 +8,7 @@ use regex::Regex;
 use super::{
     schema::{
         Accel, AppScrollFactor, Color, Config, CursorConfig, Curve, Device, DeviceId, LayoutBar,
-        Movement, Pattern, Profile, WindowRule, Xkb,
+        Movement, Pattern, Profile, Vrr, WindowRule, Xkb,
     },
     validate::{Parsed, Problem},
 };
@@ -64,6 +64,7 @@ pub(super) fn parse_document(text: &str) -> Result<(Parsed, Vec<Problem>), Vec<P
             }
             "screenshot-dir" => folder(node).map(|dir| parsed.config.screenshot_dir = dir),
             "window-margin" => margin(node).map(|margin| parsed.config.window_margin = margin),
+            "vrr" => vrr(node).map(|vrr| parsed.config.vrr = vrr),
             "layout-bar" => layout_bar(node, text, &mut parsed.config.layout_bar, problems),
             "cursor" => cursor(node, text, &mut parsed.config.cursor, problems),
             "input" => input(node, text, &mut parsed, problems),
@@ -74,6 +75,13 @@ pub(super) fn parse_document(text: &str) -> Result<(Parsed, Vec<Problem>), Vec<P
     );
 
     Ok((parsed, problems))
+}
+
+/// When screens run at a variable refresh rate, like `vrr "on-demand"`.
+fn vrr(node: &KdlNode) -> Result<Vrr, String> {
+    let written = string(node)?;
+    Vrr::parse(&written)
+        .ok_or_else(|| format!("`vrr` is \"off\", \"on\" or \"on-demand\", not {written:?}"))
 }
 
 /// The `input` block, whose `touchpad` and `mouse` blocks hold libinput settings as niri's do.
@@ -934,6 +942,76 @@ mod tests {
             lines("window-rules {\n window title=\".\" {\n group \"\"\n }\n}"),
             [Some(3)]
         );
+    }
+
+    #[test]
+    fn vrr_is_off_unless_the_file_turns_it_on() {
+        assert_eq!(Config::default().vrr, Vrr::Off);
+        assert_eq!(ok("terminal \"foot\"\n").vrr, Vrr::Off);
+        assert_eq!(ok(r#"vrr "off""#).vrr, Vrr::Off);
+        assert_eq!(ok(r#"vrr "on""#).vrr, Vrr::On);
+        assert_eq!(ok(r#"vrr "on-demand""#).vrr, Vrr::OnDemand);
+    }
+
+    #[test]
+    fn the_last_vrr_setting_in_the_file_is_the_one_that_counts() {
+        assert_eq!(ok("vrr \"on\"\nvrr \"on-demand\"\n").vrr, Vrr::OnDemand);
+        assert_eq!(ok("vrr \"on\"\nvrr \"off\"\n").vrr, Vrr::Off);
+    }
+
+    #[test]
+    fn a_vrr_setting_that_isnt_one_of_the_three_turns_the_file_down() {
+        for invalid in [
+            r#"vrr "always""#,
+            r#"vrr "On""#,
+            r#"vrr "on demand""#,
+            r#"vrr """#,
+            "vrr #true",
+            "vrr 1",
+            "vrr",
+            r#"vrr "on" "off""#,
+            r#"vrr "on" { }"#,
+            r#"vrr mode="on""#,
+        ] {
+            let text = format!("terminal \"foot\"\n{invalid}\n");
+            assert_eq!(lines(&text), [Some(2)], "{invalid}");
+        }
+    }
+
+    #[test]
+    fn the_problem_with_a_vrr_setting_says_what_it_can_be() {
+        let problems = parse(r#"vrr "always""#).unwrap_err();
+        assert_eq!(
+            problems[0].to_string(),
+            r#"line 1: `vrr` is "off", "on" or "on-demand", not "always""#
+        );
+    }
+
+    #[test]
+    fn a_reload_picks_up_each_change_to_vrr() {
+        // A reload applies the file as it parses now, so these are what it goes between.
+        let before = ok("vrr \"on\"\n");
+        let after = ok("vrr \"on-demand\"\n");
+        assert_ne!(before.vrr, after.vrr);
+        // Taking the line out goes back to off, rather than keeping what was set.
+        assert_eq!(ok("").vrr, Vrr::Off);
+        // A file with a bad setting is turned down whole, which leaves what's running alone.
+        assert!(parse("vrr \"sometimes\"\n").is_err());
+        // Everything else in the file stays as it is, so nothing else gets reapplied.
+        let rest = |mut config: Config| {
+            config.vrr = Vrr::Off;
+            config
+        };
+        assert_eq!(rest(before), rest(after));
+    }
+
+    #[test]
+    fn each_vrr_setting_says_when_a_screen_should_have_it_on() {
+        for occupied in [false, true] {
+            assert!(!Vrr::Off.wants(occupied));
+            assert!(Vrr::On.wants(occupied));
+            assert_eq!(Vrr::OnDemand.wants(occupied), occupied);
+        }
     }
 
     #[test]

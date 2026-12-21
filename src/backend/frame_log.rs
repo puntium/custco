@@ -44,6 +44,11 @@ pub struct Pacing {
     pub spare: Duration,
     /// The longest recent draw.
     pub draw_peak: Duration,
+    /// Whether the screen runs at a variable refresh rate. With it on, the vblank a draw is
+    /// for is when its frame is expected on screen, which is as soon as it's ready after a
+    /// quiet spell, and a frame is late when it lands noticeably after that rather than a
+    /// refresh or more after it.
+    pub vrr: bool,
 }
 
 /// Something that happened to a frame.
@@ -216,9 +221,10 @@ impl Record {
 fn write_pacing(line: &mut String, pacing: Pacing) {
     let _ = write!(
         line,
-        ",\"spare_us\":{},\"draw_peak_us\":{}",
+        ",\"spare_us\":{},\"draw_peak_us\":{},\"vrr\":{}",
         pacing.spare.as_micros(),
         pacing.draw_peak.as_micros(),
+        pacing.vrr,
     );
 }
 
@@ -291,6 +297,7 @@ mod tests {
                 pacing: Pacing {
                     spare: us(1_500),
                     draw_peak: us(500),
+                    vrr: false,
                 },
             }),
         })
@@ -302,7 +309,7 @@ mod tests {
             a_draw().line(),
             "{\"event\":\"draw\",\"screen\":\"eDP-1\",\"started_us\":1000100,\"took_us\":480,\
              \"queued\":true,\"planned_us\":1000000,\"for_vblank_us\":1002000,\
-             \"spare_us\":1500,\"draw_peak_us\":500}\n"
+             \"spare_us\":1500,\"draw_peak_us\":500,\"vrr\":false}\n"
         );
     }
 
@@ -353,6 +360,7 @@ mod tests {
                 pacing: Some(Pacing {
                     spare: us(1_500),
                     draw_peak: us(400),
+                    vrr: true,
                 }),
             },
             Screen {
@@ -364,7 +372,8 @@ mod tests {
         assert_eq!(
             greeting(true, us(99), &screens),
             "{\"event\":\"watching\",\"backend\":\"session\",\"now_us\":99,\"screens\":[\
-             {\"screen\":\"eDP-1\",\"refresh_us\":8333,\"spare_us\":1500,\"draw_peak_us\":400},\
+             {\"screen\":\"eDP-1\",\"refresh_us\":8333,\"spare_us\":1500,\"draw_peak_us\":400,\
+             \"vrr\":true},\
              {\"screen\":\"X\",\"refresh_us\":16667}]}\n"
         );
     }

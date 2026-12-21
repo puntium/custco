@@ -26,6 +26,13 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 
 - Use the GLES renderer for now.
 - custco requests real-time scheduling directly from the kernel when supported, with special privileges for custco itself.
+- custco supports variable refresh rate (VRR / Adaptive-Sync) on DRM outputs. The primary test hardware is the Intel Panther Lake laptop (`xe` driver), whose `eDP-1` panel (`NE135A1M-NY1`) supports VRR at 30–120 Hz and PSR2, with no Panel Replay.
+- VRR is set with a `vrr` setting in the config file, with three modes: `off`, which is the default, `on`, which enables VRR on every VRR-capable output, and `on-demand`, which enables it on an output only while a fullscreen or `full-screen-view` window occupies it and falls back to fixed refresh on the normal desktop, so PSR2 stays active at static idle.
+- VRR is configurable, off by default and hot-reloadable because enabling it on Intel eDP without Panel Replay can disable PSR2 and regress static idle power, and the user wants to A/B test power and smoothness live. Toggling `vrr` in the config file applies immediately to running DRM outputs without restarting custco, and is a clean no-op nested.
+- Per-output `vrr` overrides are wanted if they fit cleanly with custco's KDL conventions. Starting with a top-level `vrr` option is fine while there's no outputs block.
+- VRR is only enabled on an output that actually reports VRR support. The log says clearly when VRR is enabled, disabled, or rejected by the kernel or driver, and a failure doesn't take the output down. A connector's VRR capability is logged alongside its monitor and mode info.
+- With VRR on, a frame with no damage queues no page flip, so the display drops to its VRR floor when idle, and clients get a variable refresh in `wp_presentation` feedback instead of a fixed refresh period.
+- With VRR on, the frame pacer draws and presents a new frame immediately after an idle stretch rather than waiting for a projected fixed-grid vblank, keeps pacing back-to-back frames at max refresh with its learned budget, and doesn't count VRR-stretched intervals as late misses or let them bloat the time it sets aside.
 
 ### Config file
 
@@ -629,3 +636,9 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for custco to request real-time scheduling for itself when the kernel supports it.
 - Asked for a more direct way than RealtimeKit and said custco should have special privileges for it.
 - Asked for the real-time scheduling changes to be committed and pushed.
+
+### 2026-12-20
+
+- Asked for Variable Refresh Rate (VRR / Adaptive-Sync) support on DRM outputs, with the Panther Lake laptop's `eDP-1` panel (VRR 30–120 Hz, PSR2, no Panel Replay) as the primary test hardware. Asked for a `vrr` config setting with `off` as the default, `on`, and `on-demand` for only while a fullscreen or `full-screen-view` window occupies an output, applied live on a config reload, because VRR on Intel eDP without Panel Replay can disable PSR2 and regress static idle power and the user wants to A/B test power and smoothness live. Per-output overrides only if they fit the KDL conventions cleanly, otherwise a top-level option to start with.
+- As part of it, asked for the connector's VRR capability to be read and logged, for clear logging when VRR is enabled, disabled or rejected, for `Refresh::Variable` in presentation feedback while VRR is active, for the frame pacer to handle VRR's variable vblank timing, for unit tests and docs for the new option, and for notes on verifying VRR and its PSR2 interaction on the hardware.
+- Asked for the VRR work to be committed and pushed.

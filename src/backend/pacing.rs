@@ -11,6 +11,24 @@
 //!   remembered for a good while, and no less than a little more than that is left until it's
 //!   forgotten, so the same limit isn't found again every few seconds by missing it.
 //!
+//! With VRR on, a screen shows a frame whenever one comes, as long as a refresh has gone by
+//! since the frame before. So vblanks aren't a refresh apart any more:
+//!
+//! - After a quiet spell there's no vblank to wait for. A frame is drawn at once, and is taken
+//!   to reach the screen as soon as the draw and what comes after it are done.
+//! - While frames follow one another, the soonest the screen takes the next is a refresh after
+//!   the latest vblank, so that's what a draw is timed for, just as without VRR.
+//! - A frame that isn't ready in time shows as soon as it is, a little late rather than a
+//!   whole refresh late. Only a frame drawn for the soonest the screen would take it says
+//!   anything about how much time has to be left, and it's late when it lands noticeably after
+//!   that. However long the frame before it stayed up makes no difference.
+//! - Draws that find nothing new aren't a refresh apart either. What stops them following one
+//!   another as fast as they're asked for is that, from the second in a row, a draw waits
+//!   for the time the one before was for. And since clients draw their next frame when a draw
+//!   lets them, only a draw a refresh or more after the last one that did lets them, unless
+//!   it put a frame on its way. Otherwise a client with nothing of it showing would be let
+//!   draw far more often than the screen refreshes.
+//!
 //! Times are on the monotonic clock, the one DRM stamps vblanks with.
 
 use std::time::Duration;
@@ -37,6 +55,16 @@ const INITIAL_START: f64 = 0.6;
 /// How late a draw can start or finish and still count as going to plan. Event loop timers can
 /// be up to a millisecond late.
 const LATE_TOLERANCE: Duration = Duration::from_millis(1);
+/// How long after the time it was drawn for a frame can reach a screen with VRR on before it
+/// counts as late. A late frame there shows when it's ready, so this is only for how exactly
+/// vblanks are stamped, and for a screen whose fastest rate is a shade under its mode's.
+const VRR_LATE: Duration = Duration::from_micros(200);
+/// How many draws in a row can find nothing new, with VRR on, before each waits for the time
+/// the one before was for. The first is often only early: a draw set off by a key press comes
+/// before the app has answered it, and the one a vblank sets off can come before an app that
+/// draws a little slower than the screen refreshes is done. The draw that follows shouldn't
+/// wait because of it.
+const FREE_EMPTY_DRAWS: u8 = 1;
 
 /// A time to start drawing, and the vblank that drawing is for.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -60,9 +88,10 @@ struct InFlight {
 /// How a frame did at reaching the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Landing {
-    /// The vblank it was drawn for.
+    /// The vblank it was drawn for. With VRR on, that's when it was expected on screen.
     pub target: Duration,
-    /// Whether it got there a vblank or more after that.
+    /// Whether it got there a vblank or more after that. With VRR on, where a frame shows as
+    /// soon as it's ready, it's whether it got there noticeably after that.
     pub late: bool,
     /// Whether its draw went to plan, so that being late or not was something to learn from.
     pub to_plan: bool,
@@ -70,8 +99,12 @@ pub struct Landing {
 
 #[derive(Debug)]
 pub struct Pacer {
+    /// How long each frame lasts. With VRR on, that's the least a frame lasts.
     refresh: Duration,
+    /// Whether the screen runs at a variable refresh rate.
+    vrr: bool,
     /// When the latest vblank was, which every later one is a whole number of refreshes after.
+    /// With VRR on, every later one is at least a refresh after it.
     last_vblank: Option<Duration>,
     /// The vblank the latest draw was for. Each draw is for a later vblank than the one before.
     last_target: Option<Duration>,
@@ -84,12 +117,17 @@ pub struct Pacer {
     /// The most time left after a draw that a frame has missed with, and when one last did.
     missed_with: Option<(Duration, Duration)>,
     in_flight: Option<InFlight>,
+    /// How many draws in a row have put no frame on its way.
+    empty_draws: u8,
+    /// When the last draw that let clients draw their next frame started.
+    let_clients_draw: Option<Duration>,
 }
 
 impl Pacer {
     pub fn new(refresh: Duration) -> Self {
         Self {
             refresh,
+            vrr: false,
             last_vblank: None,
             last_target: None,
             spare: refresh.mul_f64(1.0 - INITIAL_START).max(MARGIN),
@@ -97,6 +135,8 @@ impl Pacer {
             last_draw: None,
             missed_with: None,
             in_flight: None,
+            empty_draws: 0,
+            let_clients_draw: None,
         }
     }
 
@@ -107,12 +147,27 @@ impl Pacer {
         self.lose_track();
     }
 
+    /// For VRR being switched on or off for the screen. Vblanks come differently from here on,
+    /// so when they came before is forgotten. What was learned about drawing still holds.
+    pub fn set_vrr(&mut self, vrr: bool) {
+        if self.vrr != vrr {
+            self.vrr = vrr;
+            self.lose_track();
+        }
+    }
+
+    /// Whether the screen is taken to run at a variable refresh rate.
+    pub fn vrr(&self) -> bool {
+        self.vrr
+    }
+
     /// Forgets when vblanks come, for when they stop for a while, like while another session
     /// has the screens. The next one seen starts the count again.
     pub fn lose_track(&mut self) {
         self.last_vblank = None;
         self.last_target = None;
         self.in_flight = None;
+        self.empty_draws = 0;
     }
 
     /// How long before a vblank drawing starts.
@@ -141,6 +196,13 @@ impl Pacer {
     /// The latest vblank is never the one to draw for, even when `now` is before it. Hardware
     /// stamps a vblank with when its first line reaches the screen, which is a little after
     /// its event comes in, so right after a vblank the clock is still short of it.
+    ///
+    /// With VRR on there's no vblank to wait for once a refresh has gone by since the latest:
+    /// the screen shows a frame when it gets one. So the draw is for the soonest a frame can
+    /// be on screen, which is a refresh after the latest vblank or the budget from now,
+    /// whichever comes later. Once more than one draw in a row has found nothing new, a draw
+    /// doesn't start before the time the one before it was for, so such draws can't follow
+    /// one another any closer than the budget.
     pub fn slot(&self, now: Duration) -> Slot {
         let Some(last) = self.last_vblank else {
             return Slot {
@@ -148,6 +210,19 @@ impl Pacer {
                 vblank: now + self.refresh,
             };
         };
+        if self.vrr {
+            let budget = self.budget();
+            let waits = self.empty_draws > FREE_EMPTY_DRAWS;
+            let start = self
+                .last_target
+                .filter(|_| waits)
+                .map_or(now, |target| target.max(now));
+            let vblank = (last + self.refresh).max(start + budget);
+            return Slot {
+                start: vblank - budget,
+                vblank,
+            };
+        }
         let after = self.last_target.unwrap_or(now).max(now).max(last);
         let vblank = next_after(last, self.refresh, after);
         Slot {
@@ -156,13 +231,45 @@ impl Pacer {
         }
     }
 
+    /// When to draw next when nothing asks for a draw but time passing, as after a draw that
+    /// found nothing new while something on screen is due to change. Without VRR that's the
+    /// same as `slot`. With VRR on, `slot` would be the budget after the draw before, and that
+    /// often is far more often than anything can change, so this is a refresh after what the
+    /// draw before was for.
+    pub fn tick(&self, now: Duration) -> Slot {
+        let slot = self.slot(now);
+        match self.last_target {
+            Some(target) if self.vrr => {
+                let vblank = slot.vblank.max(target + self.refresh);
+                Slot {
+                    start: vblank - self.budget(),
+                    vblank,
+                }
+            }
+            _ => slot,
+        }
+    }
+
     /// Notes a draw for `slot` that started at `started` and took `took`, and whether it put a
     /// frame on its way to the screen.
     pub fn drew(&mut self, slot: Slot, started: Duration, took: Duration, queued: bool) {
         self.last_target = Some(slot.vblank);
+        self.empty_draws = if queued {
+            0
+        } else {
+            self.empty_draws.saturating_add(1)
+        };
+        // With VRR on, only a draw for the soonest the screen takes a frame has a time it can
+        // miss. One after a gap shows whenever it's ready, and how long that takes says more
+        // about a GPU that had gone quiet than about how much time has to be left.
+        let within = if self.vrr {
+            self.refresh
+        } else {
+            self.refresh * 2
+        };
         let recent = self
             .last_vblank
-            .is_some_and(|last| slot.vblank <= last + self.refresh * 2);
+            .is_some_and(|last| slot.vblank <= last + within);
         // A draw that ran over ate into the time that was meant to be left after it.
         let finished_by = slot.vblank.saturating_sub(self.spare) + LATE_TOLERANCE;
         self.in_flight = queued.then_some(InFlight {
@@ -180,11 +287,38 @@ impl Pacer {
         self.last_draw = Some(started);
     }
 
+    /// Whether the draw that started at `started` lets clients draw their next frame, `queued`
+    /// being whether it put a frame on its way. Call once for each draw.
+    ///
+    /// Without VRR every draw does, since there's one for each vblank at most. With VRR on, a
+    /// draw that found nothing new only does when a refresh has gone by since the last draw
+    /// that did, give or take what a timer can be out by. The clients it leaves waiting are
+    /// let go on by a later draw, which the caller has to see comes: `tick` says when.
+    pub fn lets_clients_draw(&mut self, started: Duration, queued: bool) -> bool {
+        let due = !self.vrr
+            || queued
+            || self
+                .let_clients_draw
+                .is_none_or(|last| started + LATE_TOLERANCE >= last + self.refresh);
+        if due {
+            self.let_clients_draw = Some(started);
+        }
+        due
+    }
+
     /// Notes a vblank at `time`, and says how the frame it put on screen did, if there was one.
     pub fn presented(&mut self, time: Duration) -> Option<Landing> {
         self.last_vblank = Some(time);
+        let late_after = if self.vrr {
+            // A frame can land well before it was expected to, and the next draw goes by when
+            // it did.
+            self.last_target = self.last_target.map(|target| target.min(time));
+            VRR_LATE
+        } else {
+            self.refresh / 2
+        };
         let frame = self.in_flight.take()?;
-        let late = time > frame.vblank + self.refresh / 2;
+        let late = time > frame.vblank + late_after;
         if frame.to_plan {
             if late {
                 let level = self
@@ -473,6 +607,326 @@ mod tests {
         // Five seconds of frames later, with nothing given back for any of them.
         draw_frames(&mut pacer, 600, ms(1.0));
         assert!(pacer.budget() < settled + ms(0.3));
+    }
+
+    fn vrr_seen_vblank_at(time: Duration) -> Pacer {
+        let mut pacer = Pacer::new(REFRESH);
+        pacer.set_vrr(true);
+        pacer.presented(time);
+        pacer
+    }
+
+    /// Draws `frames` frames one after another with VRR on, each taking half a millisecond, on
+    /// a screen that shows a frame `needs` after its draw, or a refresh after the frame before
+    /// if that's later. Returns how many came late.
+    fn draw_vrr_frames(pacer: &mut Pacer, frames: usize, needs: Duration) -> usize {
+        let took = ms(0.5);
+        let mut late = 0;
+        for _ in 0..frames {
+            let last = pacer.last_vblank.unwrap();
+            let slot = pacer.slot(last - ms(0.3));
+            assert_eq!(slot.vblank, last + REFRESH);
+            pacer.drew(slot, slot.start, took, true);
+            let ready = slot.start + took + needs;
+            let landing = pacer.presented(ready.max(last + REFRESH)).unwrap();
+            assert!(landing.to_plan);
+            late += usize::from(landing.late);
+        }
+        late
+    }
+
+    #[test]
+    fn with_vrr_on_draws_right_away_after_a_quiet_spell() {
+        let pacer = vrr_seen_vblank_at(ms(100.0));
+        // Well off where a vblank would have been without VRR.
+        let now = ms(100.0) + REFRESH * 50 + ms(1.0);
+        let slot = pacer.slot(now);
+        assert_eq!(slot.start, now);
+        assert_eq!(slot.vblank, now + pacer.budget());
+    }
+
+    #[test]
+    fn with_vrr_on_draws_right_away_once_a_refresh_has_gone_by() {
+        let pacer = vrr_seen_vblank_at(ms(100.0));
+        let now = ms(100.0) + REFRESH;
+        assert_eq!(pacer.slot(now).start, now);
+        // A moment sooner, the draw could still be for a refresh after the latest vblank.
+        let sooner = ms(100.0) + REFRESH - pacer.budget();
+        let slot = pacer.slot(sooner);
+        assert_eq!(slot.start, sooner);
+        assert_eq!(slot.vblank, ms(100.0) + REFRESH);
+    }
+
+    #[test]
+    fn with_vrr_on_frames_one_after_another_are_a_refresh_apart() {
+        let mut pacer = vrr_seen_vblank_at(ms(100.0));
+        for _ in 0..100 {
+            let last = pacer.last_vblank.unwrap();
+            // The vblank's event is handled before the time it's stamped with.
+            let slot = pacer.slot(last - ms(0.3));
+            assert_eq!(slot.vblank, last + REFRESH);
+            assert_eq!(slot.start, slot.vblank - pacer.budget());
+            pacer.drew(slot, slot.start, ms(0.5), true);
+            let landing = pacer.presented(slot.vblank + Duration::from_micros(4));
+            assert_eq!(
+                landing,
+                Some(Landing {
+                    target: slot.vblank,
+                    late: false,
+                    to_plan: true
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn with_vrr_on_frames_that_make_it_give_time_back_down_to_the_margin() {
+        let mut pacer = vrr_seen_vblank_at(ms(100.0));
+        assert!(pacer.spare > MARGIN);
+        assert_eq!(draw_vrr_frames(&mut pacer, 10_000, ms(1.0)), 0);
+        assert_eq!(pacer.spare, MARGIN);
+        assert_eq!(pacer.budget(), ms(0.5) + MARGIN);
+    }
+
+    #[test]
+    fn with_vrr_on_a_frame_that_isnt_ready_in_time_leaves_more_time_after_the_draw() {
+        let mut pacer = vrr_seen_vblank_at(ms(100.0));
+        let before = pacer.spare;
+        let slot = pacer.slot(ms(101.0));
+        assert_eq!(slot.vblank, ms(100.0) + REFRESH);
+        pacer.drew(slot, slot.start, ms(0.5), true);
+        // It shows as soon as it's ready, which is nowhere near a whole refresh late.
+        let landing = pacer.presented(slot.vblank + ms(0.6));
+        assert_eq!(pacer.spare, before + MISS_STEP);
+        assert!(landing.is_some_and(|landing| landing.late && landing.to_plan));
+    }
+
+    #[test]
+    fn with_vrr_on_stays_clear_of_where_a_frame_was_late() {
+        let mut pacer = vrr_seen_vblank_at(ms(100.0));
+        // Two and a half minutes of frames, on a screen that needs more than the margin.
+        assert_eq!(draw_vrr_frames(&mut pacer, 18_000, ms(2.2)), 1);
+        let (level, _) = pacer.missed_with.unwrap();
+        assert!(level < ms(2.2));
+        assert_eq!(pacer.spare, level + CLEAR);
+        assert!(pacer.spare >= ms(2.2));
+    }
+
+    #[test]
+    fn with_vrr_on_frames_any_time_apart_never_count_as_late() {
+        let mut pacer = vrr_seen_vblank_at(ms(100.0));
+        let before = pacer.spare;
+        // Gaps from just over a refresh to several seconds, as a video, a blinking cursor
+        // and someone typing would leave them. Each frame takes a different while to show.
+        let gaps = [9.0, 41.7, 16.7, 33.3, 500.0, 11.0, 2_000.0, 8.4, 20.0, 12.5];
+        for round in 0..200 {
+            let gap = ms(gaps[round % gaps.len()]);
+            let now = pacer.last_vblank.unwrap() + gap;
+            let slot = pacer.slot(now);
+            assert_eq!(slot.start, now);
+            pacer.drew(slot, slot.start, ms(0.5), true);
+            // Sometimes sooner than expected, sometimes a good deal later.
+            let showed = slot.start + ms(0.5) + ms(0.3 + (round % 7) as f64);
+            let landing = pacer.presented(showed).unwrap();
+            assert!(!landing.to_plan, "a frame after a {gap:?} gap counted");
+            assert_eq!(landing.target, slot.vblank);
+            assert_eq!(landing.late, showed > slot.vblank + VRR_LATE);
+        }
+        assert_eq!(pacer.spare, before);
+        assert_eq!(pacer.missed_with, None);
+    }
+
+    #[test]
+    fn without_vrr_the_same_gaps_would_have_been_misses() {
+        // What the test above guards against: taking vblanks to be on a grid when they aren't.
+        let mut pacer = seen_vblank_at(ms(100.0));
+        let before = pacer.spare;
+        let slot = pacer.slot(ms(101.0));
+        pacer.drew(slot, slot.start, ms(0.5), true);
+        pacer.presented(slot.vblank + ms(5.0));
+        assert!(pacer.spare > before);
+    }
+
+    #[test]
+    fn with_vrr_on_the_next_draw_goes_by_when_a_frame_really_showed() {
+        let mut pacer = vrr_seen_vblank_at(ms(100.0));
+        let now = ms(500.0);
+        let slot = pacer.slot(now);
+        pacer.drew(slot, slot.start, ms(0.5), true);
+        // It showed sooner than the budget allowed for.
+        let showed = slot.vblank - ms(1.0);
+        pacer.presented(showed);
+        let next = pacer.slot(showed - ms(0.3));
+        assert_eq!(next.vblank, showed + REFRESH);
+        assert_eq!(next.start, next.vblank - pacer.budget());
+    }
+
+    #[test]
+    fn with_vrr_on_one_draw_that_found_nothing_new_doesnt_hold_up_the_next() {
+        let mut pacer = vrr_seen_vblank_at(ms(100.0));
+        // The draw a vblank sets off, before an app that takes a little longer is done.
+        let slot = pacer.slot(ms(101.0));
+        pacer.drew(slot, slot.start, ms(0.5), false);
+
+        // The app's frame comes just after, and is drawn at once.
+        let now = slot.start + ms(0.8);
+        let next = pacer.slot(now);
+        assert_eq!(next.start, now);
+        assert_eq!(next.vblank, now + pacer.budget());
+    }
+
+    #[test]
+    fn with_vrr_on_draws_that_keep_finding_nothing_new_cant_follow_closer_than_the_budget() {
+        let mut pacer = vrr_seen_vblank_at(ms(100.0));
+        let mut now = ms(300.0);
+        let mut slot = pacer.slot(now);
+        pacer.drew(slot, slot.start, ms(0.5), false);
+        // Something asks for a draw every tenth of a millisecond, and none finds anything.
+        let mut starts = vec![slot.start];
+        while now < ms(400.0) {
+            now += ms(0.1);
+            let next = pacer.slot(now);
+            if next.start <= now {
+                pacer.drew(next, next.start, ms(0.5), false);
+                starts.push(next.start);
+                slot = next;
+            }
+        }
+        // The first two are as close as they were asked for, and the rest keep their distance.
+        assert_eq!(starts[1], starts[0] + ms(0.1));
+        for pair in starts[1..].windows(2) {
+            assert!(pair[1] >= pair[0] + pacer.budget(), "{pair:?}");
+        }
+
+        // Something new later than the time the last draw was for is drawn at once.
+        let later = slot.vblank + ms(3.0);
+        assert_eq!(pacer.slot(later).start, later);
+        // And a frame going out starts the count again.
+        let next = pacer.slot(later);
+        pacer.drew(next, next.start, ms(0.5), true);
+        pacer.presented(next.vblank);
+        let after = pacer.slot(next.vblank - ms(0.3));
+        pacer.drew(after, after.start, ms(0.5), false);
+        let now = after.start + ms(0.8);
+        assert_eq!(pacer.slot(now).start, now);
+    }
+
+    #[test]
+    fn without_vrr_every_draw_lets_clients_draw() {
+        let mut pacer = seen_vblank_at(ms(100.0));
+        assert!(pacer.lets_clients_draw(ms(101.0), false));
+        assert!(pacer.lets_clients_draw(ms(101.1), false));
+        assert!(pacer.lets_clients_draw(ms(101.2), true));
+    }
+
+    #[test]
+    fn with_vrr_on_draws_that_find_nothing_new_let_clients_draw_once_a_refresh() {
+        let mut pacer = vrr_seen_vblank_at(ms(100.0));
+        assert!(pacer.lets_clients_draw(ms(200.0), false));
+        // Draws that find nothing new can come a couple of milliseconds apart, and a client
+        // that draws whenever it's let mustn't be let that often.
+        assert!(!pacer.lets_clients_draw(ms(202.0), false));
+        assert!(!pacer.lets_clients_draw(ms(204.0), false));
+        assert!(!pacer.lets_clients_draw(ms(206.0), false));
+        // A refresh on from the one that did, give or take a late timer.
+        assert!(pacer.lets_clients_draw(ms(200.0) + REFRESH - ms(0.5), false));
+        assert!(!pacer.lets_clients_draw(ms(200.0) + REFRESH + ms(2.0), false));
+    }
+
+    #[test]
+    fn with_vrr_on_a_draw_that_puts_a_frame_on_its_way_always_lets_clients_draw() {
+        let mut pacer = vrr_seen_vblank_at(ms(100.0));
+        assert!(pacer.lets_clients_draw(ms(200.0), false));
+        // The screen takes frames no closer than a refresh apart, so these can't come often.
+        assert!(pacer.lets_clients_draw(ms(201.0), true));
+        assert!(!pacer.lets_clients_draw(ms(203.0), false));
+    }
+
+    #[test]
+    fn with_vrr_on_a_tick_comes_in_time_to_let_waiting_clients_draw() {
+        let mut pacer = vrr_seen_vblank_at(ms(100.0));
+        let first = pacer.slot(ms(300.0));
+        assert!(pacer.lets_clients_draw(first.start, false));
+        pacer.drew(first, first.start, ms(0.5), false);
+        // A client with nothing showing answers at once, and its draw lets no one draw.
+        let second = pacer.slot(first.start + ms(0.6));
+        assert!(!pacer.lets_clients_draw(second.start, false));
+        pacer.drew(second, second.start, ms(0.5), false);
+        // The tick after that is far enough on to.
+        let tick = pacer.tick(second.start + ms(0.5));
+        assert!(pacer.lets_clients_draw(tick.start, false));
+    }
+
+    #[test]
+    fn with_vrr_on_draws_that_find_nothing_new_tick_a_refresh_apart() {
+        let mut pacer = vrr_seen_vblank_at(ms(100.0));
+        let mut slot = pacer.slot(ms(300.0));
+        for _ in 0..10 {
+            pacer.drew(slot, slot.start, ms(0.5), false);
+            let next = pacer.tick(slot.start + ms(0.5));
+            assert_eq!(next.vblank, slot.vblank + REFRESH);
+            assert_eq!(next.start, next.vblank - pacer.budget());
+            slot = next;
+        }
+    }
+
+    #[test]
+    fn without_vrr_a_tick_is_the_next_slot() {
+        let mut pacer = seen_vblank_at(ms(100.0));
+        let slot = pacer.slot(ms(101.0));
+        pacer.drew(slot, slot.start, ms(0.5), false);
+        let now = slot.start + ms(0.6);
+        assert_eq!(pacer.tick(now), pacer.slot(now));
+    }
+
+    #[test]
+    fn switching_vrr_on_forgets_where_vblanks_were_and_keeps_what_was_learned() {
+        let mut pacer = seen_vblank_at(ms(100.0));
+        draw_frames(&mut pacer, 10_000, ms(1.0));
+        let (spare, draw_peak) = (pacer.spare, pacer.draw_peak);
+        let slot = pacer.slot(pacer.last_vblank.unwrap());
+        pacer.drew(slot, slot.start, ms(0.5), true);
+
+        pacer.set_vrr(true);
+        assert!(pacer.vrr());
+        assert_eq!((pacer.spare, pacer.draw_peak), (spare, draw_peak));
+        // The frame that was on its way isn't judged by the new rules.
+        assert_eq!(pacer.presented(slot.vblank + ms(3.0)), None);
+        assert_eq!(pacer.spare, spare);
+        // From its vblank on, frames are paced the VRR way.
+        let now = slot.vblank + ms(3.0) + REFRESH * 20 + ms(2.0);
+        assert_eq!(pacer.slot(now).start, now);
+    }
+
+    #[test]
+    fn switching_vrr_off_goes_back_to_vblanks_a_refresh_apart() {
+        let mut pacer = vrr_seen_vblank_at(ms(100.0));
+        draw_vrr_frames(&mut pacer, 100, ms(1.0));
+        let spare = pacer.spare;
+
+        pacer.set_vrr(false);
+        assert!(!pacer.vrr());
+        assert_eq!(pacer.spare, spare);
+        // Until a vblank is seen there's no telling when they come.
+        assert_eq!(pacer.slot(ms(5_000.0)).start, ms(5_000.0));
+        pacer.presented(ms(5_010.0));
+        let slot = pacer.slot(ms(5_010.0) + REFRESH * 50 + ms(1.0));
+        assert_eq!(slot.vblank, ms(5_010.0) + REFRESH * 51);
+        assert_eq!(slot.start, slot.vblank - pacer.budget());
+    }
+
+    #[test]
+    fn setting_vrr_to_what_it_already_is_keeps_track_of_vblanks() {
+        let mut pacer = seen_vblank_at(ms(100.0));
+        pacer.set_vrr(false);
+        assert_eq!(pacer.slot(ms(101.0)).vblank, ms(100.0) + REFRESH);
+    }
+
+    #[test]
+    fn a_change_of_mode_leaves_vrr_as_it_was() {
+        let mut pacer = vrr_seen_vblank_at(ms(100.0));
+        pacer.set_refresh(REFRESH * 2);
+        assert!(pacer.vrr());
     }
 
     #[test]

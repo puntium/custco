@@ -14,6 +14,7 @@ use smithay::{
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
             DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode,
+            VrrSupport,
         },
         egl::{EGLContext, EGLDisplay},
         input::{InputEvent, Switch, SwitchState, SwitchToggleEvent},
@@ -60,13 +61,13 @@ use super::{
 };
 use crate::{
     backend::frame_log::{Pacing, Plan, Record, Screen, Vblank},
-    config::{Config, DeviceId},
+    config::{Config, DeviceId, Vrr},
     protocols::globals,
     state::State,
     sys::accel,
     sys::lid::{self, is_built_in},
     sys::power_key,
-    wm::screen_memory,
+    wm::{fullscreen, layouts, screen_memory},
 };
 
 type Allocator = GbmAllocator<DrmDeviceFd>;
@@ -87,6 +88,15 @@ const HIDPI_THRESHOLD: f64 = 192.0;
 /// For an output that hasn't reported a refresh rate.
 const FALLBACK_FRAME: Duration = Duration::from_micros(16_667);
 
+/// Why a draw is being set up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Wake {
+    /// Something on the screen may have changed.
+    Asked,
+    /// The draw before found nothing new, and something there is due to change by itself.
+    Tick,
+}
+
 /// A connected screen.
 struct Surface {
     output: Output,
@@ -96,9 +106,17 @@ struct Surface {
     mode: drm::control::Mode,
     /// A frame is on its way to the screen, and the vblank event will say when it's there.
     awaiting_vblank: bool,
-    repaint_timer: Option<RegistrationToken>,
+    /// The next draw, when one is set up, and why it was.
+    repaint_timer: Option<(RegistrationToken, Wake)>,
     /// When to draw, worked out from when vblanks come and how long drawing takes.
     pacer: Pacer,
+    /// Whether the screen can run at a variable refresh rate, as found when it was lit.
+    vrr_support: VrrSupport,
+    /// Whether frames go to the screen with VRR on.
+    vrr: bool,
+    /// Whether the kernel turned down switching VRR on, or off, when last asked. It isn't
+    /// asked the same thing again until something changes that could change its answer.
+    vrr_refused: Option<bool>,
 }
 
 impl Surface {
@@ -107,6 +125,82 @@ impl Surface {
         Pacing {
             spare: self.pacer.spare(),
             draw_peak: self.pacer.draw_peak(),
+            vrr: self.vrr,
+        }
+    }
+
+    /// Switches VRR on or off for the screen, if `wanted` isn't how it is already and the
+    /// screen can do it. Returns whether anything changed. The kernel takes the change along
+    /// with the next frame, so one has to follow.
+    ///
+    /// A screen that has to blank for a moment to switch only does that for `vrr "on"`, which
+    /// switches it once. For `vrr "on-demand"` it would blank each time a window went
+    /// fullscreen, so there it stays off.
+    fn set_vrr(&mut self, wanted: bool, setting: Vrr) -> bool {
+        let on = wanted
+            && match self.vrr_support {
+                VrrSupport::Supported => true,
+                VrrSupport::RequiresModeset => setting == Vrr::On,
+                VrrSupport::NotSupported => false,
+            };
+        if on == self.vrr || self.vrr_refused == Some(on) {
+            return false;
+        }
+
+        let name = self.output.name();
+        let setting = setting.name();
+        let switched = self
+            .scanout
+            .with_compositor(|compositor| compositor.use_vrr(on));
+        if let Err(error) = switched {
+            // The screen carries on as it was, and so does everything that goes by that.
+            self.vrr_refused = Some(on);
+            if on {
+                tracing::warn!(
+                    name, setting, %error,
+                    "the kernel turned down VRR for a screen, which stays at a fixed refresh rate"
+                );
+            } else {
+                tracing::warn!(
+                    name, setting, %error,
+                    "the kernel turned down switching VRR off for a screen, which stays on it"
+                );
+            }
+            return false;
+        }
+
+        self.vrr = on;
+        self.vrr_refused = None;
+        self.pacer.set_vrr(on);
+        // A frame with nothing new in it isn't sent to the screen, and the kernel only hears
+        // of the change with a frame. Forgetting what's in the buffers makes the next draw a
+        // whole one, so that it goes out whatever is on screen.
+        self.scanout
+            .with_compositor(|compositor| compositor.reset_buffer_ages());
+        if on {
+            tracing::info!(name, setting, "VRR turned on for a screen");
+        } else {
+            tracing::info!(name, setting, "VRR turned off for a screen");
+        }
+        true
+    }
+
+    /// Says in the log when the config file's VRR setting does nothing for the screen.
+    fn log_unmet_vrr(&self, setting: Vrr) {
+        let name = self.output.name();
+        match (setting, self.vrr_support) {
+            (Vrr::Off, _) | (_, VrrSupport::Supported) | (Vrr::On, VrrSupport::RequiresModeset) => {
+            }
+            (_, VrrSupport::NotSupported) => tracing::info!(
+                name,
+                setting = setting.name(),
+                "the config file asks for VRR, which this screen can't do"
+            ),
+            (Vrr::OnDemand, VrrSupport::RequiresModeset) => tracing::info!(
+                name,
+                "this screen blanks for a moment to switch VRR, so `vrr \"on-demand\"` leaves \
+                 it off. `vrr \"on\"` switches it on once and leaves it on"
+            ),
         }
     }
 }
@@ -429,6 +523,8 @@ impl State {
         // only reports the lid moving, so it can't say which.
         self.udev().lid_closed = lid::is_closed();
         self.scan_connectors();
+        // The config file may have changed its mind about VRR in the meantime.
+        self.apply_vrr_to_screens();
         self.udev().queue_redraw();
     }
 
@@ -662,7 +758,15 @@ impl State {
             }
         };
 
-        tracing::info!(name, monitor, size = ?mode.size, scale, "screen turned on");
+        let vrr_support = vrr_support(&scanout, connector.handle(), &name);
+        tracing::info!(
+            name,
+            monitor,
+            size = ?mode.size,
+            scale,
+            vrr = vrr_support_word(vrr_support),
+            "screen turned on"
+        );
         let global = output.create_global::<State>(&self.display_handle);
         self.space.map_output(&output, (0, 0));
         self.udev().surfaces.insert(
@@ -676,9 +780,13 @@ impl State {
                 awaiting_vblank: false,
                 repaint_timer: None,
                 pacer: Pacer::new(refresh_duration(mode)),
+                vrr_support,
+                vrr: false,
+                vrr_refused: None,
             },
         );
-        self.udev().schedule_repaint(crtc);
+        self.apply_vrr(crtc);
+        self.udev().schedule_repaint(crtc, Wake::Asked);
     }
 
     /// Switches each screen whose preferred mode has changed over to the new one. Monitors hardly
@@ -730,6 +838,67 @@ impl State {
         surface.mode = drm_mode;
         surface.pacer.set_refresh(refresh_duration(mode));
         tracing::info!(name, size = ?mode.size, "screen changed mode");
+        // The new mode keeps VRR as it was. What the kernel turned down in the old mode it
+        // may take in this one.
+        surface.vrr_refused = None;
+        self.apply_vrr(crtc);
+    }
+
+    /// Brings whether `crtc`'s screen runs at a variable refresh rate into line with the
+    /// config file, saying so in the log when the setting does nothing for the screen, and
+    /// sees that a frame follows to carry a change. For when a screen is lit, changes mode or
+    /// the setting changes. `vrr "on-demand"` is also kept up with before each draw.
+    fn apply_vrr(&mut self, crtc: crtc::Handle) {
+        let setting = self.config.vrr;
+        if let Some(surface) = self.udev().surfaces.get(&crtc) {
+            surface.log_unmet_vrr(setting);
+        }
+        if self.sync_vrr(crtc) {
+            self.udev().schedule_repaint(crtc, Wake::Asked);
+        }
+    }
+
+    /// Switches VRR on or off for `crtc`'s screen where the config file, and for
+    /// `vrr "on-demand"` what's on the screen, say it should be the other way. Returns
+    /// whether it switched.
+    fn sync_vrr(&mut self, crtc: crtc::Handle) -> bool {
+        let setting = self.config.vrr;
+        let udev = self.udev();
+        // The kernel takes nothing from a session in the background. Resuming catches up.
+        if !udev.session.is_active() {
+            return false;
+        }
+        let Some(surface) = udev.surfaces.get(&crtc) else {
+            return false;
+        };
+        let output = surface.output.clone();
+        let occupied = setting == Vrr::OnDemand && self.shows_full_screen_window(&output);
+        self.udev()
+            .surfaces
+            .get_mut(&crtc)
+            .is_some_and(|surface| surface.set_vrr(setting.wants(occupied), setting))
+    }
+
+    /// Whether a fullscreen window or a full screen view is on `output` now, which is when
+    /// `vrr "on-demand"` has VRR on there. One in a layout that isn't up doesn't count.
+    fn shows_full_screen_window(&self, output: &Output) -> bool {
+        self.space.elements().any(|window| {
+            fullscreen::output_of(window).as_ref() == Some(output)
+                || (layouts::is_view_window(window)
+                    && self.output_of_window(window) == Some(output))
+        })
+    }
+
+    /// Brings every screen's VRR into line with the config file, for when the setting changes.
+    pub(super) fn apply_vrr_to_screens(&mut self) {
+        let crtcs: Vec<_> = self.udev().surfaces.keys().copied().collect();
+        for crtc in crtcs {
+            // A new setting is worth asking the kernel again for.
+            if let Some(surface) = self.udev().surfaces.get_mut(&crtc) {
+                surface.vrr_refused = None;
+            }
+            self.apply_vrr(crtc);
+        }
     }
 
     /// Dropping the screen's DRM output turns its CRTC off, which is what tells logind that a
@@ -739,7 +908,7 @@ impl State {
         let Some(surface) = udev.surfaces.remove(&crtc) else {
             return;
         };
-        if let Some(timer) = surface.repaint_timer {
+        if let Some((timer, _)) = surface.repaint_timer {
             udev.handle.remove(timer);
         }
 
@@ -769,7 +938,7 @@ impl State {
         surface.awaiting_vblank = false;
         match surface.scanout.frame_submitted() {
             Ok(Some(mut feedback)) => {
-                present(&mut feedback, &surface.output, metadata);
+                present(&mut feedback, &surface.output, metadata, surface.vrr);
             }
             Ok(None) => {}
             Err(error) => tracing::warn!(%error, "failed to finish a frame"),
@@ -799,7 +968,7 @@ impl State {
 
         // Whatever changed for that frame may well still be changing, so the next vblank gets
         // a frame too. Things stop once a frame comes out with nothing new in it.
-        self.udev().schedule_repaint(crtc);
+        self.udev().schedule_repaint(crtc, Wake::Asked);
     }
 
     fn repaint(&mut self, crtc: crtc::Handle, slot: Slot) {
@@ -814,6 +983,12 @@ impl State {
             return;
         }
         let output = surface.output.clone();
+        // Whatever puts a fullscreen window or a full screen view on a screen, or takes it
+        // off, changes what's drawn there, so looking before each draw catches them all. A
+        // switch makes this draw a whole one, which is the frame that carries it.
+        if self.config.vrr == Vrr::OnDemand {
+            self.sync_vrr(crtc);
+        }
         self.render_output_frame(&output, FrameTarget::Session { crtc, slot });
     }
 }
@@ -822,22 +997,37 @@ impl Udev {
     pub(super) fn queue_redraw(&mut self) {
         let crtcs: Vec<_> = self.surfaces.keys().copied().collect();
         for crtc in crtcs {
-            self.schedule_repaint(crtc);
+            self.schedule_repaint(crtc, Wake::Asked);
         }
     }
 
     /// Sets up the next draw for `crtc`, at the time its pacer says, unless one is already set
     /// up or a frame is still on its way, whose vblank will set one up.
-    pub(super) fn schedule_repaint(&mut self, crtc: crtc::Handle) {
+    ///
+    /// With VRR on, a draw that was only set up for time passing makes way for one that's
+    /// asked for, which can be a good deal sooner: the screen takes a frame as soon as there
+    /// is one. Without VRR the two would be for the same vblank.
+    pub(super) fn schedule_repaint(&mut self, crtc: crtc::Handle, wake: Wake) {
         let Some(surface) = self.surfaces.get_mut(&crtc) else {
             return;
         };
-        if surface.repaint_timer.is_some() || surface.awaiting_vblank {
+        if surface.awaiting_vblank {
             return;
+        }
+        if let Some((timer, set_up_for)) = surface.repaint_timer {
+            let sooner = surface.pacer.vrr() && set_up_for == Wake::Tick && wake == Wake::Asked;
+            if !sooner {
+                return;
+            }
+            self.handle.remove(timer);
+            surface.repaint_timer = None;
         }
 
         let now = monotonic_now();
-        let slot = surface.pacer.slot(now);
+        let slot = match wake {
+            Wake::Asked => surface.pacer.slot(now),
+            Wake::Tick => surface.pacer.tick(now),
+        };
         let delay = slot.start.saturating_sub(now);
         let timer = self
             .handle
@@ -849,7 +1039,7 @@ impl Udev {
                 TimeoutAction::Drop
             });
         match timer {
-            Ok(timer) => surface.repaint_timer = Some(timer),
+            Ok(timer) => surface.repaint_timer = Some((timer, wake)),
             Err(error) => tracing::error!(%error, "failed to schedule a repaint"),
         }
     }
@@ -890,6 +1080,20 @@ impl Udev {
         };
         surface.scanout.queue_frame(feedback)?;
         Ok(())
+    }
+
+    /// Whether the draw of `crtc`'s screen that started at `started` lets the clients on it
+    /// draw their next frame, `queued` being whether it put a frame on its way. With VRR on
+    /// not every draw does, and when one doesn't, another has to follow that will.
+    pub(super) fn lets_clients_draw(
+        &mut self,
+        crtc: crtc::Handle,
+        started: Duration,
+        queued: bool,
+    ) -> bool {
+        self.surfaces
+            .get_mut(&crtc)
+            .is_none_or(|surface| surface.pacer.lets_clients_draw(started, queued))
     }
 
     /// Updates pacing and vblank state after a draw on `crtc`, returning the frame-log plan
@@ -945,6 +1149,7 @@ fn present(
     feedback: &mut OutputPresentationFeedback,
     output: &Output,
     metadata: Option<DrmEventMetadata>,
+    vrr: bool,
 ) {
     let (time, sequence, mut flags) = match metadata {
         Some(DrmEventMetadata {
@@ -961,10 +1166,41 @@ fn present(
     flags |= wp_presentation_feedback::Kind::Vsync;
     feedback.presented::<_, Monotonic>(
         time,
-        Refresh::fixed(frame_duration(output)),
+        presented_refresh(frame_duration(output), vrr),
         sequence,
         flags,
     );
+}
+
+/// What clients are told about how often a screen refreshes, `frame` being how long a frame
+/// lasts in its mode. With VRR on that's only the least a frame lasts, and saying so keeps
+/// clients from counting on the next frame coming exactly that long after this one.
+fn presented_refresh(frame: Duration, vrr: bool) -> Refresh {
+    if vrr {
+        Refresh::variable(frame)
+    } else {
+        Refresh::fixed(frame)
+    }
+}
+
+/// What `scanout`'s screen can do about VRR, going by its connector and its CRTC. Not being
+/// able to find out counts as not being able to do it.
+fn vrr_support(scanout: &Scanout, connector: connector::Handle, name: &str) -> VrrSupport {
+    scanout
+        .with_compositor(|compositor| compositor.vrr_supported(connector))
+        .unwrap_or_else(|error| {
+            tracing::warn!(name, %error, "couldn't find out whether a screen can do VRR");
+            VrrSupport::NotSupported
+        })
+}
+
+/// How the log puts what a screen can do about VRR.
+fn vrr_support_word(support: VrrSupport) -> &'static str {
+    match support {
+        VrrSupport::Supported => "supported",
+        VrrSupport::RequiresModeset => "supported, with a modeset to switch it",
+        VrrSupport::NotSupported => "not supported",
+    }
 }
 
 /// The name clients know a screen by, like `eDP-1`.
@@ -1027,6 +1263,14 @@ fn refresh_duration(mode: Mode) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clients_hear_of_a_variable_refresh_only_with_vrr_on() {
+        let frame = Duration::from_nanos(8_333_333);
+        assert_eq!(presented_refresh(frame, false), Refresh::Fixed(frame));
+        // The least a frame lasts, which is the fastest the screen refreshes.
+        assert_eq!(presented_refresh(frame, true), Refresh::Variable(frame));
+    }
 
     #[test]
     fn dense_laptop_panels_get_doubled() {

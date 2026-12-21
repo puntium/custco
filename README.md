@@ -194,6 +194,36 @@ For volume up and down, custco replaces `{change}` with `+10` or `-10`
 (in percent). The mute keys pass `mute` for the audio output and `mic-mute`
 for the microphone.
 
+### Variable refresh rate
+
+On screens that support it, custco can use variable refresh rate (VRR, also
+called adaptive sync), so a frame shows as soon as it's ready instead of
+waiting for the next fixed refresh. It's off by default.
+
+```kdl
+vrr "on-demand"
+```
+
+| Setting | What it does |
+| --- | --- |
+| `"off"` | Every screen refreshes at a fixed rate. This is the default. |
+| `"on"` | Every VRR-capable screen uses VRR all the time. |
+| `"on-demand"` | A VRR-capable screen uses VRR only while a fullscreen window or a full screen view is on it. |
+
+The setting takes effect as soon as you save the file, and only when custco
+is the root compositor. Nested, the host compositor decides.
+
+On some laptop panels, VRR stops the panel from refreshing itself (PSR)
+while the picture is still, which costs battery. `"on-demand"` keeps the
+ordinary desktop at a fixed rate for that reason. A screen that has to
+blank for a moment to switch VRR, as HDMI ones do, only gets it with
+`"on"`.
+
+custco's log says whether each screen supports VRR when it turns on, and
+has a line each time VRR is turned on or off for a screen or the kernel
+refuses it. `custco --watch-frames` shows `"vrr":true` on the draws for a
+screen that has it on.
+
 ### Window groups
 
 Give windows a group in `window-rules` and bind a letter to that group in

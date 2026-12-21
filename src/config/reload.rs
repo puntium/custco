@@ -133,9 +133,11 @@ impl State {
         if let Some(problems) = startup.problems {
             self.show_config_problems(problems);
         }
-        // As the root compositor, devices get the config as they're added.
+        // As the root compositor, devices get the config as they're added, and screens as
+        // they're lit.
         if !self.backend.is_session() {
             self.backend.apply_pointer_settings(&self.config);
+            self.apply_vrr_setting();
         }
 
         // What was last read, and what the last check found, which may not have been read yet.
@@ -197,6 +199,7 @@ impl State {
             // Read each time a screenshot is saved.
             screenshot_dir: _,
             window_margin,
+            vrr,
             // Read each time the bar is drawn.
             layout_bar: _,
             cursor,
@@ -214,6 +217,7 @@ impl State {
             *touchpad != old.touchpad || *mouse != old.mouse || *devices != old.devices;
         // Moves read the margin as they go.
         let margin_changed = *window_margin != old.window_margin;
+        let vrr_changed = *vrr != old.vrr;
         let cursor_changed = *cursor != old.cursor;
         let rules_changed = *window_rules != old.window_rules;
         let arrangement_changed = margin_changed || rules_changed;
@@ -233,6 +237,10 @@ impl State {
         }
         if margin_changed {
             self.refit_windows();
+        }
+        // The screens that are lit switch over straight away. Nested there are none to switch.
+        if vrr_changed {
+            self.apply_vrr_setting();
         }
         if arrangement_changed {
             self.arrange_layout();
