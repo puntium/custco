@@ -22,6 +22,10 @@ Each file starts with a `Status:` line. When a follow-up has been implemented, i
 - Replace the plan sections with a `## What shipped` section saying what was built and where it lives, and a `## Left out` section listing anything from the write-up that wasn't done. Keep the original write-up below, under `## The write-up before the work`.
 - Anything left out that the user still wants gets its own file in `follow-ups/`. Don't create one for things they haven't asked for.
 
+## Git
+
+- Commit on `main` and push to `main`. Don't make a branch first, unless the user says otherwise for that piece of work.
+
 ## Development
 
 - All dev dependencies and the toolchain come from `flake.nix`. Run commands inside the dev shell with `nix develop`, or `nix develop -c <command>` for a single command. To add a dependency, add it to the flake rather than installing it another way.

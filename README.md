@@ -141,6 +141,11 @@ other programs. Worker threads and apps keep normal scheduling.
 Running `custco` nested makes the same request with your usual permissions.
 If the kernel declines, custco logs the reason and keeps running.
 
+glibc removes `TZDIR` from the environment of a program that starts with a
+capability, and on NixOS Flatpak needs it to find the time zone. So the
+module's launcher sets it back to NixOS's value before it starts custco.
+Without it, Flatpak apps show times in UTC.
+
 ## Keyboard shortcuts
 
 | Shortcut | Action |

@@ -276,6 +276,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - The time set aside for drawing is steadier than it first turned out on the real session: a bigger margin is left after a draw, where a frame missed its vblank is remembered for much longer than a few seconds so the same limit isn't found again by missing it, and a slow draw only counts for as long as it's remembered rather than until many frames have given the time back.
 - A running custco has a profiling mode for its frames that's turned on from outside, without restarting it: a client connects to the socket custco already has, asks for the data, and receives it over that socket for analysis. With no client asking there's no overhead, in performance or in the log.
 - custco has a watchdog thread that notices when its event loop is stuck, and makes that easy to debug afterwards. It doesn't go wrong when the system goes to sleep and the like.
+- Programs started from a custco session get the system's time zone. Flatpak apps such as Slack don't show times in UTC because the session wrapper's capabilities cost custco its `TZDIR`. The NixOS session wrapper puts it back, since the wrapper is the NixOS-specific part; custco's own code doesn't.
 
 ### Screen capture
 
@@ -306,6 +307,7 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Open follow-ups: saved layouts, better visuals for the resize handles, adjustable screen splits, built-in brightness for external monitors, custco as its own portal backend, screen brightness from the ambient light sensor, remembering a window's size on each monitor, the Wayland protocols the user's apps speak that custco doesn't yet, checking the frame pacing protocols on the real session, a central window store, first-class workspace kinds and decoupled window stacking, splitting `Core` and `Shell` layers, a live-reloadable shell architecture, and the phased sequencing plan for those architectural refactors.
 - Done follow-ups: Alt+Tab, config file reloading, maximize and fullscreen, custom acceleration curves per input device, support for the wp_viewporter protocol, replacing winit in nested mode, screen capture, toggling whether a window is always on top, a window list, a shared async icon cache, unifying the per-frame rendering pipeline across backends, and reorganizing the flat module layout and splitting `config.rs`.
 - `follow-ups/` also holds a dated record of the survey of what mutter and niri support that custco doesn't, to refer to later: `follow-ups/2026-11-09-mutter-niri-comparison.md`.
+- All pushes go to `main`, unless the user specifies otherwise. `CLAUDE.md` says so.
 
 ## Change log
 
@@ -642,3 +644,6 @@ Everything here comes from the user. Agent-made decisions do not belong in this 
 - Asked for Variable Refresh Rate (VRR / Adaptive-Sync) support on DRM outputs, with the Panther Lake laptop's `eDP-1` panel (VRR 30–120 Hz, PSR2, no Panel Replay) as the primary test hardware. Asked for a `vrr` config setting with `off` as the default, `on`, and `on-demand` for only while a fullscreen or `full-screen-view` window occupies an output, applied live on a config reload, because VRR on Intel eDP without Panel Replay can disable PSR2 and regress static idle power and the user wants to A/B test power and smoothness live. Per-output overrides only if they fit the KDL conventions cleanly, otherwise a top-level option to start with.
 - As part of it, asked for the connector's VRR capability to be read and logged, for clear logging when VRR is enabled, disabled or rejected, for `Refresh::Variable` in presentation feedback while VRR is active, for the frame pacer to handle VRR's variable vblank timing, for unit tests and docs for the new option, and for notes on verifying VRR and its PSR2 interaction on the hardware.
 - Asked for the VRR work to be committed and pushed.
+- After the VRR work was pushed to a `vrr` branch instead, asked for it to be pushed to `main`, and for `CLAUDE.md` to say that all pushes go there unless specified otherwise.
+- Asked why Slack showed UTC timestamps. Once it was traced to the session wrapper's capabilities making glibc drop `TZDIR` from custco's environment, which leaves Flatpak unable to tell the time zone on NixOS, asked for it to be fixed in custco.
+- After a first fix in custco's startup code, said it would be easier to set the variable in the session wrapper, since that wrapper is NixOS-specific. The fix moved to `nix/module.nix`.

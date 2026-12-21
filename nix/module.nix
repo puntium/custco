@@ -14,6 +14,20 @@ let
   # custco binary. Only grant the capability to a build that knows to drop it.
   canWrap = config.security.enableWrappers && (cfg.package.custcoDropsCapabilities or false);
   wrapper = config.security.wrappers.custco-session;
+
+  # What the wrapper starts. glibc takes TZDIR out of the environment of a program that starts
+  # with a file capability, as the wrapper does, so custco and its programs would go without
+  # it. Flatpak needs it to tell the time zone from /etc/localtime, and runs its apps in UTC
+  # otherwise. This puts back what NixOS sets for every login, then starts custco. The
+  # capability comes through it as an ambient one, for custco to use and drop.
+  sessionProgram =
+    pkgs.runCommand "custco-session-program" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; }
+      ''
+        makeBinaryWrapper ${cfg.package}/bin/custco "$out/bin/custco" \
+          --inherit-argv0 \
+          --set-default TZDIR ${lib.escapeShellArg config.environment.sessionVariables.TZDIR}
+      '';
+
   session = pkgs.runCommand "custco-session" { passthru.providedSessions = [ "custco" ]; } ''
     mkdir -p "$out/share/wayland-sessions"
     substitute ${cfg.package}/share/wayland-sessions/custco.desktop \
@@ -55,7 +69,7 @@ in
     ];
     # Use a separate name so the ordinary custco command stays unprivileged.
     security.wrappers.custco-session = lib.mkIf canWrap {
-      source = "${cfg.package}/bin/custco";
+      source = "${sessionProgram}/bin/custco";
       owner = "root";
       group = "root";
       capabilities = "cap_sys_nice+ep";
